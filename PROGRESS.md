@@ -2,6 +2,8 @@
 
 Last updated: 2026-12-05
 
+> **Scope change (2026-12-05): Events only.** The Mentions dataset was dropped to simplify the project: mention raw files deleted, `gdelt.mentions.raw` topic and `bronze.mentions` table removed, code and tests updated, pipeline rebuilt from scratch (e2e 12/12 passed). Sections below that report earlier results keep their mention numbers as history and say so.
+
 ## Overview
 
 | # | Stage | Status |
@@ -53,7 +55,7 @@ Approach: build the whole pipeline end to end on Docker Compose with the sample 
 - `requirements.txt` / `requirements-dev.txt`, [README.md](README.md), `.gitignore` additions (`state/`, `checkpoints/`, `.env`, `.pytest_cache/`).
 
 **Verified against the running Kafka:**
-- `gdelt.events.raw` holds 1,562 messages and `gdelt.mentions.raw` holds 2,104, each across 6 partitions, matching the source files exactly.
+- `gdelt.events.raw` holds 1,562 messages across 6 partitions, matching the source file exactly. (A mentions topic was also verified at the time; removed in the scope change.)
 - `gdelt.dlq` is empty for the sample. A deliberately malformed test line went to the DLQ with its line number and error.
 - A re-run skips files that were already published, using the ledger.
 - A client inside Docker can consume through `kafka:29092`, the address Spark will use.
@@ -68,7 +70,7 @@ Approach: build the whole pipeline end to end on Docker Compose with the sample 
 | DLQ | `gdelt.dlq`, 1 partition, 14-day retention. Rejected lines carry an `error` field. |
 | Partitions | 6 for each raw topic, matching the planned Spark parallelism. The count can be raised later but never lowered. |
 | Retention | Unlimited for the raw topics in development, so the full history can be replayed (Kappa). Revisit before the 30 GB backfill. |
-| Delivery | At-least-once. Producer idempotence plus zstd compression. The ledger (`state/ingestion_ledger.jsonl`) lets a restart resume without re-sending. Spark deduplicates on `GlobalEventID` for events and (`GlobalEventID`, `MentionIdentifier`) for mentions. |
+| Delivery | At-least-once. Producer idempotence plus zstd compression. The ledger (`state/ingestion_ledger.jsonl`) lets a restart resume without re-sending. Spark deduplicates on `GlobalEventID`. |
 | Replay pacing | A continuous stream, one record at a time ([ingestion/pacing.py](ingestion/pacing.py)). `--speed X` runs GDELT time X times faster, spreading each batch over 900/X seconds and keeping gaps where batches are missing. `--rate N` sends a steady N messages per second, catching up at most 0.25 s of lost time so Windows timer jitter doesn't lower the rate. With no flag, speed is unlimited (backfill). Event timestamps are never changed; GDELT time only advances in 15-minute steps, so event-time windows should be 15 minutes or longer. Verified against Kafka: speed 900× gave 3 batches in 3.2 s; rate 3,000 and 500 msg/s were accurate. |
 | Schema registry | Not used. There is one producer and one consumer, the GDELT schema lives in Spark, and the envelope has its own version field `v`. Revisit if messages move to Avro or other consumers appear. |
 
@@ -117,12 +119,12 @@ This is the same set the previous version of this project used successfully. `ka
 ## 3. Bronze streaming job (done)
 
 **Built:**
-- [streaming/schemas/gdelt.py](streaming/schemas/gdelt.py): the column lists (61 event, 16 mention columns) and the Kafka envelope schema. The single source of column names for all Spark jobs.
-- [streaming/bronze_pipeline.py](streaming/bronze_pipeline.py): one Spark application with two streaming queries, `bronze_events` and `bronze_mentions`, each with its own checkpoint at `s3a://gnip-lakehouse/checkpoints/bronze_<feed>`. The parsing is a pure function, `to_bronze()`. A listener logs one progress line per micro-batch.
+- [streaming/schemas/gdelt.py](streaming/schemas/gdelt.py): the 61 event column names and the Kafka envelope schema. The single source of column names for all Spark jobs.
+- [streaming/bronze_pipeline.py](streaming/bronze_pipeline.py): one Spark application with one streaming query per feed (now only `bronze_events`), checkpoint at `s3a://gnip-lakehouse/checkpoints/bronze_events`. The parsing is a pure function, `to_bronze()`. A listener logs one progress line per micro-batch.
 - `spark-bronze` Compose service: one driver per job, `spark.cores.max=1`, Spark UI at http://localhost:4041, `restart: on-failure:3`.
 - [tests/streaming/test_bronze.py](tests/streaming/test_bronze.py): 7 tests run inside the Spark image (`docker compose run --rm --no-deps spark-master python3 -m pytest -q /opt/app/tests/streaming`); skipped on the host. The image now includes pytest and puts `pyspark` on the Python path.
 
-**Bronze tables** `lakehouse.bronze.events` / `lakehouse.bronze.mentions`:
+**Bronze table** `lakehouse.bronze.events`:
 - GDELT columns keep the source names and are all **STRING**, unchanged; empty stays `""`. The original line can be rebuilt exactly with `concat_ws('\t', …)` (tested).
 - Metadata columns: `_parse_ok`, `_raw_unparsed`, `_envelope_version`, `_source_set`, `_source_file`, `_line_no`, `_batch_ts`, `_ingest_ts`, `_kafka_topic`, `_kafka_partition`, `_kafka_offset`, `_kafka_timestamp`, `_bronze_ingested_at`.
 - A message that can't be parsed (bad JSON, wrong field count, feed mismatch) is **kept** with `_parse_ok = false` and the whole Kafka value in `_raw_unparsed`.
@@ -131,9 +133,9 @@ This is the same set the previous version of this project used successfully. `ka
 **Controls** (command-line options): `--trigger "10 seconds"` (live), `--available-now` (process the backlog, then exit; for backfills), `--max-offsets N` (cap per micro-batch), `--starting-offsets` (first run only), `--feeds`. Start and stop it with `docker compose up -d spark-bronze` / `docker compose stop spark-bronze`. While it's stopped, Kafka holds the backlog.
 
 **Verified:**
-- First run: exactly **1,562 / 2,104** rows, all with `_parse_ok`. 1,573 distinct event IDs in mentions (matches the EDA). `EventCode` leading zeros kept.
+- First run: exactly **1,562** events, all with `_parse_ok`. `EventCode` leading zeros kept. (Mentions, 2,104 rows, were also verified before the scope change.)
 - **Restart:** the queries resumed with the same IDs from their checkpoints; no new batches, row counts and snapshots unchanged. So delivery from Kafka into Bronze is exactly-once.
-- **Live arrival:** downloaded the next real batch, `20260101001500`, into `data/raw` (kept zipped, which also tested the zip path) and published it with `--speed 300` while the job ran. 1,045 events and 2,042 mentions reached Bronze **about 4.6 s** after the producer read them. Kafka and Bronze agree: 2,607 events and 4,146 mentions.
+- **Live arrival:** downloaded the next real batch, `20260101001500`, into `data/raw` (kept zipped, which also tested the zip path) and published it with `--speed 300` while the job ran. 1,045 events reached Bronze **about 4.6 s** after the producer read them. Kafka and Bronze agree: 2,607 events.
 - MinIO: one Parquet file per micro-batch per partition. Compression about **5×** (1.06 MB of raw event text → 206 KB Parquet).
 
 **End-to-end test:** [scripts/e2e_test.ps1](scripts/e2e_test.ps1), with [scripts/e2e_helpers.py](scripts/e2e_helpers.py) for the counting.
@@ -143,7 +145,7 @@ This is the same set the previous version of this project used successfully. `ka
   - the catalog lists the tables, and MinIO holds Parquet files, metadata and checkpoint commits;
   - a Bronze restart adds no rows;
   - a second producer run is fully skipped by the ledger.
-- First run: **14/14 checks passed** (2,607 events, 4,146 mentions, about 2 minutes).
+- After the scope change (events only): **12/12 checks passed** (2,607 events, about 2 minutes). The first run, before the change, passed 14/14 including mentions.
 - Extend it with Silver and Gold checks in later stages.
 
 **Observations for later:**
@@ -158,7 +160,7 @@ This is the same set the previous version of this project used successfully. `ka
 2. **Same code for all data.** Backfill, demo replay and live data go through the same producer, topics and streaming jobs. Only the pacing differs.
 3. **The log is the source of truth.** Raw Kafka topics keep the full history (unlimited retention in dev). If disk space forces shorter retention for the 30 GB backfill, replay from Bronze with a **streaming** read of the Iceberg table using the same job code, never a batch rewrite.
 4. **Reprocessing means replay.** To change logic, deploy a new job version with a new consumer group and checkpoint, read from the earliest offset, and write to versioned tables (`silver_v2`, `gold_v2`). When it has caught up, switch ClickHouse and Superset to the new tables and retire the old version. This is planned as a demo item.
-5. **Event time is never rewritten.** `DATEADDED` / `MentionTimeDate` drive windows and watermarks, so a replay gives the same results as live processing.
+5. **Event time is never rewritten.** `DATEADDED` drives windows and watermarks, so a replay gives the same results as live processing.
 6. **Batch Spark is downstream only.** MLlib training, GraphFrames and ad-hoc analysis read Iceberg tables as consumers of the stream's output; they never compute the dashboard data. Scoring new events with a trained model runs inside the stream.
 7. **Bad data stays visible.** Structural rejects go to `gdelt.dlq` (Kafka). Rows failing content checks go to a Silver quarantine table. Nothing is silently dropped.
 
@@ -171,16 +173,16 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 
 | Layer | Reads (as a stream) | Does | Writes | Write mode |
 |---|---|---|---|---|
-| **Bronze** | Kafka `gdelt.*.raw` | Parse `raw` with the explicit 61- or 16-column schema; keep the envelope fields (`source_file`, `line_no`, `batch_ts`, `ingest_ts`) and add Kafka metadata (topic, partition, offset) and processing time. No cleaning. | `bronze.events`, `bronze.mentions` | **Append only** |
-| **Silver** | Bronze Iceberg tables | Types, empty → null, `-1` offsets → null, validation rules (failures → `silver.*_quarantine`), deduplication with `dropDuplicatesWithinWatermark` (`GlobalEventID`; `GlobalEventID` + `MentionIdentifier`), broadcast lookups (CAMEO, QuadClass, FIPS → ISO), derived columns | `silver.events`, `silver.mentions`, quarantine tables | **Append only**: deduplicate *before* writing, never `MERGE` (an Iceberg streaming read rejects changes other than appends) |
-| **Gold** | Silver Iceberg tables (several Gold jobs may read the same Silver stream) | Windowed aggregates on `DATEADDED` (15 minutes or longer), daily totals by event date (`Day`), events ⋈ mentions, metrics (conflict share, stability index, weighted tone, …) | `gold.*` | Append for closed windows; **`MERGE` (upsert) allowed** for totals that late data can change. Nothing streams from Gold. |
+| **Bronze** | Kafka `gdelt.*.raw` | Parse `raw` with the explicit 61-column schema; keep the envelope fields (`source_file`, `line_no`, `batch_ts`, `ingest_ts`) and add Kafka metadata (topic, partition, offset) and processing time. No cleaning. | `bronze.events` | **Append only** |
+| **Silver** | Bronze Iceberg tables | Types, empty → null, validation rules (failures → `silver.*_quarantine`), deduplication with `dropDuplicatesWithinWatermark` (`GlobalEventID`), broadcast lookups (CAMEO, QuadClass, FIPS → ISO), derived columns | `silver.events`, `silver.event_locations`, `silver.events_quarantine` | **Append only**: deduplicate *before* writing, never `MERGE` (an Iceberg streaming read rejects changes other than appends) |
+| **Gold** | Silver Iceberg tables (several Gold jobs may read the same Silver stream) | Windowed aggregates on `DATEADDED` (15 minutes or longer), daily totals by event date (`Day`), metrics (conflict share, stability index, weighted tone, …) | `gold.*` | Append for closed windows; **`MERGE` (upsert) allowed** for totals that late data can change. Nothing streams from Gold. |
 | **ClickHouse** | Gold | Serving copy for dashboards | Tables keyed by (time, dimensions…) | `ReplacingMergeTree` / deterministic keys, so retries and upserts don't double-count |
 
 **Rules:**
 - Gold never reads Bronze. Cleaning and deduplication happen once, in Silver.
 - Each streaming job has its own durable checkpoint (persistent volume / MinIO), which is never deleted between runs except for a deliberate reprocessing or demo reset.
 - Timestamps kept as separate columns from Bronze onward: `DATEADDED` (event time), `Day` (event date), `ingest_ts` (producer), processing time (Spark).
-- Partitioning: `days(DATEADDED)` on Silver and Gold; `bucket(N, GlobalEventID)` on Silver events and mentions for the join. Never partition by actor or event ID directly.
+- Partitioning: `days(DATEADDED)` on Silver and Gold; `bucket(N, GlobalEventID)` on Silver events. Never partition by actor or event ID directly.
 - Latency budget: each hop adds its trigger interval plus the Iceberg commit (about 10 s each). Measure end-to-end latency and report it.
 
 ## Late-data scenarios (for the Silver and Gold design and the demo)
@@ -191,21 +193,21 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 |---|---|---|---|---|
 | 1 | Daily totals by event date (`Day`) with a 1-day vs 7-day watermark | **Natural:** reports about past events keep arriving (EDA: 98.3% same day, ~1% 1–7 days late, 1% a year late) | Watermark trade-off: completeness vs freshness vs state size, with measured % of rows dropped per watermark length | Multi-day data |
 | 2 | Gold upsert (`MERGE` in `foreachBatch`) of totals by event date | Natural, as #1 | Accepting arbitrarily late data without streaming state; earlier days' totals keep rising | Multi-day data |
-| 3 | Events ⋈ mentions with a time limit (e.g. mentions within 24 h of `EventTimeDate`) | **Natural:** mentions arrive in later batches, sometimes months later (0.7% in the single-batch sample, far more across days) | Stream-stream join, watermarks on both sides, join state growing and shrinking; story-longevity metrics (mentions in first 1 h / 24 h / 7 d) | Several days of data |
+| ~~3~~ | ~~Events ⋈ mentions join~~ | **Dropped with the Mentions scope change** | — | — |
 | 4 | Inject a batch 2 h late (producer holds it back, then publishes it) | **Controlled** | Rows dropped by a 30-min watermark vs kept by a 3-h watermark, side by side | Live producer controls |
 | 5 | Resend a batch | **Controlled** | Deduplication within the watermark (`dropDuplicatesWithinWatermark`) | Live producer controls |
-| 6 | Publish mentions 1 h behind events | **Controlled** | Join robustness when one input stream lags the other | Producer option |
+| ~~6~~ | ~~Publish mentions 1 h behind events~~ | **Dropped with the Mentions scope change** | — | — |
 
 **Making it visible:**
 - Spark reports the current `watermark` and `numRowsDroppedByWatermark` for each micro-batch. Show them in the Spark UI and Grafana.
 - Compare output modes: `update` revises a window as late rows arrive; `append` writes a window once, after the watermark passes it.
 - Silver flags rows whose `Day` is more than N days before `DATEADDED` (`is_late`) and keeps them in a dedicated table or path. Spark does not return the rows it drops, so this makes them inspectable.
 
-**Design implications:** Silver keeps `Day`, `DATEADDED`, `EventTimeDate` and `MentionTimeDate` as proper timestamps. Gold has two kinds of table: closed windows on `DATEADDED` (append) and upserted totals by event date (`MERGE`).
+**Design implications:** Silver keeps `Day` and `DATEADDED` as proper date/timestamp columns. Gold has two kinds of table: closed windows on `DATEADDED` (append) and upserted totals by event date (`MERGE`).
 
 ## Decisions affecting later stages
 
-- **30 GB data requirement** (from the course; not stated in `milestone_project_guidelines.md`). Measured uncompressed sizes per day (96 batches) are about 50–165 MB for English events and 45–130 MB for English mentions. All four Events/Mentions feeds together give about 170–360 MB/day. GKG would be 1.3–4 GB/day. **Plan:** Events + Mentions from both the English and translated feeds over about 4–6 months. Confirm whether "30 GB" means raw, zipped or stored Parquet size.
+- **30 GB data requirement** (from the course; not stated in `milestone_project_guidelines.md`). Measured uncompressed sizes per day (96 batches): about 50–165 MB for English events and about 30–35 MB for translated events, so **about 80–200 MB/day for Events only**. **Plan (Events only):** English + translated Events over roughly **5–12 months** to reach 30 GB; measure exact sizes from GDELT's master file lists before choosing the range. Confirm whether "30 GB" means raw, zipped or stored Parquet size.
 - **Demo:** backfill the history through the same Kafka → Spark path before the presentation, then replay from a fixed cutoff at a variable rate. Keep the original GDELT timestamps, so windows and watermarks work at any replay speed. Prepare a reset script: Iceberg snapshot rollback, Kafka offsets and Spark checkpoint copy.
 - **Live producer controls (planned with stages 9–10):** an HTTP control API inside the producer plus a simple web page with buttons.
   - Controls: pause/resume, set speed or rate (speed mode re-anchors its clock, so the GDELT timeline doesn't jump), burst (e.g. ×10 for 30 s, then back automatically), step one batch, inject a late batch (watermark demo), resend a batch (deduplication demo), and a status display (GDELT time, actual msg/s, mode).
@@ -227,11 +229,11 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 
 ## Next step: stage 4, the Silver streaming job
 
-Bronze Iceberg tables (read as a stream) → `lakehouse.silver.events` / `lakehouse.silver.mentions`, append only:
-- Proper types; `""` → null; `-1` character offsets → null.
-- Timestamps `day_date`, `dateadded_ts`, `event_time_ts`, `mention_time_ts`.
+`bronze.events` (read as a stream) → `lakehouse.silver.events` (plus `silver.event_locations` and `silver.events_quarantine`), append only. Full design: [docs/transformation_plan.md](docs/transformation_plan.md) (awaiting approval).
+- Proper types; `""` → null.
+- Timestamps `event_date`, `dateadded_ts`.
 - Validation rules from the EDA; failing rows go to a quarantine table.
-- `dropDuplicatesWithinWatermark` on `GlobalEventID` (events) and `GlobalEventID` + `MentionIdentifier` (mentions).
+- `dropDuplicatesWithinWatermark` on `GlobalEventID`.
 - Broadcast lookups: CAMEO root and event codes, QuadClass labels, FIPS → ISO countries.
 - Derived columns, including the `is_late` flag (late-data scenario 1).
 - Partitioned by `days(dateadded_ts)` and `bucket(N, GlobalEventID)`.

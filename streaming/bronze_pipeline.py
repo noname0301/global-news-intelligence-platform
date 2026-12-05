@@ -1,10 +1,10 @@
-"""Bronze streaming job: Kafka raw topics -> Iceberg bronze tables (append only).
+"""Bronze streaming job: Kafka gdelt.events.raw -> Iceberg lakehouse.bronze.events (append only).
 
     spark-submit /opt/app/streaming/bronze_pipeline.py                      # live: micro-batch every 10 s
     spark-submit /opt/app/streaming/bronze_pipeline.py --available-now      # process the backlog, then exit
     spark-submit /opt/app/streaming/bronze_pipeline.py --max-offsets 50000  # cap rows per micro-batch
 
-One Spark application runs one streaming query per feed (events, mentions), each with its own
+One Spark application runs one streaming query per feed (scope: Events only), each with its own
 checkpoint on MinIO. Bronze is lossless:
 - Every GDELT field is kept as a STRING exactly as in the source line (empty stays ""), so the
   original line is reproducible with concat_ws('\\t', <columns>). Typing and nulls are Silver's job.
@@ -30,7 +30,7 @@ from streaming.schemas.gdelt import ENVELOPE_SCHEMA, FEED_COLUMNS
 
 log = logging.getLogger("bronze")
 
-TOPICS = {"events": "gdelt.events.raw", "mentions": "gdelt.mentions.raw"}
+TOPICS = {"events": "gdelt.events.raw"}
 NAMESPACE = "lakehouse.bronze"
 TABLE_PROPERTIES = {
     "format-version": "2",
@@ -133,7 +133,7 @@ def start_query(spark: SparkSession, feed: str, args: argparse.Namespace) -> Str
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--feeds", default="events,mentions")
+    ap.add_argument("--feeds", default="events")
     ap.add_argument("--bootstrap", default="kafka:29092")
     ap.add_argument("--checkpoint-root", default="s3a://gnip-lakehouse/checkpoints")
     ap.add_argument("--trigger", default="10 seconds", help="micro-batch interval in live mode")

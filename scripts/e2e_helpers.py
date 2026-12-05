@@ -18,7 +18,7 @@ from ingestion.file_parser import discover, read_messages  # noqa: E402
 
 def expected(source_dir: Path) -> dict:
     """Count what the producer will publish, using the producer's own parser."""
-    counts = {"events": 0, "mentions": 0, "dlq": 0, "files": 0}
+    counts = {"events": 0, "dlq": 0, "files": 0}
     files, _ = discover(source_dir)
     for sf in files:
         counts["files"] += 1
@@ -35,8 +35,7 @@ def kafka_counts(bootstrap: str) -> dict:
     consumer = Consumer({"bootstrap.servers": bootstrap, "group.id": "gnip-e2e", "enable.auto.commit": False})
     out = {}
     try:
-        for name, topic in (("events", config.TOPIC_EVENTS), ("mentions", config.TOPIC_MENTIONS),
-                            ("dlq", config.TOPIC_DLQ)):
+        for name, topic in (("events", config.TOPIC_EVENTS), ("dlq", config.TOPIC_DLQ)):
             if topic not in md.topics:
                 out[name] = None
                 continue

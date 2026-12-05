@@ -1,12 +1,15 @@
-"""Read GDELT 2.0 Events/Mentions files and turn each line into a Kafka-ready message.
+"""Read GDELT 2.0 Events files and turn each line into a Kafka-ready message.
 
 The ingestion layer only does *structural* validation (field count, key, timestamp shape,
 UTF-8). It ships the original tab-delimited line unchanged in the envelope; Spark parses it
 with an explicit schema. Semantic validation (ranges, lookups) belongs to the Silver layer.
 
+Scope: Events only (`*.export.CSV`, English and translingual). Other GDELT files, such as
+Mentions or GKG, are reported as unsupported and skipped.
+
 Format facts (verified against data/raw and data/schema):
 - Tab-delimited, no header row, despite the `.CSV` extension.
-- Events (`*.export.CSV`): 61 fields. Mentions (`*.mentions.CSV`): 16 fields.
+- Events (`*.export.CSV`): 61 fields.
 - Trailing fields can be empty, so lines are never stripped of tabs.
 - Files may be zipped (`*.CSV.zip`) when downloaded from GDELT.
 """
@@ -22,17 +25,16 @@ from typing import Iterator
 
 from ingestion.config import ENVELOPE_VERSION
 
-EXPECTED_FIELDS = {"events": 61, "mentions": 16}
+EXPECTED_FIELDS = {"events": 61}
 
 # Positions (0-based) of fields checked structurally.
-_KEY_INDEX = 0  # GlobalEventID in both feeds
+_KEY_INDEX = 0  # GlobalEventID
 _TIMESTAMP_INDEXES = {
     "events": {"DATEADDED": 59},
-    "mentions": {"EventTimeDate": 1, "MentionTimeDate": 2},
 }
 
 _FILENAME_RE = re.compile(
-    r"^(?P<stamp>\d{14})\.(?P<translation>translation\.)?(?P<kind>export|mentions)\.csv(?P<zip>\.zip)?$",
+    r"^(?P<stamp>\d{14})\.(?P<translation>translation\.)?export\.csv(?P<zip>\.zip)?$",
     re.IGNORECASE,
 )
 _DIGITS = re.compile(r"^\d+$")
@@ -43,15 +45,14 @@ _TS14 = re.compile(r"^\d{14}$")
 class SourceFile:
     path: Path
     batch_ts: str  # YYYYMMDDHHMMSS from the filename (GDELT 15-minute batch)
-    feed: str  # "events" | "mentions"
+    feed: str  # always "events" (kept in the envelope so other feeds can be added later)
     source_set: str  # "english" | "translingual"
     zipped: bool
 
     @property
     def sort_key(self) -> tuple:
-        # Chronological by batch; English before translingual; events before mentions
-        # (so mentions' parent events are published first within a batch).
-        return (self.batch_ts, self.source_set != "english", self.feed != "events", self.path.name)
+        # Chronological by batch; English before translingual.
+        return (self.batch_ts, self.source_set != "english", self.path.name)
 
 
 @dataclass(frozen=True)
@@ -69,7 +70,7 @@ def identify(path: Path) -> SourceFile | None:
     return SourceFile(
         path=path,
         batch_ts=m["stamp"],
-        feed="events" if m["kind"].lower() == "export" else "mentions",
+        feed="events",
         source_set="translingual" if m["translation"] else "english",
         zipped=bool(m["zip"]),
     )
@@ -138,6 +139,5 @@ def read_messages(sf: SourceFile, ingest_ts: datetime | None = None) -> Iterator
         if error:
             yield Message("dlq", None, {**base, "line_no": line_no, "error": error, "raw": line})
         else:
-            # Key by GlobalEventID for both feeds: with equal partition counts, an event and
-            # its mentions land in the same partition number (co-partitioned topics).
+            # Key by GlobalEventID: all copies of an event land in the same partition, in order.
             yield Message(sf.feed, fields[_KEY_INDEX], {**base, "line_no": line_no, "raw": line})

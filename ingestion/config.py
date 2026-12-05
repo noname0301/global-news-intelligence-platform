@@ -8,13 +8,11 @@ import os
 KAFKA_BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP", "127.0.0.1:9092")
 
 TOPIC_EVENTS = os.environ.get("TOPIC_EVENTS", "gdelt.events.raw")
-TOPIC_MENTIONS = os.environ.get("TOPIC_MENTIONS", "gdelt.mentions.raw")
 TOPIC_DLQ = os.environ.get("TOPIC_DLQ", "gdelt.dlq")
 
-# Feed name -> raw topic. GKG is added later (architecture: Events first).
+# Feed name -> raw topic. Scope: GDELT Events only (Mentions and GKG are out of scope).
 FEED_TOPICS = {
     "events": TOPIC_EVENTS,
-    "mentions": TOPIC_MENTIONS,
 }
 
 # Envelope version: bump when the message layout changes.

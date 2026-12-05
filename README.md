@@ -1,6 +1,6 @@
 # Global News Intelligence Platform
 
-Kappa-architecture streaming analytics on GDELT 2.0. See
+Kappa-architecture streaming analytics on GDELT 2.0 **Events** (Mentions and GKG are out of scope). See
 [gdelt_architecture_tech_stack.md](gdelt_architecture_tech_stack.md) for the design and
 [eda/EDA_SUMMARY.md](eda/EDA_SUMMARY.md) for the data findings.
 
@@ -22,7 +22,7 @@ pip install -r requirements-dev.txt
 
 Copy-Item .env.example .env                 # then change the secrets in .env
 docker compose up -d --build --wait         # Kafka, MinIO, Iceberg REST catalog, Spark master + worker
-python -m ingestion.topics create           # gdelt.events.raw, gdelt.mentions.raw (6 partitions), gdelt.dlq
+python -m ingestion.topics create           # gdelt.events.raw (6 partitions), gdelt.dlq
 python -m ingestion.ingestion_scheduler     # publish data/raw/* in batch order
 python -m ingestion.topics describe         # message counts per topic
 python -m pytest -q                         # unit tests
@@ -44,7 +44,7 @@ Check that Spark, Iceberg, MinIO and Kafka work together. Add `--cleanup` to dro
 docker exec gnip-spark-master /opt/spark/bin/spark-submit /opt/app/streaming/jobs/smoke_test.py --cleanup
 ```
 
-Bronze streaming job (Kafka → `lakehouse.bronze.events` / `lakehouse.bronze.mentions`). It runs continuously and picks up new Kafka messages every 10 s:
+Bronze streaming job (Kafka → `lakehouse.bronze.events`). It runs continuously and picks up new Kafka messages every 10 s:
 
 ```powershell
 docker compose up -d spark-bronze      # start (resumes from its checkpoint)
@@ -75,7 +75,7 @@ UIs (localhost only):
 
 - **Kafka listeners:** `127.0.0.1:9092` from the host (IPv4 literal; on Windows `localhost` tries IPv6 first), `kafka:29092` from other containers (Spark).
 - **Topics:**
-  - `gdelt.events.raw` and `gdelt.mentions.raw` are keyed by `GlobalEventID`. Equal partition counts keep each event and its mentions in the same partition number. Retention is unlimited in dev, so the whole history can be replayed.
+  - `gdelt.events.raw` is keyed by `GlobalEventID`, so all copies of an event land in the same partition, in order. Retention is unlimited in dev, so the whole history can be replayed.
   - `gdelt.dlq` receives lines that fail structural checks (field count, `GlobalEventID`, 14-digit timestamps, UTF-8), with an `error` field.
 - **Message value:** JSON envelope `{v, feed, source_set, source_file, batch_ts, ingest_ts, line_no, raw}`, where `raw` is the original tab-delimited line, unchanged. Spark parses it with the explicit schema.
-- **Delivery:** at-least-once. Producer idempotence prevents duplicates from the producer's own retries. `state/ingestion_ledger.jsonl` records files Kafka has fully acknowledged, so a restart resumes without re-sending them. Re-sends (`--force`, or a crash before the ledger write) create duplicates. Spark deduplicates on `GlobalEventID` for events and (`GlobalEventID`, `MentionIdentifier`) for mentions.
+- **Delivery:** at-least-once. Producer idempotence prevents duplicates from the producer's own retries. `state/ingestion_ledger.jsonl` records files Kafka has fully acknowledged, so a restart resumes without re-sending them. Re-sends (`--force`, or a crash before the ledger write) create duplicates. Spark deduplicates on `GlobalEventID` (Silver).

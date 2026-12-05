@@ -47,14 +47,13 @@ function Invoke-Required([string]$what, [scriptblock]$block) {
 }
 
 function Get-BronzeCounts {
-    # One spark-sql call (JVM start ~15 s). Returns events, mentions, unparsed rows.
-    $sql = 'SELECT (SELECT count(*) FROM lakehouse.bronze.events), (SELECT count(*) FROM lakehouse.bronze.mentions), ' +
-           '(SELECT count(*) FROM lakehouse.bronze.events WHERE NOT _parse_ok) + (SELECT count(*) FROM lakehouse.bronze.mentions WHERE NOT _parse_ok)'
+    # One spark-sql call (JVM start ~15 s). Returns events and unparsed rows.
+    $sql = 'SELECT count(*), count(*) - count_if(_parse_ok) FROM lakehouse.bronze.events'
     $out = docker exec gnip-spark-master /opt/spark/bin/spark-sql -S --conf spark.cores.max=1 -e $sql 2>$null
-    $line = @($out | Where-Object { $_ -match '^\d+\s+\d+\s+\d+$' }) | Select-Object -Last 1
+    $line = @($out | Where-Object { $_ -match '^\d+\s+\d+$' }) | Select-Object -Last 1
     if (-not $line) { return $null }
     $n = $line -split '\s+'
-    return [pscustomobject]@{ events = [long]$n[0]; mentions = [long]$n[1]; unparsed = [long]$n[2] }
+    return [pscustomobject]@{ events = [long]$n[0]; unparsed = [long]$n[1] }
 }
 
 function Get-StartedCount {
@@ -76,7 +75,7 @@ Write-Step 'Pre-flight'
 if (-not (Test-Path $python)) { Write-Host "ABORT: $python not found (create .venv, pip install -r requirements-dev.txt)" -ForegroundColor Red; exit 2 }
 if (-not (Test-Path '.env')) { Write-Host 'ABORT: .env missing (Copy-Item .env.example .env)' -ForegroundColor Red; exit 2 }
 $expected = & $python scripts\e2e_helpers.py expected | ConvertFrom-Json
-Write-Host ("data/raw: {0} files -> expect events={1} mentions={2} dlq={3}" -f $expected.files, $expected.events, $expected.mentions, $expected.dlq)
+Write-Host ("data/raw: {0} files -> expect events={1} dlq={2}" -f $expected.files, $expected.events, $expected.dlq)
 if ($expected.files -eq 0) { Write-Host 'ABORT: no GDELT files in data/raw' -ForegroundColor Red; exit 2 }
 
 if (-not $Yes) {
@@ -106,7 +105,6 @@ Invoke-Required 'producer' { & $python -m ingestion.ingestion_scheduler --speed 
 Write-Step '6. Kafka counts'
 $kafka = & $python scripts\e2e_helpers.py kafka-counts | ConvertFrom-Json
 Test-Check 'kafka events' ($kafka.events -eq $expected.events) "$($kafka.events) (expected $($expected.events))"
-Test-Check 'kafka mentions' ($kafka.mentions -eq $expected.mentions) "$($kafka.mentions) (expected $($expected.mentions))"
 Test-Check 'kafka dlq' ($kafka.dlq -eq $expected.dlq) "$($kafka.dlq) (expected $($expected.dlq))"
 
 Write-Step "7. Wait for Bronze to catch up (timeout ${TimeoutSec}s)"
@@ -114,28 +112,27 @@ $deadline = (Get-Date).AddSeconds($TimeoutSec)
 $bronze = $null
 do {
     $bronze = Get-BronzeCounts
-    if ($bronze) { Write-Host ("  bronze: events={0} mentions={1} unparsed={2}" -f $bronze.events, $bronze.mentions, $bronze.unparsed) }
-    if ($bronze -and $bronze.events -ge $expected.events -and $bronze.mentions -ge $expected.mentions) { break }
+    if ($bronze) { Write-Host ("  bronze: events={0} unparsed={1}" -f $bronze.events, $bronze.unparsed) }
+    if ($bronze -and $bronze.events -ge $expected.events) { break }
     Start-Sleep -Seconds 5
 } while ((Get-Date) -lt $deadline)
 Test-Check 'bronze events' ($bronze -and $bronze.events -eq $expected.events) "$($bronze.events) (expected $($expected.events))"
-Test-Check 'bronze mentions' ($bronze -and $bronze.mentions -eq $expected.mentions) "$($bronze.mentions) (expected $($expected.mentions))"
 Test-Check 'bronze all parsed' ($bronze -and $bronze.unparsed -eq 0) "$($bronze.unparsed) rows with _parse_ok = false"
 
 Write-Step '8. Catalog and MinIO'
 try {
     $tables = Invoke-RestMethod -Uri 'http://127.0.0.1:8181/v1/namespaces/bronze/tables' -TimeoutSec 10
     $names = @($tables.identifiers | ForEach-Object { $_.name }) | Sort-Object
-    Test-Check 'catalog tables' (($names -join ',') -eq 'events,mentions') ($names -join ', ')
+    Test-Check 'catalog tables' (($names -join ',') -eq 'events') ($names -join ', ')
 } catch { Test-Check 'catalog tables' $false $_.Exception.Message }
 
 $envVars = @{}
 Get-Content '.env' | Where-Object { $_ -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$' } | ForEach-Object { $envVars[$Matches[1]] = $Matches[2].Trim() }
 $listing = docker run --rm --network gnip_default -e "AK=$($envVars['LAKEHOUSE_S3_ACCESS_KEY'])" -e "SK=$($envVars['LAKEHOUSE_S3_SECRET_KEY'])" `
     --entrypoint bash pgsty/mc:RELEASE.2026-10-26T00-00-00Z -c 'mc alias set l http://minio:9000 $AK $SK >/dev/null && mc ls -r l/gnip-lakehouse/' 2>$null
-$parquet = @($listing | Where-Object { $_ -match 'warehouse/bronze/(events|mentions)/data/.*\.parquet' })
+$parquet = @($listing | Where-Object { $_ -match 'warehouse/bronze/events/data/.*\.parquet' })
 $metadata = @($listing | Where-Object { $_ -match 'warehouse/bronze/.*/metadata/.*\.metadata\.json' })
-$checkpoints = @($listing | Where-Object { $_ -match 'checkpoints/bronze_(events|mentions)/commits/' })
+$checkpoints = @($listing | Where-Object { $_ -match 'checkpoints/bronze_events/commits/' })
 Test-Check 'minio parquet files' ($parquet.Count -gt 0) "$($parquet.Count) data files under warehouse/bronze/"
 Test-Check 'minio iceberg metadata' ($metadata.Count -gt 0) "$($metadata.Count) metadata.json files"
 Test-Check 'minio checkpoints' ($checkpoints.Count -gt 0) "$($checkpoints.Count) committed micro-batches"
@@ -147,14 +144,12 @@ $restarted = Wait-BronzeStarted $before 180
 Test-Check 'bronze restarted' $restarted 'queries resumed from checkpoint'
 Start-Sleep -Seconds 25   # let at least two triggers pass
 $after = Get-BronzeCounts
-Test-Check 'no duplicates after restart' ($after -and $after.events -eq $expected.events -and $after.mentions -eq $expected.mentions) `
-    "events=$($after.events) mentions=$($after.mentions)"
+Test-Check 'no duplicates after restart' ($after -and $after.events -eq $expected.events) "events=$($after.events)"
 
 Write-Step '10. Producer re-run: ledger skips every file'
 Invoke-Required 'producer re-run' { & $python -m ingestion.ingestion_scheduler --speed $Speed }
 $kafka2 = & $python scripts\e2e_helpers.py kafka-counts | ConvertFrom-Json
-Test-Check 'ledger prevents re-send' ($kafka2.events -eq $expected.events -and $kafka2.mentions -eq $expected.mentions) `
-    "kafka events=$($kafka2.events) mentions=$($kafka2.mentions)"
+Test-Check 'ledger prevents re-send' ($kafka2.events -eq $expected.events) "kafka events=$($kafka2.events)"
 
 # ---------------------------------------------------------------------------
 Write-Step 'Summary'

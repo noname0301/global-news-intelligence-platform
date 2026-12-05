@@ -1,7 +1,8 @@
-"""GDELT 2.0 source schemas: column names in file order, and the Kafka envelope schema.
+"""GDELT 2.0 Events source schema: column names in file order, and the Kafka envelope schema.
 
-Single source of truth for every Spark job. Column order follows the codebooks in
-data/schema and was verified against data/raw (61 event fields, 16 mention fields).
+Single source of truth for every Spark job. Column order follows the codebook in
+data/schema/event_table.md and was verified against data/raw (61 fields).
+Scope: Events only.
 """
 from __future__ import annotations
 
@@ -23,16 +24,9 @@ EVENT_COLUMNS: list[str] = (
     + ["DATEADDED", "SOURCEURL"]
 )
 
-MENTION_COLUMNS: list[str] = [
-    "GlobalEventID", "EventTimeDate", "MentionTimeDate", "MentionType", "MentionSourceName",
-    "MentionIdentifier", "SentenceID", "Actor1CharOffset", "Actor2CharOffset", "ActionCharOffset",
-    "InRawText", "Confidence", "MentionDocLen", "MentionDocTone", "MentionDocTranslationInfo", "Extras",
-]
-
-FEED_COLUMNS: dict[str, list[str]] = {"events": EVENT_COLUMNS, "mentions": MENTION_COLUMNS}
+FEED_COLUMNS: dict[str, list[str]] = {"events": EVENT_COLUMNS}
 
 assert len(EVENT_COLUMNS) == 61 and len(set(EVENT_COLUMNS)) == 61
-assert len(MENTION_COLUMNS) == 16 and len(set(MENTION_COLUMNS)) == 16
 
 # JSON value of every Kafka message (see ingestion/file_parser.py and README "Ingestion contract").
 ENVELOPE_SCHEMA = StructType([

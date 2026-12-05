@@ -1,5 +1,7 @@
 # EDA Summary: GDELT 2.0 Events + Mentions (batch `20260101000000`)
 
+> **Scope change (2026-12-05):** Mentions were dropped from the project; only the Events dataset is processed, and the mentions raw files were deleted. The Mentions findings below are kept as a historical record of the EDA, but no longer apply to the pipeline. [eda_output.txt](eda_output.txt) still contains the full original output; re-running the script now prints the Events sections only.
+
 Script: [eda_gdelt.py](eda_gdelt.py), full output: [eda_output.txt](eda_output.txt).
 Scope: **one 15-minute batch** (00:00 UTC, 1 Jan 2026). Distributions are specific to that batch. It is a holiday midnight batch and is US-heavy. Use it to understand structure and data quality. Do not use it for volume planning beyond rough orders of magnitude.
 

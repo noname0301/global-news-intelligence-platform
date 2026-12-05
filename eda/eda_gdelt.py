@@ -281,10 +281,16 @@ def main() -> None:
     a = ap.parse_args()
     raw = Path(a.raw)
     ev = read_tsv(raw / f"{a.stamp}.export.CSV", EVENT_COLS)
-    me = read_tsv(raw / f"{a.stamp}.mentions.CSV", MENTION_COLS)
     eda_events(ev)
-    eda_mentions(me)
-    eda_join(ev, me)
+    # Mentions were dropped from the project scope and their raw files deleted. The Mentions
+    # sections below still run if a mentions file is present (historical analysis).
+    mentions_path = raw / f"{a.stamp}.mentions.CSV"
+    if mentions_path.exists():
+        me = read_tsv(mentions_path, MENTION_COLS)
+        eda_mentions(me)
+        eda_join(ev, me)
+    else:
+        h("MENTIONS: skipped (out of scope; no mentions file)")
 
 
 if __name__ == "__main__":

@@ -22,9 +22,7 @@ DLQ_TOPIC_CONFIG = {"retention.ms": str(14 * 24 * 3600 * 1000), "compression.typ
 def create(bootstrap: str, partitions: int, replication: int) -> int:
     admin = AdminClient({"bootstrap.servers": bootstrap})
     wanted = [
-        # Same partition count for events and mentions keeps them co-partitioned by GlobalEventID.
         NewTopic(config.TOPIC_EVENTS, partitions, replication, config=RAW_TOPIC_CONFIG),
-        NewTopic(config.TOPIC_MENTIONS, partitions, replication, config=RAW_TOPIC_CONFIG),
         NewTopic(config.TOPIC_DLQ, 1, replication, config=DLQ_TOPIC_CONFIG),
     ]
     existing = set(admin.list_topics(timeout=15).topics)
@@ -47,7 +45,7 @@ def describe(bootstrap: str) -> int:
     md = admin.list_topics(timeout=15)
     consumer = Consumer({"bootstrap.servers": bootstrap, "group.id": "gnip-describe", "enable.auto.commit": False})
     try:
-        for topic in (config.TOPIC_EVENTS, config.TOPIC_MENTIONS, config.TOPIC_DLQ):
+        for topic in (config.TOPIC_EVENTS, config.TOPIC_DLQ):
             if topic not in md.topics:
                 print(f"{topic:22s} MISSING")
                 continue

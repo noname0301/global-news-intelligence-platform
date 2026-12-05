@@ -14,7 +14,7 @@ pytest.importorskip("pyspark")
 from pyspark.sql import SparkSession, functions as F  # noqa: E402
 
 from streaming.bronze_pipeline import to_bronze  # noqa: E402
-from streaming.schemas.gdelt import EVENT_COLUMNS, MENTION_COLUMNS  # noqa: E402
+from streaming.schemas.gdelt import EVENT_COLUMNS  # noqa: E402
 
 KAFKA_SCHEMA = "key BINARY, value BINARY, topic STRING, partition INT, offset BIGINT, timestamp TIMESTAMP"
 
@@ -36,12 +36,6 @@ def event_line(**overrides) -> str:
     for name, v in values.items():
         fields[EVENT_COLUMNS.index(name)] = v
     return "\t".join(fields)
-
-
-def mention_line() -> str:
-    fields = [""] * 16
-    fields[0], fields[1], fields[2], fields[4] = "1281735146", "20260101000000", "20260101000000", "a.com"
-    return "\t".join(fields)  # last two fields (TranslationInfo, Extras) empty
 
 
 def envelope(raw, feed="events", **extra) -> bytes:
@@ -78,17 +72,16 @@ def test_original_line_is_reproducible(spark):
     assert rebuilt == line
 
 
-def test_mention_keeps_trailing_empty_fields(spark):
-    df = to_bronze(kafka_rows(spark, [envelope(mention_line(), feed="mentions")], "gdelt.mentions.raw"), "mentions")
+def test_event_keeps_trailing_empty_field(spark):
+    df = to_bronze(kafka_rows(spark, [envelope(event_line(SOURCEURL=""))]), "events")
     row = df.first()
-    assert row._parse_ok is True
-    assert row.MentionSourceName == "a.com" and row.Extras == "" and row.MentionDocTranslationInfo == ""
-    assert df.select(*MENTION_COLUMNS).columns == MENTION_COLUMNS
+    assert row._parse_ok is True and row.SOURCEURL == ""   # last field empty, still 61 columns
+    assert df.select(*EVENT_COLUMNS).columns == EVENT_COLUMNS
 
 
 @pytest.mark.parametrize("value", [
     envelope("1\tonly\tthree"),            # wrong field count
-    envelope(event_line(), feed="mentions"),  # feed does not match the topic's feed
+    envelope(event_line(), feed="gkg"),       # feed does not match the topic's feed
     b"{not json",                          # malformed envelope
     envelope(None),                        # missing raw line
 ])

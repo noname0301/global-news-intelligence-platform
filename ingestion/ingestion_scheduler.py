@@ -5,7 +5,7 @@
     python -m ingestion.ingestion_scheduler --rate 2000        # steady 2,000 messages/s
 
 Historical backfill and demo replay use this same path (Kappa). Records are sent one at a
-time in batch order (batch_ts, then events before mentions, then line order). The pacing
+time in batch order (batch_ts, then English before translingual, then line order). The pacing
 changes only wall-clock timing; DATEADDED and the other event-time fields are not modified.
 See ingestion/pacing.py.
 
