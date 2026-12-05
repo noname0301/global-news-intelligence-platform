@@ -9,8 +9,8 @@ Last updated: 2026-12-05
 | 0 | Exploratory data analysis (EDA) of sample data | ✅ Done |
 | 1 | Ingestion → Kafka (local files) | ✅ Done |
 | 2 | MinIO + Iceberg REST catalog + Spark in Compose | ✅ Done |
-| 3 | Spark Bronze job (Kafka → Iceberg) | ⏳ Next |
-| 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ⬜ Todo |
+| 3 | Spark Bronze job (Kafka → Iceberg) | ✅ Done |
+| 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ⏳ Next |
 | 5 | Gold aggregates → ClickHouse → Superset | ⬜ Todo |
 | 6 | GDELT download / backfill mode (30 GB) | ⬜ Todo |
 | 7 | Advanced Spark (windows, pivots, UDFs, joins, MLlib, GraphFrames) | ⬜ Todo |
@@ -114,6 +114,32 @@ This is the same set the previous version of this project used successfully. `ka
 
 **UIs:** Spark master http://localhost:8080, worker http://localhost:8081, driver http://localhost:4040 (while a job runs), MinIO console http://localhost:9001, catalog API http://localhost:8181/v1/config.
 
+## 3. Bronze streaming job (done)
+
+**Built:**
+- [streaming/schemas/gdelt.py](streaming/schemas/gdelt.py): the column lists (61 event, 16 mention columns) and the Kafka envelope schema. The single source of column names for all Spark jobs.
+- [streaming/bronze_pipeline.py](streaming/bronze_pipeline.py): one Spark application with two streaming queries, `bronze_events` and `bronze_mentions`, each with its own checkpoint at `s3a://gnip-lakehouse/checkpoints/bronze_<feed>`. The parsing is a pure function, `to_bronze()`. A listener logs one progress line per micro-batch.
+- `spark-bronze` Compose service: one driver per job, `spark.cores.max=1`, Spark UI at http://localhost:4041, `restart: on-failure:3`.
+- [tests/streaming/test_bronze.py](tests/streaming/test_bronze.py): 7 tests run inside the Spark image (`docker compose run --rm --no-deps spark-master python3 -m pytest -q /opt/app/tests/streaming`); skipped on the host. The image now includes pytest and puts `pyspark` on the Python path.
+
+**Bronze tables** `lakehouse.bronze.events` / `lakehouse.bronze.mentions`:
+- GDELT columns keep the source names and are all **STRING**, unchanged; empty stays `""`. The original line can be rebuilt exactly with `concat_ws('\t', …)` (tested).
+- Metadata columns: `_parse_ok`, `_raw_unparsed`, `_envelope_version`, `_source_set`, `_source_file`, `_line_no`, `_batch_ts`, `_ingest_ts`, `_kafka_topic`, `_kafka_partition`, `_kafka_offset`, `_kafka_timestamp`, `_bronze_ingested_at`.
+- A message that can't be parsed (bad JSON, wrong field count, feed mismatch) is **kept** with `_parse_ok = false` and the whole Kafka value in `_raw_unparsed`.
+- Partitioned by `days(_batch_ts)`. Iceberg format v2, zstd Parquet, old metadata files cleaned up automatically (keeps 50).
+
+**Controls** (command-line options): `--trigger "10 seconds"` (live), `--available-now` (process the backlog, then exit; for backfills), `--max-offsets N` (cap per micro-batch), `--starting-offsets` (first run only), `--feeds`. Start and stop it with `docker compose up -d spark-bronze` / `docker compose stop spark-bronze`. While it's stopped, Kafka holds the backlog.
+
+**Verified:**
+- First run: exactly **1,562 / 2,104** rows, all with `_parse_ok`. 1,573 distinct event IDs in mentions (matches the EDA). `EventCode` leading zeros kept.
+- **Restart:** the queries resumed with the same IDs from their checkpoints; no new batches, row counts and snapshots unchanged. So delivery from Kafka into Bronze is exactly-once.
+- **Live arrival:** downloaded the next real batch, `20260101001500`, into `data/raw` (kept zipped, which also tested the zip path) and published it with `--speed 300` while the job ran. 1,045 events and 2,042 mentions reached Bronze **about 4.6 s** after the producer read them. Kafka and Bronze agree: 2,607 events and 4,146 mentions.
+- MinIO: one Parquet file per micro-batch per partition. Compression about **5×** (1.06 MB of raw event text → 206 KB Parquet).
+
+**Observations for later:**
+- **Micro-batch duration is 8–10 s for 1–2k rows** on 1 core, close to the 10 s trigger. Fixed overhead dominates: the Iceberg commit plus catalog and S3 round trips, with two queries sharing one core. Before the 30 GB backfill, use `--available-now` with a large `--max-offsets`, give the job more cores, and measure throughput.
+- **Small files:** each micro-batch writes a new file per partition. Plan Iceberg compaction (`rewrite_data_files`) and snapshot expiry as maintenance; this belongs in the Data Storage lesson.
+
 ---
 
 ## Kappa rules (apply to every stage)
@@ -189,8 +215,15 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 - [ ] **NoSQL requirement:** confirm with the instructor whether ClickHouse counts. The architecture document already flags this.
 - [ ] **Data download:** GDELT has missing batches (seen while sampling). The backfill downloader must log the gaps and keep going.
 
-## Next step: stage 3, the Bronze streaming job
+## Next step: stage 4, the Silver streaming job
 
-Kafka (`gdelt.events.raw`, `gdelt.mentions.raw`) → parse `raw` with the explicit 61- and 16-column schemas → `lakehouse.bronze.events` / `lakehouse.bronze.mentions` (append only). Keep the envelope fields and Kafka metadata. Checkpoint on `s3a://gnip-lakehouse/checkpoints/bronze_*`. Run it as its own Compose service.
+Bronze Iceberg tables (read as a stream) → `lakehouse.silver.events` / `lakehouse.silver.mentions`, append only:
+- Proper types; `""` → null; `-1` character offsets → null.
+- Timestamps `day_date`, `dateadded_ts`, `event_time_ts`, `mention_time_ts`.
+- Validation rules from the EDA; failing rows go to a quarantine table.
+- `dropDuplicatesWithinWatermark` on `GlobalEventID` (events) and `GlobalEventID` + `MentionIdentifier` (mentions).
+- Broadcast lookups: CAMEO root and event codes, QuadClass labels, FIPS → ISO countries.
+- Derived columns, including the `is_late` flag (late-data scenario 1).
+- Partitioned by `days(dateadded_ts)` and `bucket(N, GlobalEventID)`.
 
-**Done when** the tables hold exactly 1,562 and 2,104 rows, and restarting the job adds no rows.
+**Done when** every Bronze row ends up in exactly one of Silver or quarantine, a re-sent batch produces no duplicates in Silver, and restarting the job adds no rows.

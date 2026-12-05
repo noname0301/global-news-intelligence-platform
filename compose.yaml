@@ -17,6 +17,7 @@ x-spark-common: &spark-common
     context: ./deployment/docker/spark
   volumes:
     - ./streaming:/opt/app/streaming:ro
+    - ./tests:/opt/app/tests:ro
 
 services:
   kafka:
@@ -179,6 +180,32 @@ services:
       SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-2g}
     ports:
       - "127.0.0.1:8081:8081"   # worker UI
+
+  # ---------------------------------------------------------------------------
+  # Streaming jobs: one service (= one Spark driver) per job.
+  # Start/stop independently: docker compose up -d spark-bronze / docker compose stop spark-bronze
+  # ---------------------------------------------------------------------------
+  spark-bronze:
+    <<: *spark-common
+    container_name: gnip-spark-bronze
+    hostname: spark-bronze   # executors connect back to this driver
+    restart: on-failure:3
+    command: ["/opt/spark/bin/spark-submit",
+              "--conf", "spark.cores.max=1",
+              "--conf", "spark.driver.memory=1g",
+              "/opt/app/streaming/bronze_pipeline.py",
+              "--trigger", "10 seconds"]
+    depends_on:
+      spark-worker:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+      iceberg-rest:
+        condition: service_healthy
+    environment:
+      <<: *lakehouse-s3-env
+    ports:
+      - "127.0.0.1:4041:4040"   # this job's Spark UI (Structured Streaming tab)
 
 volumes:
   kafka-data:

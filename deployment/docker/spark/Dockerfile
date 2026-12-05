@@ -35,8 +35,12 @@ RUN set -eux; \
     mkdir -p /opt/spark/work /opt/app; \
     chown -R spark:spark /opt/spark/work /opt/app
 
+# pytest: run the Spark transformation tests inside this image (python3 -m pytest).
+RUN python3 -m pip install --no-cache-dir "pytest==8.3.5"
+
 COPY conf/ /opt/spark/conf/
+# /opt/spark/python + py4j: makes `import pyspark` work in plain python3 (tests), not only via spark-submit.
 ENV SPARK_CONF_DIR=/opt/spark/conf \
-    PYTHONPATH=/opt/app
+    PYTHONPATH=/opt/app:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.7-src.zip
 
 USER spark

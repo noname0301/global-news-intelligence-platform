@@ -10,7 +10,7 @@ Kappa-architecture streaming analytics on GDELT 2.0. See
 |---|---|
 | 1. Ingestion → Kafka | done (local files; GDELT download mode to follow) |
 | 2. MinIO + Iceberg REST + Spark | done |
-| 3. Spark Bronze job | todo |
+| 3. Spark Bronze job | done |
 | 4. Silver job | todo |
 | 5. Gold → ClickHouse → Superset | todo |
 
@@ -44,10 +44,23 @@ Check that Spark, Iceberg, MinIO and Kafka work together. Add `--cleanup` to dro
 docker exec gnip-spark-master /opt/spark/bin/spark-submit /opt/app/streaming/jobs/smoke_test.py --cleanup
 ```
 
+Bronze streaming job (Kafka → `lakehouse.bronze.events` / `lakehouse.bronze.mentions`). It runs continuously and picks up new Kafka messages every 10 s:
+
+```powershell
+docker compose up -d spark-bronze      # start (resumes from its checkpoint)
+docker compose stop spark-bronze       # stop; Kafka keeps the backlog
+docker logs -f gnip-spark-bronze       # one progress line per micro-batch
+docker exec gnip-spark-master /opt/spark/bin/spark-sql -e "SELECT count(*) FROM lakehouse.bronze.events"
+
+# Spark transformation tests (run inside the Spark image)
+docker compose run --rm --no-deps spark-master python3 -m pytest -q /opt/app/tests/streaming
+```
+
 UIs (localhost only):
 - Spark master: http://localhost:8080
 - Spark worker: http://localhost:8081
 - Spark driver (while a job runs): http://localhost:4040
+- Bronze job (Structured Streaming tab): http://localhost:4041
 - MinIO console: http://localhost:9001 (root login from `.env`)
 - Iceberg catalog API: http://localhost:8181/v1/config
 
