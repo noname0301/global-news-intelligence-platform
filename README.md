@@ -85,7 +85,7 @@ docker exec gnip-clickhouse clickhouse client --user gnip_admin --password <CLIC
 
 To change the dashboard, edit `superset/build_bundle.py` and run `docker compose run --rm superset-init` (re-import updates the same objects). Changes made only in the UI are lost on a reset.
 
-End-to-end test from an empty state (files → producer → Kafka → Bronze → ref seed → Silver → Gold in MinIO → ClickHouse → Superset, plus restart, re-send and deduplication checks; 40 checks). **It deletes the Kafka, MinIO, catalog, ClickHouse and Superset volumes first; `data/raw` is never touched.** Expected counts are computed from `data/raw`. It ends with PASS/FAIL, exit code 0/1, and leaves the stack running:
+End-to-end test from an empty state (files → producer → Kafka → Bronze → ref seed → Silver → Gold in MinIO → ClickHouse → Superset, plus restart, re-send and deduplication checks; 43 checks). **It deletes the Kafka, MinIO, catalog, ClickHouse and Superset volumes first; `data/raw` is never touched.** Expected counts are computed from `data/raw`. It ends with PASS/FAIL, exit code 0/1, and leaves the stack running:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1          # asks before deleting
@@ -109,8 +109,8 @@ UIs (localhost only):
 Prerequisites: Docker Desktop with about 10 GB of memory for its VM, Python 3.11+ with `.venv` (see Quick start), `.env` created from `.env.example`. `data/raw` is not in git, so download it first; the lookups in `data/lookups` are.
 
 ```powershell
-# 0. Data: two days of GDELT Events (192 files, about 9 MB; skips files already present)
-python -m ingestion.file_downloader --start 2026-01-01T00:00 --end 2026-01-02T23:45
+# 0. Data: ten days of GDELT Events (960 files, about 45 MB; skips files already present)
+python -m ingestion.file_downloader --start 2026-01-01T00:00 --end 2026-01-10T23:45
 
 # 1. Clean slate (DELETES Kafka, MinIO, Iceberg catalog, ClickHouse and Superset volumes; data/raw is kept)
 docker compose down -v
@@ -124,18 +124,20 @@ docker compose run --rm spark-ref-seed            # lookups -> lakehouse.ref.* (
 # 3. Streaming jobs (Bronze -> Silver -> Gold -> ClickHouse)
 docker compose up -d spark-bronze spark-silver spark-gold
 
-# 4. Preload history: day 1 as fast as possible (batch 0..96 = 2026-01-01 00:00 .. 01-02 00:00)
-python -m ingestion.ingestion_scheduler --limit-batches 97
+# 4. Preload history: days 1-9 (batches 0..863), fast but PACED (about 4 min). Unpaced would put
+#    several days into one Spark micro-batch, and the event-date watermarks (G4) would then keep
+#    reports they should drop, because a watermark only moves between micro-batches.
+python -m ingestion.ingestion_scheduler --limit-batches 864 --speed 3600
 
 # 5. Live part of the demo: open http://localhost:8088/superset/dashboard/gnip-overview/ (refreshes every 10 s)
-#    and stream day 2 at a visible pace (the ledger skips day 1)
+#    and stream day 10 at a visible pace (the ledger skips days 1-9; about 8 minutes)
 python -m ingestion.ingestion_scheduler --speed 180
 ```
 
-To verify the whole chain instead, run the e2e test. It does steps 1–3, streams everything in `data/raw` and runs 40 checks (allow about 20 minutes for two days of data):
+To verify the whole chain instead, run the e2e test. It does steps 1–3, streams everything in `data/raw` and runs 43 checks (allow about 30-40 minutes for ten days of data):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1 -Yes -Speed 900 -TimeoutSec 900
+powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1 -Yes -Speed 3600 -TimeoutSec 2400   # -Speed 0 = unpaced
 ```
 
 Repeating the live part requires either a reset (steps 1–5) or new days downloaded. Re-sending with `--force` is deduplicated by Silver, so the dashboard does not change.

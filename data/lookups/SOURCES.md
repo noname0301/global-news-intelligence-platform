@@ -27,6 +27,7 @@ Line endings are CRLF, with some LF lines; the loader handles both.
 | CAMEO event code `106` used by GDELT but missing from `CAMEO.eventcodes.txt` and `CAMEO.goldsteinscale.txt` (1 event on 2026-01-01) | Extra row `106` → "Demand withdrawal" (CAMEO codebook), Goldstein −5.0 (the value GDELT records for it, same as 105 and 107) |
 | FIPS code `RB` used by GDELT but missing from `FIPS.country.txt` (found in batch `20260101004500`; the same event's other locations use `RI` = Serbia) | Extra row `RB` → Serbia / SRB |
 | FIPS code `OC` used by GDELT for oceans ("Indian Ocean", "Atlantic Ocean"; 6 events on 2026-01-02) but missing from `FIPS.country.txt`, which uses `OS` for oceans | Extra row `OC` → Oceans, no ISO code (same as `OS`) |
+| FIPS code `YI` (Yugoslavia / Serbia and Montenegro, dissolved 2006) used by GDELT but missing from `FIPS.country.txt` (10 events, 2026-01-03..10) | Extra row `YI` → Serbia and Montenegro / `SCG`, as GeoNames maps it |
 | FIPS codes without a GeoNames ISO match | Explicit mapping for `GZ` → PS, `JN` → SJ, US minor islands → UM, French scattered islands → TF; 12 remain without ISO (oceans, undersea features, disputed or uninhabited areas) |
 
 The seed job fails, without writing anything, if any key is duplicated or a new unclassified country code appears.

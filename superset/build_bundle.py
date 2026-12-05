@@ -94,6 +94,21 @@ DATASETS = {
                     col("outcome", STR, label="Outcome"), col("rows", INT)],
         "metrics": [metric("total_rows", "SUM(rows)", "Rows", ",d")],
     },
+    "sliding": {
+        "table_name": "v_events_hourly_sliding",
+        "main_dttm_col": "window_start",
+        "description": "Gold G2: events per 1-hour window sliding every 15 minutes, by action country. "
+                       "Windows overlap: compare windows, never sum them.",
+        "columns": [col("window_start", TS, True, "Window start (UTC)"), col("window_end", TS, True),
+                    col("country_iso3", STR, label="Country (ISO3)"), col("country_name", STR, label="Country"),
+                    col("events", INT), col("conflict_events", INT), col("material_conflict_events", INT),
+                    col("conflict_share", "Float64"), col("articles", "Nullable(Int64)"),
+                    col("weighted_tone", FLOAT), col("stability_index", FLOAT)],
+        # one row per (window, country): SUM over a point = that window's value for the country/total
+        "metrics": [metric("events_in_hour", "SUM(events)", "Events in the hour", ",d"),
+                    metric("conflict_ratio_hour", "SUM(conflict_events) / nullIf(SUM(events), 0)",
+                           "Conflict share in the hour", ".1%")],
+    },
     "late": {
         "table_name": "v_late_data_completeness",
         "main_dttm_col": "event_date",
@@ -202,6 +217,9 @@ def raw_table(name: str, dataset: str, columns: list[str], order: list[tuple[str
 
 
 CHARTS += [
+    timeseries("Events per hour, top countries (1-hour window sliding every 15 min)", "sliding",
+               "echarts_timeseries_line", ["events_in_hour"], groupby=["country_name"],
+               filters=[KNOWN_COUNTRY], series_limit=8),
     raw_table("Late data: totals by event date, all reports vs watermark", "late",
               ["event_date", "events_all_reports", "events_reported_late", "events_watermark_1d",
                "completeness_1d", "events_watermark_7d", "completeness_7d"],
@@ -217,6 +235,7 @@ LAYOUT = [
     [("Conflict share by country (countries with 20+ events)", 8, 70), ("Top countries", 4, 70)],
     [("Events per 15 minutes by QuadClass", 6, 55), ("Conflict share by continent (hourly)", 6, 55)],
     [("Rows per batch window: valid vs quarantined", 8, 45), ("Data-quality flags and quarantine reasons", 4, 45)],
+    [("Events per hour, top countries (1-hour window sliding every 15 min)", 12, 55)],
     [("Late data: totals by event date, all reports vs watermark", 7, 60), ("Top 10 countries per event date", 5, 60)],
 ]
 DASHBOARD = {"title": "GDELT global news: live overview", "slug": "gnip-overview"}

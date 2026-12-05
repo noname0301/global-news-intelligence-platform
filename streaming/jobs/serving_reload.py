@@ -22,6 +22,7 @@ log = logging.getLogger("serving_reload")
 # Gold Iceberg table -> (ClickHouse table, key columns stored as '' when NULL, date column to chunk by)
 RELOAD_TABLES = {
     "lakehouse.gold.events_15m": ("events_15m", ["country_iso3"], "window_start"),
+    "lakehouse.gold.events_hourly_sliding": ("events_hourly_sliding", ["country_iso3"], "window_start"),
     "lakehouse.gold.data_quality_15m": ("data_quality_15m", ["code"], "window_start"),
     "lakehouse.gold.daily_by_event_date": ("daily_by_event_date", ["country_iso3", "event_root_code"], "event_date"),
     "lakehouse.gold.top_countries_daily": ("top_countries_daily", [], "event_date"),

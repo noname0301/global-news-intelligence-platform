@@ -7,7 +7,7 @@ import pytest
 pytest.importorskip("pyspark")
 
 from sample_rows import FIGHT, bronze, line  # noqa: E402
-from streaming.gold_pipeline import data_quality_15m, events_15m, weighted_mean  # noqa: E402
+from streaming.gold_pipeline import data_quality_15m, events_15m, events_hourly_sliding, weighted_mean  # noqa: E402
 from streaming.silver_pipeline import quarantine, silver_events  # noqa: E402
 
 
@@ -70,3 +70,14 @@ def test_weighted_mean_udaf(spark):
                                "k string, tone double, articles int")
     r = {x.k: x.w for x in df.groupBy("k").agg(weighted_mean("tone", "articles").alias("w")).collect()}
     assert r["a"] == pytest.approx(-5.0) and r["b"] is None
+
+
+def test_events_hourly_sliding_each_event_in_four_windows(silver):
+    """1-hour windows every 15 minutes: events at 00:00 (2) and 00:15 (1) for CHN."""
+    g = rows_by(events_hourly_sliding(silver), "window_start", "country_iso3")
+    chn = {k[0].strftime("%H:%M"): r.events for k, r in g.items() if k[1] == "CHN"}
+    assert chn == {"23:15": 2, "23:30": 3, "23:45": 3, "00:00": 3, "00:15": 1}
+    assert sum(chn.values()) == 3 * 4                                  # every event in exactly 4 windows
+    r = g[(datetime(2026, 1, 1, 0, 0), "CHN")]
+    assert r.window_end == datetime(2026, 1, 1, 1, 0) and r.conflict_events == 1
+    assert r.conflict_share == pytest.approx(1 / 3)

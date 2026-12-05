@@ -39,6 +39,26 @@ ENGINE = ReplacingMergeTree(_gold_processed_at)
 PARTITION BY toYYYYMM(window_start)
 ORDER BY (window_start, country_iso3);
 
+-- G2: events per 1-hour window sliding every 15 minutes x action country. Windows overlap: never
+-- sum events across windows (each event is in 4 of them); compare windows instead.
+CREATE TABLE IF NOT EXISTS gnip.events_hourly_sliding
+(
+    window_start             DateTime('UTC'),
+    window_end               DateTime('UTC'),
+    country_iso3             LowCardinality(String),
+    events                   Int64,
+    conflict_events          Int64,
+    material_conflict_events Int64,
+    conflict_share           Float64,
+    articles                 Nullable(Int64),
+    weighted_tone            Nullable(Float64),
+    stability_index          Nullable(Float64),
+    _gold_processed_at       DateTime64(3, 'UTC')
+)
+ENGINE = ReplacingMergeTree(_gold_processed_at)
+PARTITION BY toYYYYMM(window_start)
+ORDER BY (window_start, country_iso3);
+
 -- G8: data-quality outcomes per 15-minute window (GDELT batch time)
 CREATE TABLE IF NOT EXISTS gnip.data_quality_15m
 (
@@ -176,3 +196,12 @@ SELECT t.event_date, t.position, t.rank, t.country_iso3,
        t.events, t.conflict_events, t.conflict_share, t.share_of_day
 FROM gnip.top_countries_daily AS t FINAL
 LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c ON c.iso3 = t.country_iso3;
+
+-- Views come last: they need every table above to exist (fresh volume).
+CREATE OR REPLACE VIEW gnip.v_events_hourly_sliding AS
+SELECT s.window_start, s.window_end, s.country_iso3,
+       if(s.country_iso3 = '', 'Unknown location', if(c.name = '', s.country_iso3, c.name)) AS country_name,
+       s.events, s.conflict_events, s.material_conflict_events, s.conflict_share, s.articles,
+       s.weighted_tone, s.stability_index
+FROM gnip.events_hourly_sliding AS s FINAL
+LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c ON c.iso3 = s.country_iso3;

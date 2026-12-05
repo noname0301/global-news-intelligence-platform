@@ -13,7 +13,7 @@ Last updated: 2026-12-05
 | 2 | MinIO + Iceberg REST catalog + Spark in Compose | ✅ Done |
 | 3 | Spark Bronze job (Kafka → Iceberg) | ✅ Done |
 | 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ✅ Done |
-| 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1, G8, G3, G4 → ClickHouse → Superset done; G2, G5, G6, G7 next |
+| 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1, G2, G3, G4, G8 → ClickHouse → Superset done; G5, G6, G7 next |
 | 6 | GDELT download / backfill mode (30 GB) | 🟡 Downloader done (1 day fetched); full backfill todo |
 | 7 | Advanced Spark (windows, pivots, UDFs, joins, MLlib, GraphFrames) | ⬜ Todo |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
@@ -372,9 +372,37 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 - 98.5% of events are reported on the same day.
 - With a 1-day watermark, a day closes only once data two days later arrives. The 7-day watermark needs 9 days of data before its first day closes. **To show G4 properly, stream at least ~10 days.**
 
+## 5d. Gold G2: sliding window (done)
+
+- **G2 `gold.events_hourly_sliding`**: `window(dateadded_ts, "1 hour", "15 minutes")` × action country, 30-minute watermark, append. Each event lands in 4 overlapping windows, a smoothed version of G1 for trends and the alert baseline.
+  - Columns: events, conflict and material-conflict counts, conflict share, articles, weighted tone, stability index.
+- ClickHouse `events_hourly_sliding` + view `v_events_hourly_sliding`. Superset line chart *Events per hour, top countries* (8 countries, 13 charts in total). Windows overlap, so their values are never summed across windows.
+- Tests: a unit test (each event in exactly 4 windows). e2e **43 checks**: the hour-aligned windows don't overlap and cover the timeline, so their sum must equal the Silver events in closed hours, with no duplicates and ClickHouse = Iceberg.
+- `scripts/e2e_test.ps1 -Speed 0` streams unpaced, for large `data/raw` sets.
+- **Data:** `data/raw` now holds **10 days (2026-01-01 → 01-10, 960 batches, no gaps)**, about 980k events, enough to close days under both G4 watermarks.
+
+**Findings from the 10-day runs:**
+- FIPS `YI` (Yugoslavia / Serbia and Montenegro, dissolved 2006) is still emitted by GDELT (10 events). Added as a supplement → `SCG`, as GeoNames maps it.
+- **A false alarm from a check:** "G2 duplicate rows: 2" came from counting distinct 32-bit `hash()` values. About 100k rows give a few collisions by chance; the exact count of distinct keys was 101,600 of 101,600. The e2e checks now use the 64-bit `xxhash64`.
+- **Late data, G3 vs G4 with 10 days** (event dates Dec 26-30): 1-day watermark kept **0%**, 7-day watermark kept **100%**. Dec 25: 91% vs 100%.
+- **A watermark result depends on how data is chunked into micro-batches** (lesson-learned material). In an unpaced replay, Spark read several days in one micro-batch. A watermark only moves between micro-batches, so the 1-day watermark kept reports that were 2+ days late (Jan 1-3 showed 100% despite ~1,000 late reports per day). Paced replay (`--speed 3600` for the preload) gives batches of minutes to hours of GDELT time, and the watermark behaves as designed. The demo preload is therefore paced, not unpaced.
+- **Verified, paced (`--speed 3600`), e2e 43/43 on 10 days:**
+  - 979,990 events; G1 978,462 and G2 977,832 (hour-aligned) = Silver in closed windows; G3 979,990 = all Silver.
+  - ClickHouse = Iceberg; no unknown codes; restart and re-send change nothing.
+  - Late data (all reports / kept by 1-day / kept by 7-day watermark):
+
+| Event date | All reports | 1-day watermark | 7-day watermark |
+|---|---|---|---|
+| Dec 26-30 | 239-559 each | 0% | 100% |
+| Dec 31 | 1,002 | 11.8% | 100% |
+| Jan 1 | 63,259 | 98.4% (lost exactly its 1,003 late reports) | 100% |
+| Jan 2 | 73,978 | 98.5% | 100% |
+| Jan 3 | 70,584 | 99.0% | still open |
+| Jan 9-10 | 121,460 / 78,620 | still open | still open |
+
 ## Next step: stage 5, Gold part 2b
 
-1. G2 `events_hourly_sliding`, G5 `dyads_daily`, G7 `sources_daily`.
+1. G5 `dyads_daily`, G7 `sources_daily`.
 2. G6 `country_alerts` (`applyInPandasWithState`).
 
 Each new Gold table gets a ClickHouse table (`SERVING_TABLES` in `serving.py`) and charts in `build_bundle.py`.

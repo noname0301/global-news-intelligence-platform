@@ -7,6 +7,7 @@ Design: docs/transformation_plan.md section 5. One streaming query per Gold tabl
 own checkpoint. Implemented so far:
 
     gold_events_15m           G1  silver.events            -> gold.events_15m
+    gold_events_hourly_sliding G2 silver.events            -> gold.events_hourly_sliding
     gold_data_quality_15m     G8  silver.events + quarantine -> gold.data_quality_15m
     gold_daily_by_event_date  G3  silver.events            -> gold.daily_by_event_date (+ _log,
                                                               gold.top_countries_daily), MERGE
@@ -45,6 +46,7 @@ SILVER_EVENTS = "lakehouse.silver.events"
 SILVER_QUARANTINE = "lakehouse.silver.events_quarantine"
 
 WINDOW = "15 minutes"
+SLIDING_WINDOW, SLIDE = "1 hour", "15 minutes"   # G2: each event lands in 4 overlapping windows
 WATERMARK = "30 minutes"   # DATEADDED arrives in order; this mainly decides when windows close
 
 QUAD_COLUMNS = {1: "events_verbal_coop", 2: "events_material_coop",
@@ -105,6 +107,33 @@ def events_15m(silver: DataFrame, watermark: str = WATERMARK) -> DataFrame:
         (F.col("conflict_events") / F.col("events")).alias("conflict_share"),
         (F.col("events_material_conflict") / F.col("events")).alias("material_conflict_share"),
         "articles", "mentions", "avg_tone", "weighted_tone", "avg_goldstein", "stability_index",
+        F.current_timestamp().alias("_gold_processed_at"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# G2: events per 1-hour window sliding every 15 minutes x action country
+# ---------------------------------------------------------------------------
+
+def events_hourly_sliding(silver: DataFrame, watermark: str = WATERMARK) -> DataFrame:
+    """Sliding window on dateadded_ts: a smoothed version of G1 (each 15-minute batch counts in four
+    overlapping hourly windows), the input for trend and anomaly views. Ratios are computed per
+    window from sums, so they are exact for each window (they must not be summed across windows)."""
+    agg = (silver
+           .withWatermark("dateadded_ts", watermark)
+           .groupBy(F.window("dateadded_ts", SLIDING_WINDOW, SLIDE).alias("w"),
+                    F.col("action_geo_country_iso3").alias("country_iso3"))
+           .agg(F.count("*").alias("events"),
+                F.count_if("is_conflict").alias("conflict_events"),
+                F.count_if(F.col("quad_class") == 4).alias("material_conflict_events"),
+                F.sum("num_articles").alias("articles"),
+                _weighted_avg("avg_tone", "num_articles").alias("weighted_tone"),
+                _weighted_avg("goldstein_scale", "num_articles").alias("stability_index")))
+    return agg.select(
+        F.col("w.start").alias("window_start"), F.col("w.end").alias("window_end"), "country_iso3",
+        "events", "conflict_events", "material_conflict_events",
+        (F.col("conflict_events") / F.col("events")).alias("conflict_share"),
+        "articles", "weighted_tone", "stability_index",
         F.current_timestamp().alias("_gold_processed_at"),
     )
 
@@ -210,6 +239,8 @@ def main(argv: list[str] | None = None) -> int:
     queries = [
         start_query("gold_events_15m", events_15m(stream(SILVER_EVENTS), args.watermark),
                     f"{NAMESPACE}.events_15m", [F.days("window_start")], args, spark, serving),
+        start_query("gold_events_hourly_sliding", events_hourly_sliding(stream(SILVER_EVENTS), args.watermark),
+                    f"{NAMESPACE}.events_hourly_sliding", [F.days("window_start")], args, spark, serving),
         start_query("gold_data_quality_15m",
                     data_quality_15m(stream(SILVER_EVENTS), stream(SILVER_QUARANTINE), args.watermark),
                     f"{NAMESPACE}.data_quality_15m", [F.days("window_start")], args, spark, serving),

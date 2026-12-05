@@ -59,7 +59,9 @@ EVENT_CODE_SUPPLEMENT = {"106": ("Demand withdrawal", -5.0)}
 # 20260101004500, in an event whose other locations are coded RI = Serbia.
 # OC: oceans (the file uses OS); GDELT uses it for "Indian Ocean", "Atlantic Ocean" (2026-01-02,
 # 6 events). Not a country, so no ISO code, like OS.
-FIPS_SUPPLEMENT = {"RB": ("Serbia", "RS"), "OC": ("Oceans", None)}
+# YI: legacy FIPS code of Yugoslavia / Serbia and Montenegro (dissolved 2006), still emitted by GDELT
+# (2026-01-03..10, 10 events, e.g. alongside Zemun, Serbia). Mapped as GeoNames maps it: CS / SCG.
+FIPS_SUPPLEMENT = {"RB": ("Serbia", "RS"), "OC": ("Oceans", None), "YI": ("Serbia and Montenegro", "CS")}
 
 # FIPS codes that GeoNames does not map, with a clear ISO equivalent.
 FIPS_ISO2_OVERRIDES = {

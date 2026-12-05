@@ -33,6 +33,7 @@ BATCH_ID_PROPERTY = "gnip.batch-id"
 # Gold Iceberg table -> (ClickHouse table, key columns whose NULL is stored as '')
 SERVING_TABLES: dict[str, tuple[str, list[str]]] = {
     "lakehouse.gold.events_15m": ("events_15m", ["country_iso3"]),
+    "lakehouse.gold.events_hourly_sliding": ("events_hourly_sliding", ["country_iso3"]),
     "lakehouse.gold.data_quality_15m": ("data_quality_15m", ["code"]),
     "lakehouse.gold.daily_by_event_date_wm": ("daily_by_event_date_wm", ["country_iso3"]),
 }
