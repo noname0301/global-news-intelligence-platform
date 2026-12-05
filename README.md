@@ -56,6 +56,13 @@ docker exec gnip-spark-master /opt/spark/bin/spark-sql -e "SELECT count(*) FROM 
 docker compose run --rm --no-deps spark-master python3 -m pytest -q /opt/app/tests/streaming
 ```
 
+End-to-end test from an empty state (files → producer → Kafka → Bronze → Iceberg in MinIO, plus restart and re-send checks). **It deletes the Kafka, MinIO and catalog volumes first; `data/raw` is never touched.** Expected counts are computed from `data/raw`. It ends with PASS/FAIL, exit code 0/1, and leaves the stack running:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1          # asks before deleting
+powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1 -Yes     # no prompt; options: -Speed 300 -TimeoutSec 300
+```
+
 UIs (localhost only):
 - Spark master: http://localhost:8080
 - Spark worker: http://localhost:8081

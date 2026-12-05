@@ -136,6 +136,16 @@ This is the same set the previous version of this project used successfully. `ka
 - **Live arrival:** downloaded the next real batch, `20260101001500`, into `data/raw` (kept zipped, which also tested the zip path) and published it with `--speed 300` while the job ran. 1,045 events and 2,042 mentions reached Bronze **about 4.6 s** after the producer read them. Kafka and Bronze agree: 2,607 events and 4,146 mentions.
 - MinIO: one Parquet file per micro-batch per partition. Compression about **5×** (1.06 MB of raw event text → 206 KB Parquet).
 
+**End-to-end test:** [scripts/e2e_test.ps1](scripts/e2e_test.ps1), with [scripts/e2e_helpers.py](scripts/e2e_helpers.py) for the counting.
+- What it does: reset (deletes the volumes), start the stack, create topics, start Bronze, produce `data/raw`, then check:
+  - Kafka counts equal the expected counts, computed from `data/raw` with the producer's own parser;
+  - Bronze counts equal the expected counts, with every row parsed;
+  - the catalog lists the tables, and MinIO holds Parquet files, metadata and checkpoint commits;
+  - a Bronze restart adds no rows;
+  - a second producer run is fully skipped by the ledger.
+- First run: **14/14 checks passed** (2,607 events, 4,146 mentions, about 2 minutes).
+- Extend it with Silver and Gold checks in later stages.
+
 **Observations for later:**
 - **Micro-batch duration is 8–10 s for 1–2k rows** on 1 core, close to the 10 s trigger. Fixed overhead dominates: the Iceberg commit plus catalog and S3 round trips, with two queries sharing one core. Before the 30 GB backfill, use `--available-now` with a large `--max-offsets`, give the job more cores, and measure throughput.
 - **Small files:** each micro-batch writes a new file per partition. Plan Iceberg compaction (`rewrite_data_files`) and snapshot expiry as maintenance; this belongs in the Data Storage lesson.
