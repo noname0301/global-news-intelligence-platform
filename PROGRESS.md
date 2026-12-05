@@ -312,6 +312,9 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 **Bugs and findings on the way:**
 - `writeStream.foreachBatch(f).toTable(t)` silently ignores `f` and uses Iceberg's own streaming sink. Gold reached Iceberg but not ClickHouse; the first e2e run caught it. Fixed with `.start()`, plus a regression test.
 - Two codes GDELT uses are missing from its CAMEO lookup files: country `SSD` (South Sudan, 78 events) and event code `106` "Demand withdrawal" (1 event). Added as documented supplements (`lookups.py`, `SOURCES.md`); the e2e "no unknown codes" check caught them.
+- Superset "Events by country" failed with ClickHouse `ILLEGAL_AGGREGATION` (code 184). The metric `events` = `SUM(events)` became the alias `events`, and ClickHouse aliases apply to the whole query, so `SUM(conflict_events)/SUM(events)` turned into a nested aggregate. Fix: metric names never equal column names (`total_events`, `conflict_ratio`, …), enforced by a check in `build_bundle.py`.
+- `superset import-dashboards` never overwrites existing datasets or charts, so the renamed metrics didn't reach the running Superset. [superset/import_assets.py](superset/import_assets.py) now uses Superset's assets importer, which overwrites everything, so the code is the source of truth. Charts have stable keys, so renaming one doesn't orphan the old chart.
+- All 10 charts were checked in a headless browser (Playwright): no errors.
 - One e2e run aborted because the whole Docker/WSL VM stalled for about 5 minutes (all containers paused, the producer timed out). There were no OOM kills; the producer correctly refused to mark the file as done. The rerun passed. Memory headroom is small (~12 of 15.5 GB used with the kind cluster running).
 
 **Verified** (e2e 35/35, full day):
