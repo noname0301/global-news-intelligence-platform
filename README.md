@@ -12,6 +12,7 @@ Kappa-architecture streaming analytics on GDELT 2.0 **Events** (Mentions and GKG
 | 2. MinIO + Iceberg REST + Spark | done |
 | 3. Spark Bronze job | done |
 | 4. Reference data + Silver job | done |
+| 5. Gold | G1 + G8 done |
 | 5. Gold → ClickHouse → Superset | todo |
 
 ## Quick start (local dev, Docker Compose)
@@ -62,9 +63,11 @@ Reference data and Silver (design: [docs/transformation_plan.md](docs/transforma
 docker compose run --rm spark-ref-seed   # data/lookups -> lakehouse.ref.* (re-run after changing lookups, then restart Silver)
 docker compose up -d spark-silver        # bronze.events -> silver.events, silver.events_quarantine, silver.event_locations
 docker logs -f gnip-spark-silver         # per micro-batch: rows, watermark, deduplication state
+docker compose up -d spark-gold          # silver.* -> gold.events_15m (G1), gold.data_quality_15m (G8)
+docker logs -f gnip-spark-gold           # watermark and open-window state; rows appear when windows close
 ```
 
-End-to-end test from an empty state (files → producer → Kafka → Bronze → ref seed → Silver in MinIO, plus restart, re-send and deduplication checks; 22 checks). **It deletes the Kafka, MinIO and catalog volumes first; `data/raw` is never touched.** Expected counts are computed from `data/raw`. It ends with PASS/FAIL, exit code 0/1, and leaves the stack running:
+End-to-end test from an empty state (files → producer → Kafka → Bronze → ref seed → Silver → Gold in MinIO, plus restart, re-send and deduplication checks; 28 checks). **It deletes the Kafka, MinIO and catalog volumes first; `data/raw` is never touched.** Expected counts are computed from `data/raw`. It ends with PASS/FAIL, exit code 0/1, and leaves the stack running:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1          # asks before deleting
@@ -77,6 +80,7 @@ UIs (localhost only):
 - Spark driver (while a job runs): http://localhost:4040
 - Bronze job (Structured Streaming tab): http://localhost:4041
 - Silver job: http://localhost:4042
+- Gold job: http://localhost:4043
 - MinIO console: http://localhost:9001 (root login from `.env`)
 - Iceberg catalog API: http://localhost:8181/v1/config
 

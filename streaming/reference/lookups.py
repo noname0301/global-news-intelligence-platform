@@ -46,6 +46,11 @@ CAMEO_TERRITORIES = {"WSB": "PSE", "GZS": "PSE"}          # West Bank, Gaza Stri
 CAMEO_CITIES = {"BAG": "IRQ"}                              # Baghdad
 CAMEO_LEGACY_ISO3 = {"ROM": "ROU", "TMP": "TLS", "IMY": "IMN", "MTN": "MNE"}
 
+# FIPS codes that GDELT emits but FIPS.country.txt lacks: added as extra rows (name, ISO2).
+# RB: alternate FIPS 10-4 code for Serbia (the file and GeoNames use RI). Seen in batch
+# 20260101004500, in an event whose other locations are coded RI = Serbia.
+FIPS_SUPPLEMENT = {"RB": ("Serbia", "RS")}
+
 # FIPS codes that GeoNames does not map, with a clear ISO equivalent.
 FIPS_ISO2_OVERRIDES = {
     "GZ": "PS",                                             # Gaza Strip -> Palestine
@@ -189,8 +194,16 @@ def fips_countries(lookup_dir: Path) -> list[dict]:
     by_fips.update({g["equivalent_fips"]: g for g in geo if g["equivalent_fips"] and g["equivalent_fips"] not in by_fips})
     by_iso2 = {g["iso2"]: g for g in geo}
     rows = []
-    for code, name in (r[:2] for r in read_rows(lookup_dir / "FIPS.country.txt", header=False)):
-        g = by_iso2.get(FIPS_ISO2_OVERRIDES[code]) if code in FIPS_ISO2_OVERRIDES else by_fips.get(code)
+    entries = [tuple(r[:2]) for r in read_rows(lookup_dir / "FIPS.country.txt", header=False)]
+    in_file = {code for code, _ in entries}
+    supplement = [(code, name) for code, (name, _) in FIPS_SUPPLEMENT.items() if code not in in_file]
+    for code, name in entries + supplement:
+        if code in FIPS_SUPPLEMENT:
+            g = by_iso2.get(FIPS_SUPPLEMENT[code][1])
+        elif code in FIPS_ISO2_OVERRIDES:
+            g = by_iso2.get(FIPS_ISO2_OVERRIDES[code])
+        else:
+            g = by_fips.get(code)
         rows.append({"fips": code, "name": name,
                      "iso2": g["iso2"] if g else None, "iso3": g["iso3"] if g else None,
                      "continent": g["continent"] if g else None})

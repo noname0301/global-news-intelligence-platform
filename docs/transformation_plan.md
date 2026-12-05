@@ -1,6 +1,6 @@
 # Transformation Plan: Bronze → Silver → Gold (Events only)
 
-**Status: APPROVED 2026-12-05 (defaults D1–D9).** Implemented: Bronze (§2), reference data (§3), Silver (§4). Next: Gold (§5).
+**Status: APPROVED 2026-12-05 (defaults D1–D9).** Implemented: Bronze (§2), reference data (§3), Silver (§4), Gold G1 + G8 (§5). Next: G3/G4, G2/G5/G7, G6.
 **Scope:** GDELT Events only. Mentions were dropped on 2026-12-05 to simplify the project.
 Open decisions are collected in §9.
 
@@ -191,6 +191,13 @@ One row per event per location role, using `stack(3, 'actor1', …, 'actor2', �
 | G6 | `gold.country_alerts` | one row per alert | **Arbitrary stateful processing** (`applyInPandasWithState`) per country: keeps a rolling baseline of 15-min event counts and emits an alert when a window exceeds it (D7), with an event-time state timeout | event-time timeout / append | append | Alerts panel, Grafana |
 | G7 | `gold.sources_daily` | 1-day window × `registered_domain` | events, avg tone, conflict share, distinct countries covered | 1 h / append | append | Media-source dashboard |
 | G8 | `gold.data_quality_15m` | 15-min window × outcome (`valid` / reason code / `dq_flag`) | **Union of streams**: `silver.events` + quarantine | 30 min / append | append | Data-quality dashboard, alerts |
+
+**Implementation notes (G1, G8):**
+- G1's grain is window × country, with one count column per QuadClass.
+- Weighted tone and stability index use a native Σ(v·w)/Σw expression, because Spark rejects a pandas UDAF in the same `agg()` as native aggregates.
+- G8 leaves out quarantined messages that have no batch time.
+
+Details in PROGRESS.md section 5.
 
 **Metric definitions:**
 

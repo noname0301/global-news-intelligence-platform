@@ -251,6 +251,29 @@ services:
     ports:
       - "127.0.0.1:4042:4040"   # this job's Spark UI
 
+  # Gold streaming job: silver.* -> gold.* (closed windows, append). Window state in RocksDB.
+  spark-gold:
+    <<: *spark-common
+    container_name: gnip-spark-gold
+    hostname: spark-gold
+    restart: on-failure:3
+    command: ["/opt/spark/bin/spark-submit",
+              "--conf", "spark.cores.max=2",
+              "--conf", "spark.driver.memory=1g",
+              "--conf", "spark.sql.streaming.stateStore.providerClass=org.apache.spark.sql.execution.streaming.state.RocksDBStateStoreProvider",
+              "--conf", "spark.sql.streaming.stateStore.rocksdb.changelogCheckpointing.enabled=true",
+              "/opt/app/streaming/gold_pipeline.py",
+              "--trigger", "10 seconds"]
+    depends_on:
+      spark-worker:
+        condition: service_started
+      iceberg-rest:
+        condition: service_healthy
+    environment:
+      <<: *lakehouse-s3-env
+    ports:
+      - "127.0.0.1:4043:4040"   # this job's Spark UI
+
 volumes:
   kafka-data:
   minio-data:

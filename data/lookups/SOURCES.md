@@ -23,6 +23,7 @@ Line endings are CRLF, with some LF lines; the loader handles both.
 | Typo or name-variant duplicates (`wel`, `WTO`) | Explicit label override |
 | Codes with two different meanings (`CEM`, `bod`, `moh`, `mon`) | Merged label `"A / B"`, `is_ambiguous = true` |
 | CAMEO "country" codes that are regions (25), territories (`WSB`, `GZS`), a city (`BAG`), or old codes (`ROM`, `TMP`, `IMY`, `MTN`) | `kind` column; `iso3` null for regions; explicit ISO3 for the others |
+| FIPS code `RB` used by GDELT but missing from `FIPS.country.txt` (found in batch `20260101004500`; the same event's other locations use `RI` = Serbia) | Extra row `RB` → Serbia / SRB |
 | FIPS codes without a GeoNames ISO match | Explicit mapping for `GZ` → PS, `JN` → SJ, US minor islands → UM, French scattered islands → TF; 12 remain without ISO (oceans, undersea features, disputed or uninhabited areas) |
 
 The seed job fails, without writing anything, if any key is duplicated or a new unclassified country code appears.

@@ -11,22 +11,12 @@ import pytest
 
 pytest.importorskip("pyspark")
 
-from pyspark.sql import SparkSession, functions as F  # noqa: E402
+from pyspark.sql import functions as F  # noqa: E402
 
 from streaming.bronze_pipeline import to_bronze  # noqa: E402
 from streaming.schemas.gdelt import EVENT_COLUMNS  # noqa: E402
 
 KAFKA_SCHEMA = "key BINARY, value BINARY, topic STRING, partition INT, offset BIGINT, timestamp TIMESTAMP"
-
-
-@pytest.fixture(scope="module")
-def spark():
-    s = (SparkSession.builder.master("local[1]").appName("bronze-tests")
-         .config("spark.sql.session.timeZone", "UTC").config("spark.ui.enabled", "false")
-         .config("spark.sql.defaultCatalog", "spark_catalog")   # never touch the Iceberg catalog
-         .config("spark.sql.shuffle.partitions", "1").getOrCreate())
-    yield s
-    s.stop()
 
 
 def event_line(**overrides) -> str:

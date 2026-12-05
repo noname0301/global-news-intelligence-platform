@@ -13,7 +13,7 @@ Last updated: 2026-12-05
 | 2 | MinIO + Iceberg REST catalog + Spark in Compose | ✅ Done |
 | 3 | Spark Bronze job (Kafka → Iceberg) | ✅ Done |
 | 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ✅ Done |
-| 5 | Gold aggregates → ClickHouse → Superset | ⏳ Next |
+| 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1 + G8 done; G2–G7, ClickHouse, Superset next |
 | 6 | GDELT download / backfill mode (30 GB) | ⬜ Todo |
 | 7 | Advanced Spark (windows, pivots, UDFs, joins, MLlib, GraphFrames) | ⬜ Todo |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
@@ -271,14 +271,35 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 - [ ] **NoSQL requirement:** confirm with the instructor whether ClickHouse counts. The architecture document already flags this.
 - [ ] **Data download:** GDELT has missing batches (seen while sampling). The backfill downloader must log the gaps and keep going.
 
-## Next step: stage 5, Gold
+## 5. Gold, part 1: G1 + G8 (done)
 
-`silver.events` (read as a stream) → `gold.*`, following [docs/transformation_plan.md](docs/transformation_plan.md) section 5, in this order:
-1. G1 `events_15m` (tumbling window; the weighted-tone aggregate can now be a streaming pandas UDAF) and G8 `data_quality_15m`.
-2. G3 `daily_by_event_date` (`foreachBatch` recompute + `MERGE`, `rank()`) and G4 (watermark on `event_date`, 1 vs 7 days).
-3. G5 `dyads_daily` and G7 `sources_daily`.
-4. G6 `country_alerts` (`applyInPandasWithState`).
+**Built:**
+- [streaming/gold_pipeline.py](streaming/gold_pipeline.py): one application, one streaming query per Gold table, append mode on closed windows, RocksDB state.
+  - **G1 `gold.events_15m`:** 15-minute tumbling window on `dateadded_ts` × `country_iso3` (action location), watermark 30 min. Columns: event count; count per QuadClass (conditional sums, the streaming stand-in for `pivot`); conflict and late counts; conflict and material-conflict shares; articles; mentions; average tone; article-weighted tone; average Goldstein; stability index.
+  - **G8 `gold.data_quality_15m`:** union of the `silver.events` and quarantine streams, counted per 15-minute window of `_batch_ts` × category (`valid`, `flag`, `quarantined`, `reason`) × code.
+- `spark-gold` Compose service (2 cores, RocksDB, UI :4043).
+- Shared Spark test fixtures in [tests/streaming/conftest.py](tests/streaming/conftest.py) and [tests/streaming/sample_rows.py](tests/streaming/sample_rows.py); 5 new Gold tests (35 Spark tests in total).
+- e2e extended to **28 checks**.
+- Three more real batches (00:30, 00:45, 01:00) added to `data/raw`, so the watermark passes the first windows. Without them G1 would correctly stay empty. Sample now: 5 batches, 5,596 events.
+
+**Deviations from the plan, and why:**
+- **G1 grain is window × country** (the plan listed window × country × QuadClass *and* per-QuadClass columns, which contradict each other). Per-QuadClass counts are columns, which keeps conflict share meaningful.
+- **Weighted tone and stability index in G1 use a native Σ(v·w)/Σw expression.** Spark rejects a pandas aggregate UDF in the same `agg()` as native aggregates (`INVALID_PANDAS_UDF_PLACEMENT`). The `weighted_mean` pandas UDAF is kept and tested, for G3's `foreachBatch` and the analytics jobs, where it can be the only aggregate.
+- **G8 leaves out quarantined messages whose envelope JSON is unreadable.** They have no GDELT batch time, and using Kafka arrival time instead would mix two clocks and push the watermark ahead. They remain in `silver.events_quarantine`.
+
+**Verified** (e2e 28/28):
+- G1 events = Silver events in closed windows: **2,607** (windows 00:00 and 00:15). The later windows stay open, as they should with a 30-minute watermark and data up to 01:00.
+- Per-QuadClass columns add up; G8's valid rows = 2,607.
+- RocksDB state files are in the Gold checkpoint, and the progress log shows the watermark at 00:30 with 150 open groups in state.
+- Restart and a full re-send (`--force`) leave G1 and G8 unchanged.
+
+**Data finding:** FIPS `RB` (an alternate code for Serbia) appears in batch 00:45 but not in `FIPS.country.txt`; the e2e test's "no unknown codes" check caught it. It's added as a documented supplement in `lookups.py` and `SOURCES.md`. Because Silver is append-only, the fix was applied by **replaying** the data with the corrected reference tables (Kappa reprocessing).
+
+## Next step: stage 5, Gold part 2
+
+Remaining Gold tables from [docs/transformation_plan.md](docs/transformation_plan.md) section 5, in this order:
+1. G3 `daily_by_event_date` (`foreachBatch`: recompute affected dates from Silver + `MERGE`; `rank()` → `top_countries_daily`; `weighted_mean` UDAF) and G4 (watermark on `event_date`, 1 vs 7 days).
+2. G2 `events_hourly_sliding`, G5 `dyads_daily`, G7 `sources_daily`.
+3. G6 `country_alerts` (`applyInPandasWithState`).
 
 Then ClickHouse and Superset for the first dashboard.
-
-**Done when** every Gold table is non-empty after its watermark passes, G1 totals equal Silver counts in closed windows, G3 totals equal Silver counts grouped by `event_date`, and a restart changes nothing.

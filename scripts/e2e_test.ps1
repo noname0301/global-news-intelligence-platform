@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  End-to-end test: files -> producer -> Kafka -> Bronze -> Silver (Iceberg tables in MinIO).
+  End-to-end test: files -> producer -> Kafka -> Bronze -> Silver -> Gold (Iceberg tables in MinIO).
 
 .DESCRIPTION
   1. Reset: docker compose down -v (DELETES Kafka, MinIO and catalog volumes) + ingestion ledger.
@@ -16,7 +16,9 @@
  10. Catalog lists the tables; MinIO holds Parquet files, metadata and checkpoints.
  11. Restart Bronze and Silver: no counts change (checkpoints / exactly-once).
  12. Producer re-run: the ledger skips every file.
- 13. Re-send everything (--force): Bronze doubles, Silver unchanged (deduplication).
+ 13. Re-send everything (--force): Bronze doubles, Silver and Gold unchanged (deduplication).
+  Gold: windows close only when the watermark (latest event time - 30 min) passes their end, so
+  with batches up to T the windows ending <= T-30min are expected in gold.events_15m.
   The stack is left running for inspection. Exit code 0 = all checks passed.
 
 .EXAMPLE
@@ -59,7 +61,8 @@ function Invoke-SparkSql([string]$sql, [int]$columns) {
 }
 
 function Get-Counts {
-    # bronze, bronze_unparsed, silver, quarantine, locations, expected_locations, unknown_flagged, silver_distinct_ids
+    # bronze, bronze_unparsed, silver, quarantine, locations, expected_locations, unknown_flagged, silver_distinct_ids,
+    # gold G1 events, G1 per-quad sum, G8 valid rows, silver events in windows that should be closed
     $sql = 'SELECT (SELECT count(*) FROM lakehouse.bronze.events), ' +
            '(SELECT count(*) - count_if(_parse_ok) FROM lakehouse.bronze.events), ' +
            '(SELECT count(*) FROM lakehouse.silver.events), ' +
@@ -67,11 +70,17 @@ function Get-Counts {
            '(SELECT count(*) FROM lakehouse.silver.event_locations), ' +
            '(SELECT coalesce(sum(cast(actor1_geo_type IS NOT NULL AS INT) + cast(actor2_geo_type IS NOT NULL AS INT) + cast(action_geo_type IS NOT NULL AS INT)), 0) FROM lakehouse.silver.events), ' +
            "(SELECT count_if(exists(dq_flags, f -> f LIKE 'unknown%')) FROM lakehouse.silver.events), " +
-           '(SELECT count(DISTINCT global_event_id) FROM lakehouse.silver.events)'
-    $n = Invoke-SparkSql $sql 8
+           '(SELECT count(DISTINCT global_event_id) FROM lakehouse.silver.events), ' +
+           '(SELECT coalesce(sum(events), 0) FROM lakehouse.gold.events_15m), ' +
+           '(SELECT coalesce(sum(events_verbal_coop + events_material_coop + events_verbal_conflict + events_material_conflict), 0) FROM lakehouse.gold.events_15m), ' +
+           "(SELECT coalesce(sum(rows), 0) FROM lakehouse.gold.data_quality_15m WHERE category = 'valid'), " +
+           '(SELECT count_if(timestamp_seconds(floor(unix_timestamp(dateadded_ts) / 900) * 900 + 900) <= ' +
+           '  (SELECT max(dateadded_ts) FROM lakehouse.silver.events) - INTERVAL 30 MINUTES) FROM lakehouse.silver.events)'
+    $n = Invoke-SparkSql $sql 12
     if (-not $n) { return $null }
     return [pscustomobject]@{ bronze = $n[0]; unparsed = $n[1]; silver = $n[2]; quarantine = $n[3];
-                              locations = $n[4]; expected_locations = $n[5]; unknown = $n[6]; silver_ids = $n[7] }
+                              locations = $n[4]; expected_locations = $n[5]; unknown = $n[6]; silver_ids = $n[7];
+                              g1 = $n[8]; g1_quads = $n[9]; g8_valid = $n[10]; closed = $n[11] }
 }
 
 function Wait-Counts([scriptblock]$done, [int]$timeout) {
@@ -79,7 +88,7 @@ function Wait-Counts([scriptblock]$done, [int]$timeout) {
     $c = $null
     do {
         $c = Get-Counts
-        if ($c) { Write-Host ("  bronze={0} silver={1} quarantine={2} locations={3}" -f $c.bronze, $c.silver, $c.quarantine, $c.locations) }
+        if ($c) { Write-Host ("  bronze={0} silver={1} quarantine={2} locations={3} gold_g1={4} (closed={5})" -f $c.bronze, $c.silver, $c.quarantine, $c.locations, $c.g1, $c.closed) }
         if ($c -and (& $done $c)) { break }
         Start-Sleep -Seconds 5
     } while ((Get-Date) -lt $deadline)
@@ -135,10 +144,11 @@ $ref = Invoke-SparkSql $refSql 2
 Test-Check 'ref tables seeded' ($ref -and $ref[0] -gt 0) "cameo_event_codes rows=$(if ($ref) { $ref[0] })"
 Test-Check 'ref keys unique' ($ref -and $ref[1] -eq 0) "duplicate keys=$(if ($ref) { $ref[1] })"
 
-Write-Step '5. Start Bronze and Silver streaming jobs'
-Invoke-Required 'start jobs' { docker compose up -d spark-bronze spark-silver }
+Write-Step '5. Start Bronze, Silver and Gold streaming jobs'
+Invoke-Required 'start jobs' { docker compose up -d spark-bronze spark-silver spark-gold }
 Test-Check 'bronze job started' (Wait-Started 'gnip-spark-bronze' 0 180) 'log shows "started N queries"'
 Test-Check 'silver job started' (Wait-Started 'gnip-spark-silver' 0 180) 'log shows "started N queries"'
+Test-Check 'gold job started' (Wait-Started 'gnip-spark-gold' 0 240) 'log shows "started N queries"'
 
 Write-Step "6. Produce data/raw -> Kafka (--speed $Speed)"
 Invoke-Required 'producer' { & $python -m ingestion.ingestion_scheduler --speed $Speed }
@@ -148,8 +158,8 @@ $kafka = & $python scripts\e2e_helpers.py kafka-counts | ConvertFrom-Json
 Test-Check 'kafka events' ($kafka.events -eq $expected.events) "$($kafka.events) (expected $($expected.events))"
 Test-Check 'kafka dlq' ($kafka.dlq -eq $expected.dlq) "$($kafka.dlq) (expected $($expected.dlq))"
 
-Write-Step "8-9. Wait for Bronze and Silver to catch up (timeout ${TimeoutSec}s)"
-$c = Wait-Counts { param($x) $x.bronze -ge $expected.events -and ($x.silver + $x.quarantine) -ge $expected.distinct_ids -and $x.locations -ge $x.expected_locations -and $x.locations -gt 0 } $TimeoutSec
+Write-Step "8-9. Wait for Bronze, Silver and Gold to catch up (timeout ${TimeoutSec}s)"
+$c = Wait-Counts { param($x) $x.bronze -ge $expected.events -and ($x.silver + $x.quarantine) -ge $expected.distinct_ids -and $x.locations -ge $x.expected_locations -and $x.locations -gt 0 -and $x.closed -gt 0 -and $x.g1 -ge $x.closed -and $x.g8_valid -ge $x.closed } $TimeoutSec
 Test-Check 'bronze events' ($c -and $c.bronze -eq $expected.events) "$($c.bronze) (expected $($expected.events))"
 Test-Check 'bronze all parsed' ($c -and $c.unparsed -eq 0) "$($c.unparsed) rows with _parse_ok = false"
 Test-Check 'silver + quarantine = distinct events' ($c -and ($c.silver + $c.quarantine) -eq $expected.distinct_ids) `
@@ -158,15 +168,19 @@ Test-Check 'silver ids unique' ($c -and $c.silver_ids -eq $c.silver) "$($c.silve
 Test-Check 'silver no unknown codes' ($c -and $c.unknown -eq 0) "$($c.unknown) rows flagged unknown_*"
 Test-Check 'event_locations consistent' ($c -and $c.locations -eq $c.expected_locations) `
     "$($c.locations) rows (expected $($c.expected_locations) from silver.events)"
+Test-Check 'gold G1 = silver in closed windows' ($c -and $c.closed -gt 0 -and $c.g1 -eq $c.closed) `
+    "$($c.g1) events in gold.events_15m (expected $($c.closed); later windows still open)"
+Test-Check 'gold G1 quad columns add up' ($c -and $c.g1_quads -eq $c.g1) "$($c.g1_quads) = $($c.g1)"
+Test-Check 'gold G8 valid rows' ($c -and $c.g8_valid -eq $c.closed) "$($c.g8_valid) (expected $($c.closed))"
 
 Write-Step '10. Catalog and MinIO'
 try {
     $names = @()
-    foreach ($ns in 'bronze', 'silver', 'ref') {
+    foreach ($ns in 'bronze', 'silver', 'gold', 'ref') {
         $t = Invoke-RestMethod -Uri "http://127.0.0.1:8181/v1/namespaces/$ns/tables" -TimeoutSec 10
         $names += @($t.identifiers | ForEach-Object { "$ns.$($_.name)" })
     }
-    $need = 'bronze.events', 'silver.events', 'silver.events_quarantine', 'silver.event_locations', 'ref.cameo_event_codes', 'ref.fips_countries'
+    $need = 'bronze.events', 'silver.events', 'silver.events_quarantine', 'silver.event_locations', 'gold.events_15m', 'gold.data_quality_15m', 'ref.cameo_event_codes', 'ref.fips_countries'
     $missing = @($need | Where-Object { $names -notcontains $_ })
     Test-Check 'catalog tables' ($missing.Count -eq 0) "$($names.Count) tables; missing: $($missing -join ', ')"
 } catch { Test-Check 'catalog tables' $false $_.Exception.Message }
@@ -178,19 +192,21 @@ $listing = docker run --rm --network gnip_default -e "AK=$($envVars['LAKEHOUSE_S
 $parquet = @($listing | Where-Object { $_ -match 'warehouse/(bronze|silver)/.*/data/.*\.parquet' })
 $checkpoints = @($listing | Where-Object { $_ -match 'checkpoints/(bronze_events|silver_events|silver_events_quarantine|silver_event_locations)/commits/' })
 $state = @($listing | Where-Object { $_ -match 'checkpoints/silver_events/state/' })
+$goldState = @($listing | Where-Object { $_ -match 'checkpoints/gold_events_15m/state/' })
 Test-Check 'minio parquet files' ($parquet.Count -gt 0) "$($parquet.Count) data files under warehouse/bronze and silver"
 Test-Check 'minio checkpoints' ($checkpoints.Count -gt 0) "$($checkpoints.Count) committed micro-batches"
 Test-Check 'silver state store' ($state.Count -gt 0) "$($state.Count) RocksDB state files for deduplication"
+Test-Check 'gold state store' ($goldState.Count -gt 0) "$($goldState.Count) RocksDB state files for open windows"
 
-Write-Step '11. Restart Bronze and Silver: counts must not change'
-$b0 = Get-StartedCount 'gnip-spark-bronze'; $s0 = Get-StartedCount 'gnip-spark-silver'
-Invoke-Required 'restart jobs' { docker compose restart spark-bronze spark-silver }
-$ok = (Wait-Started 'gnip-spark-bronze' $b0 180) -and (Wait-Started 'gnip-spark-silver' $s0 180)
+Write-Step '11. Restart Bronze, Silver and Gold: counts must not change'
+$b0 = Get-StartedCount 'gnip-spark-bronze'; $s0 = Get-StartedCount 'gnip-spark-silver'; $g0 = Get-StartedCount 'gnip-spark-gold'
+Invoke-Required 'restart jobs' { docker compose restart spark-bronze spark-silver spark-gold }
+$ok = (Wait-Started 'gnip-spark-bronze' $b0 180) -and (Wait-Started 'gnip-spark-silver' $s0 180) -and (Wait-Started 'gnip-spark-gold' $g0 240)
 Test-Check 'jobs restarted' $ok 'queries resumed from checkpoints'
 Start-Sleep -Seconds 25   # let at least two triggers pass
 $after = Get-Counts
-Test-Check 'no change after restart' ($after -and $after.bronze -eq $c.bronze -and $after.silver -eq $c.silver -and $after.locations -eq $c.locations) `
-    "bronze=$($after.bronze) silver=$($after.silver) locations=$($after.locations)"
+Test-Check 'no change after restart' ($after -and $after.bronze -eq $c.bronze -and $after.silver -eq $c.silver -and $after.locations -eq $c.locations -and $after.g1 -eq $c.g1 -and $after.g8_valid -eq $c.g8_valid) `
+    "bronze=$($after.bronze) silver=$($after.silver) locations=$($after.locations) gold_g1=$($after.g1) gold_g8=$($after.g8_valid)"
 
 Write-Step '12. Producer re-run: ledger skips every file'
 Invoke-Required 'producer re-run' { & $python -m ingestion.ingestion_scheduler --speed $Speed }
@@ -206,13 +222,14 @@ Test-Check 'bronze keeps duplicates' ($d -and $d.bronze -eq (2 * $expected.event
 Test-Check 'silver unchanged by re-send' ($d -and $d.silver -eq $c.silver -and $d.silver_ids -eq $d.silver) `
     "silver=$($d.silver) (before $($c.silver)); distinct=$($d.silver_ids)"
 Test-Check 'locations unchanged by re-send' ($d -and $d.locations -eq $c.locations) "$($d.locations) (before $($c.locations))"
+Test-Check 'gold unchanged by re-send' ($d -and $d.g1 -eq $c.g1 -and $d.g8_valid -eq $c.g8_valid) "gold_g1=$($d.g1) gold_g8=$($d.g8_valid) (before $($c.g1), $($c.g8_valid))"
 
 # ---------------------------------------------------------------------------
 Write-Step 'Summary'
 $results | Format-Table -AutoSize | Out-String | Write-Host
 $failed = @($results | Where-Object { $_.Result -eq 'FAIL' }).Count
 if ($failed -eq 0) {
-    Write-Host "ALL $($results.Count) CHECKS PASSED. Stack left running: MinIO http://localhost:9001, Bronze UI :4041, Silver UI :4042" -ForegroundColor Green
+    Write-Host "ALL $($results.Count) CHECKS PASSED. Stack left running: MinIO http://localhost:9001, Spark UIs: Bronze :4041, Silver :4042, Gold :4043" -ForegroundColor Green
     exit 0
 }
 Write-Host "$failed of $($results.Count) CHECKS FAILED" -ForegroundColor Red
