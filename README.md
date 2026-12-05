@@ -85,7 +85,7 @@ docker exec gnip-clickhouse clickhouse client --user gnip_admin --password <CLIC
 
 To change the dashboard, edit `superset/build_bundle.py` and run `docker compose run --rm superset-init` (re-import updates the same objects). Changes made only in the UI are lost on a reset.
 
-End-to-end test from an empty state (files → producer → Kafka → Bronze → ref seed → Silver → Gold in MinIO → ClickHouse → Superset, plus restart, re-send and deduplication checks; 35 checks). **It deletes the Kafka, MinIO, catalog, ClickHouse and Superset volumes first; `data/raw` is never touched.** Expected counts are computed from `data/raw`. It ends with PASS/FAIL, exit code 0/1, and leaves the stack running:
+End-to-end test from an empty state (files → producer → Kafka → Bronze → ref seed → Silver → Gold in MinIO → ClickHouse → Superset, plus restart, re-send and deduplication checks; 40 checks). **It deletes the Kafka, MinIO, catalog, ClickHouse and Superset volumes first; `data/raw` is never touched.** Expected counts are computed from `data/raw`. It ends with PASS/FAIL, exit code 0/1, and leaves the stack running:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1          # asks before deleting
@@ -132,7 +132,7 @@ python -m ingestion.ingestion_scheduler --limit-batches 97
 python -m ingestion.ingestion_scheduler --speed 180
 ```
 
-To verify the whole chain instead, run the e2e test. It does steps 1–3, streams everything in `data/raw` and runs 35 checks (allow about 20 minutes for two days of data):
+To verify the whole chain instead, run the e2e test. It does steps 1–3, streams everything in `data/raw` and runs 40 checks (allow about 20 minutes for two days of data):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1 -Yes -Speed 900 -TimeoutSec 900

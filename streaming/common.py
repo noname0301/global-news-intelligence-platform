@@ -6,6 +6,7 @@ import logging
 
 from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql.streaming import StreamingQuery, StreamingQueryListener
+from pyspark.sql.types import StructField, StructType
 
 log = logging.getLogger("gnip")
 
@@ -24,10 +25,14 @@ def setup_logging() -> None:
 
 def ensure_table(spark: SparkSession, table: str, df: DataFrame, partitioned_by: list[Column],
                  properties: dict[str, str] | None = None) -> None:
-    """Create an Iceberg table with the schema of `df` (batch or streaming) if it doesn't exist."""
+    """Create an Iceberg table with the schema of `df` (batch or streaming) if it doesn't exist.
+    Top-level columns are created nullable: Spark marks e.g. count() as NOT NULL, but a later write
+    of the same column computed differently (sum() over a log table, a MERGE source) is nullable,
+    and Iceberg rejects nullable values for a required column."""
     if spark.catalog.tableExists(table):
         return
-    writer = spark.createDataFrame([], df.schema).writeTo(table).using("iceberg").partitionedBy(*partitioned_by)
+    schema = StructType([StructField(f.name, f.dataType, True, f.metadata) for f in df.schema.fields])
+    writer = spark.createDataFrame([], schema).writeTo(table).using("iceberg").partitionedBy(*partitioned_by)
     for k, v in {**TABLE_PROPERTIES, **(properties or {})}.items():
         writer = writer.tableProperty(k, v)
     writer.create()

@@ -13,7 +13,7 @@ Last updated: 2026-12-05
 | 2 | MinIO + Iceberg REST catalog + Spark in Compose | ✅ Done |
 | 3 | Spark Bronze job (Kafka → Iceberg) | ✅ Done |
 | 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ✅ Done |
-| 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1 + G8 → ClickHouse → Superset done; G2–G7 next |
+| 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1, G8, G3, G4 → ClickHouse → Superset done; G2, G5, G6, G7 next |
 | 6 | GDELT download / backfill mode (30 GB) | 🟡 Downloader done (1 day fetched); full backfill todo |
 | 7 | Advanced Spark (windows, pivots, UDFs, joins, MLlib, GraphFrames) | ⬜ Todo |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
@@ -334,11 +334,47 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 - New finding from day 2: FIPS `OC` (oceans; the file uses `OS`) in 6 events. Added as a supplement, but Silver is append-only, so the 6 rows already in Silver keep the `unknown_geo_country` flag until the next replay (e.g. the from-scratch demo in README).
 - Reproducibility: README "Demo from scratch" (download → reset → infra → ref seed → jobs → preload day 1 → stream day 2 live) and the e2e test.
 
-## Next step: stage 5, Gold part 2
+## 5c. Gold part 2a: G3 + G4, late data by event date (done)
 
-Remaining Gold tables from [docs/transformation_plan.md](docs/transformation_plan.md) section 5, in this order:
-1. G3 `daily_by_event_date` (`foreachBatch`: recompute affected dates from Silver + `MERGE`; `rank()` → `top_countries_daily`; `weighted_mean` UDAF) and G4 (watermark on `event_date`, 1 vs 7 days).
-2. G2 `events_hourly_sliding`, G5 `dyads_daily`, G7 `sources_daily`.
-3. G6 `country_alerts` (`applyInPandasWithState`).
+**Built** ([streaming/gold_event_date.py](streaming/gold_event_date.py), started by the Gold job):
+- **G3 `gold.daily_by_event_date`** (event date × action country × CAMEO root code), `foreachBatch`, no watermark, no streaming state. Per micro-batch:
+  1. Partial totals are appended to `gold.daily_by_event_date_log`, once per batch (snapshot tagged with query id + batch id).
+  2. The totals of the event dates touched by the batch are recomputed from the log and **`MERGE`d** (update or insert).
+  3. **`gold.top_countries_daily`** is recomputed with window functions (`rank`, `row_number`, share of the day via `sum() over`) and `MERGE`d, with `WHEN NOT MATCHED BY SOURCE … DELETE` for countries that dropped out of the top 10.
+  - Every step is retry-safe. Earlier days' totals keep rising as late reports arrive (late-data scenario 2).
+- **G4 `gold.daily_by_event_date_wm`**: a streaming aggregation with a **watermark on the event date**, one query each for 1 day and 7 days (D6), append mode. A day is written once its watermark passes, and later reports are dropped (`numRowsDroppedByWatermark`). Future-dated events are excluded, because one of them would push the watermark ahead and drop everything (late-data scenario 1).
+- **Custom aggregate in a pipeline:** the `weighted_mean` pandas UDAF computes each batch's article-weighted tone. Spark refuses it next to native aggregates (also in batch mode, probed), so it runs in its own aggregation and is joined back null-safely. The log keeps the weight, so totals recombine batches exactly.
+- **ClickHouse:** `daily_by_event_date`, `top_countries_daily`, `daily_by_event_date_wm`, plus views `v_late_data_completeness` (G3 vs G4 per event date, completeness %) and `v_top_countries_daily`.
+  - The schema moved to [storage/clickhouse/schema.sql](storage/clickhouse/schema.sql). It is applied on every `up` by the one-shot `clickhouse-schema` service, so schema changes reach an existing volume (init scripts only run on an empty one).
+- **Superset:** two tables. *Late data: totals by event date, all reports vs watermark* and *Top 10 countries per event date* (12 charts in total).
+- `ensure_table` now creates all top-level columns nullable. Spark marks `count()` NOT NULL, but the same column recomputed by `sum()` over the log is nullable, and Iceberg rejects that for a required column.
+- Tests: 5 new Spark tests, including a real multi-batch stream showing the 1-day watermark dropping a late row that the 7-day watermark keeps (53 Spark tests). e2e: **40 checks** (G3 = all Silver events, one row per key, top-10 validity, G4 without duplicates, ClickHouse G3 = Iceberg).
+
+**Verified** (e2e 40/40, two days, 136,916 events):
+- G3 total = Silver = 136,916 (nothing dropped), one row per key; ClickHouse = Iceberg.
+- Restart and full re-send change nothing.
+- Late-data comparison (`v_late_data_completeness`):
+
+| Event date | All reports (G3) | 1-day watermark kept | 7-day watermark kept |
+|---|---|---|---|
+| 2025-12-25 | 238 | 77 (32%) | **238 (100%)** |
+| 2025-12-31 | 118 | 118 (100%) | still open |
+| 2025-12-03, 2025-01-02, 2016-01-0x | 236, 479, 40 | 0 | 0 |
+| 2026-01-01 / 01-02 | 62,256 / 72,741 | still open | still open |
+
+- Partial counts for very old dates (e.g. 2025-01-01: 86 of 398) come from the **first micro-batch**. Spark applies a watermark only from the batch after it was set, so the first batch accepts everything. Later reports for those dates are dropped.
+- The view counts a day as closed once G4 has written that day or a later one; a closed day without rows lost all its reports (0%).
+
+**Deviation from the plan:** the plan recomputed touched dates from `silver.events`. Silver is partitioned by `DATEADDED`, not event date, so at 30 GB that would scan all of Silver on every 10-second batch. The per-batch log is small and partitioned by month of event date.
+
+**Data facts that shape the demo:**
+- GDELT rounds old event dates (exactly one month back, one year back, …), so two days of data have only 11 distinct event dates.
+- 98.5% of events are reported on the same day.
+- With a 1-day watermark, a day closes only once data two days later arrives. The 7-day watermark needs 9 days of data before its first day closes. **To show G4 properly, stream at least ~10 days.**
+
+## Next step: stage 5, Gold part 2b
+
+1. G2 `events_hourly_sliding`, G5 `dyads_daily`, G7 `sources_daily`.
+2. G6 `country_alerts` (`applyInPandasWithState`).
 
 Each new Gold table gets a ClickHouse table (`SERVING_TABLES` in `serving.py`) and charts in `build_bundle.py`.

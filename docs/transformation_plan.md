@@ -1,6 +1,6 @@
 # Transformation Plan: Bronze → Silver → Gold (Events only)
 
-**Status: APPROVED 2026-12-05 (defaults D1–D9).** Implemented: Bronze (§2), reference data (§3), Silver (§4), Gold G1 + G8 (§5). Next: G3/G4, G2/G5/G7, G6.
+**Status: APPROVED 2026-12-05 (defaults D1–D9).** Implemented: Bronze (§2), reference data (§3), Silver (§4), Gold G1, G8, G3, G4 (§5). Next: G2/G5/G7, G6.
 **Scope:** GDELT Events only. Mentions were dropped on 2026-12-05 to simplify the project.
 Open decisions are collected in §9.
 
@@ -191,6 +191,12 @@ One row per event per location role, using `stack(3, 'actor1', …, 'actor2', �
 | G6 | `gold.country_alerts` | one row per alert | **Arbitrary stateful processing** (`applyInPandasWithState`) per country: keeps a rolling baseline of 15-min event counts and emits an alert when a window exceeds it (D7), with an event-time state timeout | event-time timeout / append | append | Alerts panel, Grafana |
 | G7 | `gold.sources_daily` | 1-day window × `registered_domain` | events, avg tone, conflict share, distinct countries covered | 1 h / append | append | Media-source dashboard |
 | G8 | `gold.data_quality_15m` | 15-min window × outcome (`valid` / reason code / `dq_flag`) | **Union of streams**: `silver.events` + quarantine | 30 min / append | append | Data-quality dashboard, alerts |
+
+**Implementation notes (G3, G4):**
+- G3 recomputes touched event dates from a per-batch log table (`gold.daily_by_event_date_log`), not from `silver.events`. Silver isn't partitioned by event date, so that would scan all of Silver every batch.
+- The weighted-tone UDAF runs in its own aggregation and is joined back (Spark rejects mixing it with native aggregates, also in batch mode).
+- G4's grain is event date × country (no root code), to keep the streaming state small.
+- Details in PROGRESS.md section 5c.
 
 **Implementation notes (G1, G8):**
 - G1's grain is window × country, with one count column per QuadClass.

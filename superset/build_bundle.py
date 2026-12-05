@@ -94,6 +94,31 @@ DATASETS = {
                     col("outcome", STR, label="Outcome"), col("rows", INT)],
         "metrics": [metric("total_rows", "SUM(rows)", "Rows", ",d")],
     },
+    "late": {
+        "table_name": "v_late_data_completeness",
+        "main_dttm_col": "event_date",
+        "description": "Gold G3 vs G4: daily totals by event date from all reports (MERGE) and with a "
+                       "1-day / 7-day watermark (NULL until that watermark closes the day).",
+        "columns": [col("event_date", "Date", True, "Event date"),
+                    col("events_all_reports", INT, label="All reports (G3)"),
+                    col("events_reported_late", INT, label="Reported > 1 day late"),
+                    col("events_watermark_1d", "Nullable(Int64)", label="Kept, 1-day watermark"),
+                    col("events_watermark_7d", "Nullable(Int64)", label="Kept, 7-day watermark"),
+                    col("completeness_1d", FLOAT, label="Completeness 1-day"),
+                    col("completeness_7d", FLOAT, label="Completeness 7-day")],
+        "metrics": [metric("sum_events_all_reports", "SUM(events_all_reports)", "All reports", ",d")],
+    },
+    "top": {
+        "table_name": "v_top_countries_daily",
+        "main_dttm_col": "event_date",
+        "description": "Gold G3: top 10 countries per event date (rank / row_number window functions).",
+        "columns": [col("event_date", "Date", True, "Event date"), col("position", "Int32", label="#"),
+                    col("rank", "Int32", label="Rank"), col("country_iso3", STR, label="ISO3"),
+                    col("country_name", STR, label="Country"), col("events", INT, label="Events"),
+                    col("conflict_events", INT), col("conflict_share", "Float64", label="Conflict share"),
+                    col("share_of_day", "Float64", label="Share of the day")],
+        "metrics": [metric("sum_top_events", "SUM(events)", "Events", ",d")],
+    },
 }
 
 # ---------------------------------------------------------------------------
@@ -165,12 +190,34 @@ CHARTS = [
         "timeseries_limit_metric": "total_rows", "order_desc": True, "row_limit": 100, "server_pagination": False}},
 ]
 
+def raw_table(name: str, dataset: str, columns: list[str], order: list[tuple[str, bool]],
+              formats: dict[str, str], row_limit: int = 500) -> dict:
+    """Table of rows as they are (no aggregation), e.g. a view that is already one row per item."""
+    return {"name": name, "dataset": dataset, "viz_type": "table", "params": {
+        "query_mode": "raw", "all_columns": columns, "groupby": [], "metrics": [], "percent_metrics": [],
+        "order_by_cols": [json.dumps([c, asc]) for c, asc in order], "adhoc_filters": [],
+        "time_range": "No filter", "row_limit": row_limit, "server_pagination": False, "page_length": 10,
+        "include_search": True, "table_timestamp_format": "%Y-%m-%d",
+        "column_config": {c: {"d3NumberFormat": f} for c, f in formats.items()}}}
+
+
+CHARTS += [
+    raw_table("Late data: totals by event date, all reports vs watermark", "late",
+              ["event_date", "events_all_reports", "events_reported_late", "events_watermark_1d",
+               "completeness_1d", "events_watermark_7d", "completeness_7d"],
+              [("event_date", False)], {"completeness_1d": ".1%", "completeness_7d": ".1%"}),
+    raw_table("Top 10 countries per event date", "top",
+              ["event_date", "position", "country_name", "events", "share_of_day", "conflict_share"],
+              [("event_date", False), ("position", True)], {"share_of_day": ".1%", "conflict_share": ".1%"}),
+]
+
 # Dashboard rows: (chart name, width of 12, height)
 LAYOUT = [
     [("Events", 3, 22), ("Conflict share", 3, 22), ("Article-weighted tone", 3, 22), ("Countries", 3, 22)],
     [("Conflict share by country (countries with 20+ events)", 8, 70), ("Top countries", 4, 70)],
     [("Events per 15 minutes by QuadClass", 6, 55), ("Conflict share by continent (hourly)", 6, 55)],
     [("Rows per batch window: valid vs quarantined", 8, 45), ("Data-quality flags and quarantine reasons", 4, 45)],
+    [("Late data: totals by event date, all reports vs watermark", 7, 60), ("Top 10 countries per event date", 5, 60)],
 ]
 DASHBOARD = {"title": "GDELT global news: live overview", "slug": "gnip-overview"}
 

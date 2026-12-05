@@ -6,8 +6,12 @@
 Design: docs/transformation_plan.md section 5. One streaming query per Gold table, each with its
 own checkpoint. Implemented so far:
 
-    gold_events_15m        G1  silver.events            -> gold.events_15m
-    gold_data_quality_15m  G8  silver.events + quarantine -> gold.data_quality_15m
+    gold_events_15m           G1  silver.events            -> gold.events_15m
+    gold_data_quality_15m     G8  silver.events + quarantine -> gold.data_quality_15m
+    gold_daily_by_event_date  G3  silver.events            -> gold.daily_by_event_date (+ _log,
+                                                              gold.top_countries_daily), MERGE
+    gold_daily_wm_1d / _7d    G4  silver.events            -> gold.daily_by_event_date_wm
+G3 and G4 are in streaming/gold_event_date.py.
 
 How rows are produced: Spark keeps each open window's running aggregates in state (RocksDB) and
 writes a window's row once the watermark passes the window's end. Gold rows are never modified
@@ -30,6 +34,8 @@ from pyspark.sql.streaming import StreamingQuery
 from pyspark.sql.types import DoubleType
 
 from streaming.common import ProgressLogger, await_queries, ensure_table, setup_logging
+from streaming.gold_event_date import (WATERMARKS_DAYS, DailyByEventDateSink, daily_by_event_date_wm,
+                                      daily_partials, top_countries, totals_from_log)
 from streaming.serving import ClickHouseConfig, GoldSink, sync_dimensions
 
 log = logging.getLogger("gold")
@@ -142,15 +148,37 @@ def wait_for_tables(spark: SparkSession, tables: list[str], minutes: int = 5) ->
     raise RuntimeError(f"tables did not appear within {minutes} minutes: {missing} (is spark-silver running?)")
 
 
+def start_foreach(name: str, df: DataFrame, sink, args: argparse.Namespace) -> StreamingQuery:
+    writer = (df.writeStream.outputMode("append").queryName(name)
+              .option("checkpointLocation", f"{args.checkpoint_root}/{name}")
+              .foreachBatch(sink))
+    writer = writer.trigger(availableNow=True) if args.available_now else writer.trigger(processingTime=args.trigger)
+    return writer.start()   # not toTable(): that would replace foreachBatch with a direct Iceberg sink
+
+
 def start_query(name: str, df: DataFrame, table: str, partitioned_by: list[Column],
                 args: argparse.Namespace, spark: SparkSession,
                 serving: ClickHouseConfig | None) -> StreamingQuery:
     ensure_table(spark, table, df, partitioned_by)
-    writer = (df.writeStream.outputMode("append").queryName(name)
-              .option("checkpointLocation", f"{args.checkpoint_root}/{name}")
-              .foreachBatch(GoldSink(table, serving)))
-    writer = writer.trigger(availableNow=True) if args.available_now else writer.trigger(processingTime=args.trigger)
-    return writer.start()   # not toTable(): that would replace foreachBatch with a direct Iceberg sink
+    return start_foreach(name, df, GoldSink(table, serving), args)
+
+
+def start_event_date_queries(spark: SparkSession, stream, args: argparse.Namespace,
+                             serving: ClickHouseConfig | None) -> list[StreamingQuery]:
+    """G3 (MERGE by event date) and G4 (one query per watermark length)."""
+    log_table, table, top_table = (f"{NAMESPACE}.daily_by_event_date_log", f"{NAMESPACE}.daily_by_event_date",
+                                   f"{NAMESPACE}.top_countries_daily")
+    by_month = [F.months("event_date")]   # event dates span years (late reports): monthly partitions
+    sample = daily_partials(spark.table(SILVER_EVENTS).limit(0))   # schemas only
+    ensure_table(spark, log_table, sample, by_month)
+    ensure_table(spark, table, totals_from_log(sample), by_month)
+    ensure_table(spark, top_table, top_countries(totals_from_log(sample)), by_month)
+    queries = [start_foreach("gold_daily_by_event_date", stream(SILVER_EVENTS),
+                             DailyByEventDateSink(log_table, table, top_table, serving), args)]
+    for days in WATERMARKS_DAYS:
+        queries.append(start_query(f"gold_daily_wm_{days}d", daily_by_event_date_wm(stream(SILVER_EVENTS), days),
+                                   f"{NAMESPACE}.daily_by_event_date_wm", by_month, args, spark, serving))
+    return queries
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -185,6 +213,7 @@ def main(argv: list[str] | None = None) -> int:
         start_query("gold_data_quality_15m",
                     data_quality_15m(stream(SILVER_EVENTS), stream(SILVER_QUARANTINE), args.watermark),
                     f"{NAMESPACE}.data_quality_15m", [F.days("window_start")], args, spark, serving),
+        *start_event_date_queries(spark, stream, args, serving),
     ]
     log.info("started %d queries (%s)", len(queries),
              "available-now" if args.available_now else f"trigger every {args.trigger}")

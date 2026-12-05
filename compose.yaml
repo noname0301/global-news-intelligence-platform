@@ -292,8 +292,8 @@ services:
         condition: service_started
       iceberg-rest:
         condition: service_healthy
-      clickhouse:
-        condition: service_healthy
+      clickhouse-schema:
+        condition: service_completed_successfully
     environment:
       <<: [*lakehouse-s3-env, *clickhouse-writer-env]
     ports:
@@ -344,6 +344,22 @@ services:
       retries: 12
       start_period: 20s
 
+  # One-shot, on every `up`: apply storage/clickhouse/schema.sql (idempotent), so schema changes
+  # reach an existing volume. Users are created once by storage/clickhouse/init.
+  clickhouse-schema:
+    image: clickhouse/clickhouse-server:26.8.55.16
+    container_name: gnip-clickhouse-schema
+    restart: "no"
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    entrypoint: ["bash", "-c", "clickhouse client --host clickhouse --user \"$$CH_USER\" --password \"$$CH_PASSWORD\" --multiquery --queries-file /schema.sql && echo schema applied"]
+    environment:
+      CH_USER: ${CLICKHOUSE_ADMIN_USER:?set in .env}
+      CH_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?set in .env}
+    volumes:
+      - ./storage/clickhouse/schema.sql:/schema.sql:ro
+
   # ---------------------------------------------------------------------------
   # Visualization: Apache Superset (UI http://127.0.0.1:8088) on ClickHouse.
   # superset-db holds Superset's own metadata; superset-init migrates it and imports the
@@ -372,8 +388,8 @@ services:
     depends_on:
       superset-db:
         condition: service_healthy
-      clickhouse:
-        condition: service_healthy
+      clickhouse-schema:
+        condition: service_completed_successfully
 
   superset:
     <<: *superset-common

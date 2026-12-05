@@ -34,6 +34,7 @@ BATCH_ID_PROPERTY = "gnip.batch-id"
 SERVING_TABLES: dict[str, tuple[str, list[str]]] = {
     "lakehouse.gold.events_15m": ("events_15m", ["country_iso3"]),
     "lakehouse.gold.data_quality_15m": ("data_quality_15m", ["code"]),
+    "lakehouse.gold.daily_by_event_date_wm": ("daily_by_event_date_wm", ["country_iso3"]),
 }
 DIM_COUNTRY_SOURCE = "lakehouse.ref.iso_countries"
 
