@@ -1,0 +1,169 @@
+"""Gold sink: each Gold micro-batch goes to Iceberg (system of record) and to ClickHouse (serving).
+
+Used as the foreachBatch function of every Gold query, so Gold rows are computed once and both
+stores get exactly the same rows. Nothing streams *from* Gold (Kappa rule in PROGRESS.md).
+
+Retry safety (Spark may run a micro-batch again after a failure, with the same batch id):
+- Iceberg: each append is tagged with snapshot properties gnip.query-id and gnip.batch-id. If a
+  snapshot with the same pair exists, that batch was already committed and the append is skipped.
+  The query id comes from the checkpoint, so it is stable across restarts; a new checkpoint gets a
+  new id, so batch ids restarting at 0 are not confused with old ones.
+- ClickHouse: ReplacingMergeTree keyed on the Gold grain; a second copy of a row replaces the first
+  (storage/clickhouse/init/02-schema.sql).
+Write order is Iceberg, then ClickHouse. If ClickHouse is down, the batch fails and is retried
+when the job restarts, so the serving copy never misses a committed batch. Together these give
+effectively-once results in both stores, not exactly-once delivery.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+import pandas as pd
+from pyspark.sql import DataFrame, SparkSession
+
+log = logging.getLogger("serving")
+
+QUERY_ID_PROPERTY = "gnip.query-id"
+BATCH_ID_PROPERTY = "gnip.batch-id"
+
+# Gold Iceberg table -> (ClickHouse table, key columns whose NULL is stored as '')
+SERVING_TABLES: dict[str, tuple[str, list[str]]] = {
+    "lakehouse.gold.events_15m": ("events_15m", ["country_iso3"]),
+    "lakehouse.gold.data_quality_15m": ("data_quality_15m", ["code"]),
+}
+DIM_COUNTRY_SOURCE = "lakehouse.ref.iso_countries"
+
+
+# ---------------------------------------------------------------------------
+# ClickHouse
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ClickHouseConfig:
+    host: str
+    port: int
+    user: str
+    password: str
+    database: str
+
+    @classmethod
+    def from_env(cls) -> "ClickHouseConfig | None":
+        """None when CLICKHOUSE_HOST is not set (Gold then writes Iceberg only)."""
+        host = os.environ.get("CLICKHOUSE_HOST")
+        if not host:
+            return None
+        return cls(host=host, port=int(os.environ.get("CLICKHOUSE_PORT", "8123")),
+                   user=os.environ.get("CLICKHOUSE_USER", "gnip_writer"),
+                   password=os.environ["CLICKHOUSE_PASSWORD"],
+                   database=os.environ.get("CLICKHOUSE_DATABASE", "gnip"))
+
+
+_clients: dict[ClickHouseConfig, object] = {}
+
+
+def _client(cfg: ClickHouseConfig):
+    import clickhouse_connect  # imported lazily: only the Gold driver needs it
+    if cfg not in _clients:
+        _clients[cfg] = clickhouse_connect.get_client(host=cfg.host, port=cfg.port, username=cfg.user,
+                                                      password=cfg.password, database=cfg.database)
+    return _clients[cfg]
+
+
+def to_rows(pdf: pd.DataFrame, key_columns: list[str]) -> list[list]:
+    """pandas (from Spark, session time zone UTC) -> rows for clickhouse-connect.
+    NULL keys become ''; timestamps become timezone-aware UTC; NaN/NaT become None."""
+    out = pdf.copy()
+    for c in key_columns:
+        out[c] = out[c].fillna("")
+    for c in out.columns:
+        if pd.api.types.is_datetime64_any_dtype(out[c]):
+            s = out[c]
+            out[c] = s.dt.tz_localize("UTC") if s.dt.tz is None else s.dt.tz_convert("UTC")
+    out = out.astype(object).where(out.notna(), None)
+    return [list(r) for r in out.itertuples(index=False, name=None)]
+
+
+def insert(cfg: ClickHouseConfig, table: str, pdf: pd.DataFrame, key_columns: list[str],
+           retries: int = 4) -> None:
+    rows = to_rows(pdf, key_columns)
+    for attempt in range(1, retries + 1):
+        try:
+            _client(cfg).insert(table, rows, column_names=list(pdf.columns))
+            return
+        except Exception as e:  # network errors, server restarts: retry with a fresh client
+            _clients.pop(cfg, None)
+            if attempt == retries:
+                raise
+            log.warning("clickhouse insert into %s failed (attempt %d/%d): %s", table, attempt, retries, e)
+            time.sleep(2 ** attempt)
+
+
+def sync_dimensions(spark: SparkSession, cfg: ClickHouseConfig) -> None:
+    """Copy the country dimension (reference data, not stream output) to ClickHouse."""
+    if not spark.catalog.tableExists(DIM_COUNTRY_SOURCE):
+        log.warning("%s missing: run spark-ref-seed; dashboards will show ISO3 codes only", DIM_COUNTRY_SOURCE)
+        return
+    pdf = spark.table(DIM_COUNTRY_SOURCE).toPandas()
+    pdf["_loaded_at"] = datetime.now(timezone.utc).replace(tzinfo=None)
+    insert(cfg, "dim_country", pdf, [])
+    log.info("clickhouse dim_country: %d rows", len(pdf))
+
+
+# ---------------------------------------------------------------------------
+# Iceberg
+# ---------------------------------------------------------------------------
+
+def iceberg_append_once(batch_df: DataFrame, table: str, query_id: str, batch_id: int) -> bool:
+    """Append unless this (query id, batch id) is already committed. True if it wrote."""
+    spark = batch_df.sparkSession
+    done = spark.sql(
+        f"SELECT 1 FROM {table}.snapshots "
+        f"WHERE summary['{QUERY_ID_PROPERTY}'] = '{query_id}' AND summary['{BATCH_ID_PROPERTY}'] = '{batch_id}' "
+        "LIMIT 1").count() > 0
+    if done:
+        log.warning("%s: batch %s of query %s already committed, skipping the Iceberg append",
+                    table, batch_id, query_id)
+        return False
+    (batch_df.writeTo(table)
+     .option(f"snapshot-property.{QUERY_ID_PROPERTY}", query_id)
+     .option(f"snapshot-property.{BATCH_ID_PROPERTY}", str(batch_id))
+     .append())
+    return True
+
+
+# ---------------------------------------------------------------------------
+# foreachBatch function
+# ---------------------------------------------------------------------------
+
+class GoldSink:
+    """foreachBatch(GoldSink(table, cfg)): Iceberg append (once), then ClickHouse insert."""
+
+    def __init__(self, table: str, serving: ClickHouseConfig | None):
+        self.table = table
+        self.serving = serving
+        self.ch_table, self.key_columns = SERVING_TABLES.get(table, (None, []))
+        if serving and not self.ch_table:
+            raise ValueError(f"no ClickHouse table mapped for {table}")
+
+    def __call__(self, batch_df: DataFrame, batch_id: int) -> None:
+        spark = batch_df.sparkSession
+        query_id = spark.sparkContext.getLocalProperty("sql.streaming.queryId")
+        if not query_id:
+            raise RuntimeError("GoldSink must run inside a streaming foreachBatch")
+        # The batch is used twice; persist so it is computed (and timestamped) once.
+        batch_df = batch_df.persist()
+        try:
+            if batch_df.isEmpty():
+                return
+            iceberg_append_once(batch_df, self.table, query_id, batch_id)
+            if self.serving:
+                pdf = batch_df.toPandas()
+                insert(self.serving, self.ch_table, pdf, self.key_columns)
+                log.info("%s batch %s: %d rows -> Iceberg + ClickHouse %s",
+                         self.table, batch_id, len(pdf), self.ch_table)
+        finally:
+            batch_df.unpersist()

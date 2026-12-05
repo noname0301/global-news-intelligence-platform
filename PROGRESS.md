@@ -13,8 +13,8 @@ Last updated: 2026-12-05
 | 2 | MinIO + Iceberg REST catalog + Spark in Compose | ✅ Done |
 | 3 | Spark Bronze job (Kafka → Iceberg) | ✅ Done |
 | 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ✅ Done |
-| 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1 + G8 done; G2–G7, ClickHouse, Superset next |
-| 6 | GDELT download / backfill mode (30 GB) | ⬜ Todo |
+| 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1 + G8 → ClickHouse → Superset done; G2–G7 next |
+| 6 | GDELT download / backfill mode (30 GB) | 🟡 Downloader done (1 day fetched); full backfill todo |
 | 7 | Advanced Spark (windows, pivots, UDFs, joins, MLlib, GraphFrames) | ⬜ Todo |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
 | 9 | Monitoring (Prometheus + Grafana), tests, performance | ⬜ Todo |
@@ -295,6 +295,31 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 
 **Data finding:** FIPS `RB` (an alternate code for Serbia) appears in batch 00:45 but not in `FIPS.country.txt`; the e2e test's "no unknown codes" check caught it. It's added as a documented supplement in `lookups.py` and `SOURCES.md`. Because Silver is append-only, the fix was applied by **replaying** the data with the corrected reference tables (Kappa reprocessing).
 
+## 5b. Serving and visualization: ClickHouse + Superset (done)
+
+**Built:**
+- **Gold sink ([streaming/serving.py](streaming/serving.py)), option A "two sinks in the Gold job":** every Gold query uses `foreachBatch(GoldSink)`, which writes the micro-batch to the Gold Iceberg table, then to ClickHouse. Gold is computed once; nothing streams from Gold (Kappa rule kept).
+  - Iceberg, once per batch: each append carries snapshot properties `gnip.query-id` + `gnip.batch-id`; a retried batch whose pair is already committed is skipped. The query id comes from the checkpoint, so it survives restarts.
+  - ClickHouse: `ReplacingMergeTree(_gold_processed_at)` keyed on the Gold grain, so a retried or replayed row replaces the old one; dashboards read through `FINAL` views. NULL keys are stored as `''`.
+  - If ClickHouse is down, the batch fails and is retried on restart, so the serving copy never misses a committed batch. The result is effectively-once in both stores, not end-to-end exactly-once.
+- **ClickHouse 26.8** (`clickhouse` service, HTTP :8123): [storage/clickhouse/init](storage/clickhouse/init) creates the `gnip` database, `events_15m`, `data_quality_15m`, `dim_country`, the views `v_events_15m` (country names, continent, additive helpers for weighted means) and `v_data_quality_15m`, and two least-privilege users: `gnip_writer` (Spark) and the read-only `superset`.
+- **Country dimension:** new reference table `ref.iso_countries` (GeoNames, 252 rows), copied to ClickHouse by the Gold job at start-up. A test checks that every ISO3 that Silver can produce has a row.
+- **Superset 6.1** (`superset` :8088, `superset-db` Postgres 17, one-shot `superset-init`): [superset/build_bundle.py](superset/build_bundle.py) generates the import bundle (connection, 2 datasets with ratio-of-sums metrics, 10 charts, dashboard *GDELT global news: live overview*, 60 s auto-refresh). Stable UUIDs, so re-importing updates instead of duplicating. The dashboard is defined in code, not only in the UI.
+- **Recovery job** `spark-serving-reload` (profile `jobs`): copies Gold Iceberg → ClickHouse, e.g. after losing the ClickHouse volume. It copies, computes nothing.
+- **Downloader** [ingestion/file_downloader.py](ingestion/file_downloader.py): batch timestamps → URLs, skips existing files, checks zip CRCs, writes `.part` then renames, logs GDELT gaps (404) without failing. Used to fetch the rest of 2026-01-01 (92 files): `data/raw` is now 97 batches, **64,258 events**.
+- Tests: 4 sink tests on a local Iceberg Hadoop catalog, plus a regression test for the `toTable` bug below (48 Spark tests); e2e extended to **35 checks**.
+
+**Bugs and findings on the way:**
+- `writeStream.foreachBatch(f).toTable(t)` silently ignores `f` and uses Iceberg's own streaming sink. Gold reached Iceberg but not ClickHouse; the first e2e run caught it. Fixed with `.start()`, plus a regression test.
+- Two codes GDELT uses are missing from its CAMEO lookup files: country `SSD` (South Sudan, 78 events) and event code `106` "Demand withdrawal" (1 event). Added as documented supplements (`lookups.py`, `SOURCES.md`); the e2e "no unknown codes" check caught them.
+- One e2e run aborted because the whole Docker/WSL VM stalled for about 5 minutes (all containers paused, the producer timed out). There were no OOM kills; the producer correctly refused to mark the file as done. The rerun passed. Memory headroom is small (~12 of 15.5 GB used with the kind cluster running).
+
+**Verified** (e2e 35/35, full day):
+- Kafka = Bronze = Silver = 64,258.
+- Gold G1 = Silver in closed windows = 62,272 events (4,510 rows).
+- ClickHouse (FINAL) = Gold Iceberg row for row; Superset's read-only connection reads the same 62,272.
+- Restart and full re-send leave Silver, Gold and ClickHouse unchanged.
+
 ## Next step: stage 5, Gold part 2
 
 Remaining Gold tables from [docs/transformation_plan.md](docs/transformation_plan.md) section 5, in this order:
@@ -302,4 +327,4 @@ Remaining Gold tables from [docs/transformation_plan.md](docs/transformation_pla
 2. G2 `events_hourly_sliding`, G5 `dyads_daily`, G7 `sources_daily`.
 3. G6 `country_alerts` (`applyInPandasWithState`).
 
-Then ClickHouse and Superset for the first dashboard.
+Each new Gold table gets a ClickHouse table (`SERVING_TABLES` in `serving.py`) and charts in `build_bundle.py`.

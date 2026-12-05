@@ -1,22 +1,25 @@
 <#
 .SYNOPSIS
-  End-to-end test: files -> producer -> Kafka -> Bronze -> Silver -> Gold (Iceberg tables in MinIO).
+  End-to-end test: files -> producer -> Kafka -> Bronze -> Silver -> Gold (Iceberg tables in MinIO)
+  -> ClickHouse serving copy -> Superset.
 
 .DESCRIPTION
-  1. Reset: docker compose down -v (DELETES Kafka, MinIO and catalog volumes) + ingestion ledger.
+  1. Reset: docker compose down -v (DELETES Kafka, MinIO, catalog, ClickHouse and Superset volumes)
+     + ingestion ledger.
      data/raw and data/lookups are never touched.
   2. Start Kafka, MinIO, Iceberg REST catalog, Spark master + worker.
   3. Create Kafka topics.
   4. Seed the reference tables (lakehouse.ref.*) and check their keys are unique.
-  5. Start the Bronze and Silver streaming jobs.
+  5. Start the Bronze, Silver and Gold streaming jobs, and Superset (imports the dashboard bundle).
   6. Publish every file in data/raw with the producer (--speed).
   7. Kafka counts = counts expected from data/raw (computed with the producer's parser).
   8. Bronze = expected rows, all parsed.
   9. Silver = distinct event IDs, nothing quarantined, no unknown codes, locations consistent.
+     Gold = Silver in closed windows. ClickHouse (FINAL) = Gold Iceberg, row for row; Superset reads it.
  10. Catalog lists the tables; MinIO holds Parquet files, metadata and checkpoints.
  11. Restart Bronze and Silver: no counts change (checkpoints / exactly-once).
  12. Producer re-run: the ledger skips every file.
- 13. Re-send everything (--force): Bronze doubles, Silver and Gold unchanged (deduplication).
+ 13. Re-send everything (--force): Bronze doubles; Silver, Gold and ClickHouse unchanged.
   Gold: windows close only when the watermark (latest event time - 30 min) passes their end, so
   with batches up to T the windows ending <= T-30min are expected in gold.events_15m.
   The stack is left running for inspection. Exit code 0 = all checks passed.
@@ -62,7 +65,7 @@ function Invoke-SparkSql([string]$sql, [int]$columns) {
 
 function Get-Counts {
     # bronze, bronze_unparsed, silver, quarantine, locations, expected_locations, unknown_flagged, silver_distinct_ids,
-    # gold G1 events, G1 per-quad sum, G8 valid rows, silver events in windows that should be closed
+    # gold G1 events, G1 per-quad sum, G8 valid rows, silver events in windows that should be closed, G1 rows
     $sql = 'SELECT (SELECT count(*) FROM lakehouse.bronze.events), ' +
            '(SELECT count(*) - count_if(_parse_ok) FROM lakehouse.bronze.events), ' +
            '(SELECT count(*) FROM lakehouse.silver.events), ' +
@@ -75,12 +78,34 @@ function Get-Counts {
            '(SELECT coalesce(sum(events_verbal_coop + events_material_coop + events_verbal_conflict + events_material_conflict), 0) FROM lakehouse.gold.events_15m), ' +
            "(SELECT coalesce(sum(rows), 0) FROM lakehouse.gold.data_quality_15m WHERE category = 'valid'), " +
            '(SELECT count_if(timestamp_seconds(floor(unix_timestamp(dateadded_ts) / 900) * 900 + 900) <= ' +
-           '  (SELECT max(dateadded_ts) FROM lakehouse.silver.events) - INTERVAL 30 MINUTES) FROM lakehouse.silver.events)'
-    $n = Invoke-SparkSql $sql 12
+           '  (SELECT max(dateadded_ts) FROM lakehouse.silver.events) - INTERVAL 30 MINUTES) FROM lakehouse.silver.events), ' +
+           '(SELECT count(*) FROM lakehouse.gold.events_15m)'
+    $n = Invoke-SparkSql $sql 13
     if (-not $n) { return $null }
     return [pscustomobject]@{ bronze = $n[0]; unparsed = $n[1]; silver = $n[2]; quarantine = $n[3];
                               locations = $n[4]; expected_locations = $n[5]; unknown = $n[6]; silver_ids = $n[7];
-                              g1 = $n[8]; g1_quads = $n[9]; g8_valid = $n[10]; closed = $n[11] }
+                              g1 = $n[8]; g1_quads = $n[9]; g8_valid = $n[10]; closed = $n[11]; g1_rows = $n[12] }
+}
+
+function Get-ClickHouse {
+    # Deduplicated (FINAL) serving copy: G1 rows, G1 events, G8 valid rows, dim_country rows
+    $q = "SELECT (SELECT count() FROM gnip.events_15m FINAL), (SELECT sum(events) FROM gnip.events_15m FINAL), " +
+         "(SELECT sum(rows) FROM gnip.data_quality_15m FINAL WHERE category = 'valid'), (SELECT count() FROM gnip.dim_country FINAL)"
+    $out = docker exec gnip-clickhouse clickhouse client --user $envVars['CLICKHOUSE_ADMIN_USER'] --password $envVars['CLICKHOUSE_ADMIN_PASSWORD'] -q $q 2>$null
+    $line = @($out | Where-Object { $_ -match '^\d+\s+\d+\s+\d+\s+\d+$' }) | Select-Object -Last 1
+    if (-not $line) { return $null }
+    $n = [long[]]($line -split '\s+')
+    return [pscustomobject]@{ g1_rows = $n[0]; g1 = $n[1]; g8_valid = $n[2]; dim_country = $n[3] }
+}
+
+function Wait-ClickHouse([object]$gold, [int]$timeout) {
+    $deadline = (Get-Date).AddSeconds($timeout)
+    do {
+        $ch = Get-ClickHouse
+        if ($ch -and $ch.g1_rows -eq $gold.g1_rows -and $ch.g1 -eq $gold.g1 -and $ch.g8_valid -eq $gold.g8_valid) { return $ch }
+        Start-Sleep -Seconds 3
+    } while ((Get-Date) -lt $deadline)
+    return $ch
 }
 
 function Wait-Counts([scriptblock]$done, [int]$timeout) {
@@ -117,8 +142,11 @@ $expected = & $python scripts\e2e_helpers.py expected | ConvertFrom-Json
 Write-Host ("data/raw: {0} files -> expect events={1} distinct_ids={2} dlq={3}" -f $expected.files, $expected.events, $expected.distinct_ids, $expected.dlq)
 if ($expected.files -eq 0) { Write-Host 'ABORT: no GDELT files in data/raw' -ForegroundColor Red; exit 2 }
 
+$envVars = @{}
+Get-Content '.env' | Where-Object { $_ -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$' } | ForEach-Object { $envVars[$Matches[1]] = $Matches[2].Trim() }
+
 if (-not $Yes) {
-    $answer = Read-Host 'This deletes all Kafka, MinIO and Iceberg catalog data (docker compose down -v). Continue? [y/N]'
+    $answer = Read-Host 'This deletes all Kafka, MinIO, Iceberg catalog, ClickHouse and Superset data (docker compose down -v). Continue? [y/N]'
     if ($answer -notmatch '^(y|yes)$') { Write-Host 'Cancelled.'; exit 1 }
 }
 
@@ -127,7 +155,7 @@ Invoke-Required 'compose down' { docker compose down -v }
 Remove-Item 'state\ingestion_ledger.jsonl' -ErrorAction SilentlyContinue
 
 Write-Step '2. Start infrastructure'
-Invoke-Required 'compose up' { docker compose up -d --build --wait kafka minio minio-init iceberg-rest spark-master spark-worker }
+Invoke-Required 'compose up' { docker compose up -d --build --wait kafka minio minio-init iceberg-rest spark-master spark-worker clickhouse }
 
 Write-Step '3. Create topics'
 Invoke-Required 'topic creation' { & $python -m ingestion.topics create }
@@ -144,8 +172,8 @@ $ref = Invoke-SparkSql $refSql 2
 Test-Check 'ref tables seeded' ($ref -and $ref[0] -gt 0) "cameo_event_codes rows=$(if ($ref) { $ref[0] })"
 Test-Check 'ref keys unique' ($ref -and $ref[1] -eq 0) "duplicate keys=$(if ($ref) { $ref[1] })"
 
-Write-Step '5. Start Bronze, Silver and Gold streaming jobs'
-Invoke-Required 'start jobs' { docker compose up -d spark-bronze spark-silver spark-gold }
+Write-Step '5. Start Bronze, Silver and Gold streaming jobs, and Superset'
+Invoke-Required 'start jobs' { docker compose up -d --build spark-bronze spark-silver spark-gold superset }
 Test-Check 'bronze job started' (Wait-Started 'gnip-spark-bronze' 0 180) 'log shows "started N queries"'
 Test-Check 'silver job started' (Wait-Started 'gnip-spark-silver' 0 180) 'log shows "started N queries"'
 Test-Check 'gold job started' (Wait-Started 'gnip-spark-gold' 0 240) 'log shows "started N queries"'
@@ -173,6 +201,34 @@ Test-Check 'gold G1 = silver in closed windows' ($c -and $c.closed -gt 0 -and $c
 Test-Check 'gold G1 quad columns add up' ($c -and $c.g1_quads -eq $c.g1) "$($c.g1_quads) = $($c.g1)"
 Test-Check 'gold G8 valid rows' ($c -and $c.g8_valid -eq $c.closed) "$($c.g8_valid) (expected $($c.closed))"
 
+Write-Step '9b. ClickHouse serving copy and Superset'
+$ch = Wait-ClickHouse $c 60
+Test-Check 'clickhouse G1 = gold iceberg' ($ch -and $ch.g1_rows -eq $c.g1_rows -and $ch.g1 -eq $c.g1) `
+    "rows=$($ch.g1_rows) events=$($ch.g1) (iceberg rows=$($c.g1_rows) events=$($c.g1))"
+Test-Check 'clickhouse G8 = gold iceberg' ($ch -and $ch.g8_valid -eq $c.g8_valid) "valid rows=$($ch.g8_valid) (iceberg $($c.g8_valid))"
+Test-Check 'clickhouse dim_country' ($ch -and $ch.dim_country -gt 200) "$($ch.dim_country) countries"
+try {
+    $deadline = (Get-Date).AddSeconds(180)
+    while ((Get-Date) -lt $deadline) {
+        try { if ((Invoke-WebRequest -Uri 'http://127.0.0.1:8088/health' -UseBasicParsing -TimeoutSec 5).Content -eq 'OK') { break } } catch { }
+        Start-Sleep -Seconds 3
+    }
+    $login = @{ username = $envVars['SUPERSET_ADMIN_USER']; password = $envVars['SUPERSET_ADMIN_PASSWORD']; provider = 'db' } | ConvertTo-Json
+    $token = (Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8088/api/v1/security/login' -ContentType 'application/json' -Body $login).access_token
+    $h = @{ Authorization = "Bearer $token" }
+    $dash = Invoke-RestMethod -Uri 'http://127.0.0.1:8088/api/v1/dashboard/gnip-overview' -Headers $h
+    $charts = Invoke-RestMethod -Uri 'http://127.0.0.1:8088/api/v1/dashboard/gnip-overview/charts' -Headers $h
+    Test-Check 'superset dashboard imported' ($dash.result.slug -eq 'gnip-overview' -and @($charts.result).Count -eq 10) `
+        "$($dash.result.dashboard_title): $(@($charts.result).Count) charts"
+    $dbId = (Invoke-RestMethod -Uri 'http://127.0.0.1:8088/api/v1/database/' -Headers $h).result[0].id
+    $sqlBody = @{ database_id = $dbId; sql = 'SELECT sum(events) AS n FROM gnip.v_events_15m'; schema = 'gnip'; runAsync = $false } | ConvertTo-Json
+    $csrf = (Invoke-RestMethod -Uri 'http://127.0.0.1:8088/api/v1/security/csrf_token/' -Headers $h -SessionVariable ss).result
+    $h2 = @{ Authorization = "Bearer $token"; 'X-CSRFToken' = $csrf; Referer = 'http://127.0.0.1:8088/' }
+    $res = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8088/api/v1/sqllab/execute/' -Headers $h2 -WebSession $ss -ContentType 'application/json' -Body $sqlBody
+    $n = [long]$res.data[0].n
+    Test-Check 'superset reads clickhouse' ($n -eq $c.g1) "SQL Lab sum(events) via the read-only user = $n (gold $($c.g1))"
+} catch { Test-Check 'superset' $false $_.Exception.Message }
+
 Write-Step '10. Catalog and MinIO'
 try {
     $names = @()
@@ -185,8 +241,6 @@ try {
     Test-Check 'catalog tables' ($missing.Count -eq 0) "$($names.Count) tables; missing: $($missing -join ', ')"
 } catch { Test-Check 'catalog tables' $false $_.Exception.Message }
 
-$envVars = @{}
-Get-Content '.env' | Where-Object { $_ -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$' } | ForEach-Object { $envVars[$Matches[1]] = $Matches[2].Trim() }
 $listing = docker run --rm --network gnip_default -e "AK=$($envVars['LAKEHOUSE_S3_ACCESS_KEY'])" -e "SK=$($envVars['LAKEHOUSE_S3_SECRET_KEY'])" `
     --entrypoint bash pgsty/mc:RELEASE.2026-10-26T00-00-00Z -c 'mc alias set l http://minio:9000 $AK $SK >/dev/null && mc ls -r l/gnip-lakehouse/' 2>$null
 $parquet = @($listing | Where-Object { $_ -match 'warehouse/(bronze|silver)/.*/data/.*\.parquet' })
@@ -207,6 +261,8 @@ Start-Sleep -Seconds 25   # let at least two triggers pass
 $after = Get-Counts
 Test-Check 'no change after restart' ($after -and $after.bronze -eq $c.bronze -and $after.silver -eq $c.silver -and $after.locations -eq $c.locations -and $after.g1 -eq $c.g1 -and $after.g8_valid -eq $c.g8_valid) `
     "bronze=$($after.bronze) silver=$($after.silver) locations=$($after.locations) gold_g1=$($after.g1) gold_g8=$($after.g8_valid)"
+$chAfter = Get-ClickHouse
+Test-Check 'clickhouse unchanged after restart' ($chAfter -and $chAfter.g1_rows -eq $ch.g1_rows -and $chAfter.g1 -eq $ch.g1) "rows=$($chAfter.g1_rows) events=$($chAfter.g1)"
 
 Write-Step '12. Producer re-run: ledger skips every file'
 Invoke-Required 'producer re-run' { & $python -m ingestion.ingestion_scheduler --speed $Speed }
@@ -223,13 +279,16 @@ Test-Check 'silver unchanged by re-send' ($d -and $d.silver -eq $c.silver -and $
     "silver=$($d.silver) (before $($c.silver)); distinct=$($d.silver_ids)"
 Test-Check 'locations unchanged by re-send' ($d -and $d.locations -eq $c.locations) "$($d.locations) (before $($c.locations))"
 Test-Check 'gold unchanged by re-send' ($d -and $d.g1 -eq $c.g1 -and $d.g8_valid -eq $c.g8_valid) "gold_g1=$($d.g1) gold_g8=$($d.g8_valid) (before $($c.g1), $($c.g8_valid))"
+$chD = Get-ClickHouse
+Test-Check 'clickhouse unchanged by re-send' ($chD -and $chD.g1_rows -eq $ch.g1_rows -and $chD.g1 -eq $ch.g1 -and $chD.g8_valid -eq $ch.g8_valid) `
+    "rows=$($chD.g1_rows) events=$($chD.g1) valid=$($chD.g8_valid)"
 
 # ---------------------------------------------------------------------------
 Write-Step 'Summary'
 $results | Format-Table -AutoSize | Out-String | Write-Host
 $failed = @($results | Where-Object { $_.Result -eq 'FAIL' }).Count
 if ($failed -eq 0) {
-    Write-Host "ALL $($results.Count) CHECKS PASSED. Stack left running: MinIO http://localhost:9001, Spark UIs: Bronze :4041, Silver :4042, Gold :4043" -ForegroundColor Green
+    Write-Host "ALL $($results.Count) CHECKS PASSED. Stack left running: Superset http://127.0.0.1:8088, ClickHouse http://127.0.0.1:8123/play, MinIO http://localhost:9001, Spark UIs: Bronze :4041, Silver :4042, Gold :4043" -ForegroundColor Green
     exit 0
 }
 Write-Host "$failed of $($results.Count) CHECKS FAILED" -ForegroundColor Red

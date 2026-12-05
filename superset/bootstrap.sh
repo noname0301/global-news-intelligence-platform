@@ -1,0 +1,20 @@
+#!/bin/bash
+# One-shot Superset setup (compose service superset-init). Idempotent: safe to run again.
+#   1. migrate the metadata database   2. admin user   3. roles/permissions
+#   4. import the GNIP bundle (ClickHouse connection, datasets, charts, dashboard)
+set -euo pipefail
+
+superset db upgrade
+if superset fab list-users 2>/dev/null | grep -q "username:${SUPERSET_ADMIN_USER}"; then
+  echo "admin user ${SUPERSET_ADMIN_USER} exists"
+else
+  superset fab create-admin --username "${SUPERSET_ADMIN_USER}" --firstname GNIP --lastname Admin \
+    --email "admin@gnip.local" --password "${SUPERSET_ADMIN_PASSWORD}"
+fi
+superset init
+
+bundle=$(mktemp -d)/gnip_bundle.zip
+python /app/gnip/build_bundle.py "$bundle"
+superset import-dashboards --path "$bundle" --username "${SUPERSET_ADMIN_USER}"
+rm -f "$bundle"
+echo "superset bootstrap complete"

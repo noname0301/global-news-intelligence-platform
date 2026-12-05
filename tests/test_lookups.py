@@ -19,7 +19,8 @@ def by(rows, key):
 
 
 def test_every_table_has_unique_keys(tables):
-    keys = {"quad_classes": "quad_class", "eventroot_quadclass": "root_code", "fips_countries": "fips"}
+    keys = {"quad_classes": "quad_class", "eventroot_quadclass": "root_code", "fips_countries": "fips",
+            "iso_countries": "iso3"}
     for name, rows in tables.items():
         key = keys.get(name, "code")
         assert len(rows) == len({r[key] for r in rows}), name
@@ -28,7 +29,8 @@ def test_every_table_has_unique_keys(tables):
 
 def test_event_codes(tables):
     ec = by(tables["cameo_event_codes"], "code")
-    assert len(ec) == 310
+    assert len(ec) == 311                                                  # 310 from the file + 106
+    assert (ec["106"]["label"], ec["106"]["goldstein_scale"], ec["106"]["quad_class"]) == ("Demand withdrawal", -5.0, 3)
     assert ec["044"]["label"] == "Meet at a 'third' location"             # corrupted text fixed
     assert ec["0841"]["level"] == "full" and ec["0841"]["root_code"] == "08" and ec["0841"]["base_code"] == "084"
     assert ec["19"]["level"] == "root" and ec["19"]["base_code"] is None
@@ -65,6 +67,7 @@ def test_cameo_countries_classified(tables):
     assert (c["ROM"]["kind"], c["ROM"]["iso3"]) == ("country", "ROU")
     assert (c["GZS"]["kind"], c["GZS"]["iso3"]) == ("territory", "PSE")
     assert (c["BAG"]["kind"], c["BAG"]["iso3"]) == ("city", "IRQ")
+    assert (c["SSD"]["label"], c["SSD"]["kind"], c["SSD"]["iso3"]) == ("South Sudan", "country", "SSD")   # supplement
     assert all(r["iso3"] for r in c.values() if r["kind"] != "region")
 
 
@@ -87,3 +90,14 @@ def test_unclassified_country_code_fails(tmp_path):
         fh.write(b"\r\nXYZ\tNowhere\r\n")   # source file has no trailing newline
     with pytest.raises(ValueError, match="unclassified code 'XYZ'"):
         lookups.cameo_countries(tmp_path)
+
+
+def test_iso_countries(tables):
+    c = by(tables["iso_countries"], "iso3")
+    assert len(c) == 252
+    assert (c["USA"]["name"], c["USA"]["iso2"], c["USA"]["continent_name"]) == ("United States", "US", "North America")
+    assert c["SRB"]["name"] == "Serbia" and c["PSE"]["continent_name"] == "Asia"
+    # every ISO3 that Silver can produce from FIPS or CAMEO codes has a dimension row
+    produced = {r["iso3"] for r in tables["fips_countries"] if r["iso3"]}
+    produced |= {r["iso3"] for r in tables["cameo_countries"] if r["iso3"]}
+    assert produced <= set(c)

@@ -12,6 +12,10 @@ own checkpoint. Implemented so far:
 How rows are produced: Spark keeps each open window's running aggregates in state (RocksDB) and
 writes a window's row once the watermark passes the window's end. Gold rows are never modified
 (append mode); rows arriving after their window closed are dropped (numRowsDroppedByWatermark).
+
+Where rows go: each micro-batch is written by streaming/serving.py (foreachBatch) to the Gold
+Iceberg table and, when CLICKHOUSE_HOST is set, to the ClickHouse serving copy. Both writes are
+retry-safe.
 """
 from __future__ import annotations
 
@@ -26,6 +30,7 @@ from pyspark.sql.streaming import StreamingQuery
 from pyspark.sql.types import DoubleType
 
 from streaming.common import ProgressLogger, await_queries, ensure_table, setup_logging
+from streaming.serving import ClickHouseConfig, GoldSink, sync_dimensions
 
 log = logging.getLogger("gold")
 
@@ -138,13 +143,14 @@ def wait_for_tables(spark: SparkSession, tables: list[str], minutes: int = 5) ->
 
 
 def start_query(name: str, df: DataFrame, table: str, partitioned_by: list[Column],
-                args: argparse.Namespace, spark: SparkSession) -> StreamingQuery:
+                args: argparse.Namespace, spark: SparkSession,
+                serving: ClickHouseConfig | None) -> StreamingQuery:
     ensure_table(spark, table, df, partitioned_by)
-    writer = (df.writeStream.format("iceberg").outputMode("append").queryName(name)
+    writer = (df.writeStream.outputMode("append").queryName(name)
               .option("checkpointLocation", f"{args.checkpoint_root}/{name}")
-              .option("fanout-enabled", "true"))
+              .foreachBatch(GoldSink(table, serving)))
     writer = writer.trigger(availableNow=True) if args.available_now else writer.trigger(processingTime=args.trigger)
-    return writer.toTable(table)
+    return writer.start()   # not toTable(): that would replace foreachBatch with a direct Iceberg sink
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -153,6 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--trigger", default="10 seconds")
     ap.add_argument("--available-now", action="store_true")
     ap.add_argument("--watermark", default=WATERMARK)
+    ap.add_argument("--no-serving", action="store_true", help="write Gold to Iceberg only")
     args = ap.parse_args(argv)
     setup_logging()
 
@@ -162,15 +169,22 @@ def main(argv: list[str] | None = None) -> int:
     spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {NAMESPACE}")
     wait_for_tables(spark, [SILVER_EVENTS, SILVER_QUARANTINE])
 
+    serving = None if args.no_serving else ClickHouseConfig.from_env()
+    if serving:
+        log.info("serving copy: ClickHouse %s:%s/%s", serving.host, serving.port, serving.database)
+        sync_dimensions(spark, serving)
+    else:
+        log.warning("serving copy disabled (CLICKHOUSE_HOST not set or --no-serving): Iceberg only")
+
     def stream(table: str) -> DataFrame:
         return spark.readStream.format("iceberg").load(table)
 
     queries = [
         start_query("gold_events_15m", events_15m(stream(SILVER_EVENTS), args.watermark),
-                    f"{NAMESPACE}.events_15m", [F.days("window_start")], args, spark),
+                    f"{NAMESPACE}.events_15m", [F.days("window_start")], args, spark, serving),
         start_query("gold_data_quality_15m",
                     data_quality_15m(stream(SILVER_EVENTS), stream(SILVER_QUARANTINE), args.watermark),
-                    f"{NAMESPACE}.data_quality_15m", [F.days("window_start")], args, spark),
+                    f"{NAMESPACE}.data_quality_15m", [F.days("window_start")], args, spark, serving),
     ]
     log.info("started %d queries (%s)", len(queries),
              "available-now" if args.available_now else f"trigger every {args.trigger}")

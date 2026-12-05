@@ -8,12 +8,12 @@ Kappa-architecture streaming analytics on GDELT 2.0 **Events** (Mentions and GKG
 
 | Stage | State |
 |---|---|
-| 1. Ingestion → Kafka | done (local files; GDELT download mode to follow) |
+| 1. Ingestion → Kafka | done (local files + GDELT downloader) |
 | 2. MinIO + Iceberg REST + Spark | done |
 | 3. Spark Bronze job | done |
 | 4. Reference data + Silver job | done |
-| 5. Gold | G1 + G8 done |
-| 5. Gold → ClickHouse → Superset | todo |
+| 5. Gold | G1 + G8 done; G2–G7 todo |
+| 5. Gold → ClickHouse → Superset | done (overview dashboard on G1 + G8) |
 
 ## Quick start (local dev, Docker Compose)
 
@@ -22,11 +22,18 @@ python -m venv .venv; .venv\Scripts\activate
 pip install -r requirements-dev.txt
 
 Copy-Item .env.example .env                 # then change the secrets in .env
-docker compose up -d --build --wait         # Kafka, MinIO, Iceberg REST catalog, Spark master + worker
+docker compose up -d --build --wait         # infrastructure, ClickHouse, Superset (+ any jobs not under a profile)
 python -m ingestion.topics create           # gdelt.events.raw (6 partitions), gdelt.dlq
 python -m ingestion.ingestion_scheduler     # publish data/raw/* in batch order
 python -m ingestion.topics describe         # message counts per topic
 python -m pytest -q                         # unit tests
+```
+
+Download more GDELT batches into `data/raw` (skips files already there; checks each zip):
+
+```powershell
+python -m ingestion.file_downloader --start 2026-01-01T01:15 --end 2026-01-02T00:00
+python -m ingestion.file_downloader --start 2026-01-02 --end 2026-01-31T23:45 --translation   # + translated events
 ```
 
 Replay as a continuous stream at a chosen rate. Records are sent one at a time; the event timestamps (`DATEADDED` and the rest) are never modified.
@@ -67,7 +74,18 @@ docker compose up -d spark-gold          # silver.* -> gold.events_15m (G1), gol
 docker logs -f gnip-spark-gold           # watermark and open-window state; rows appear when windows close
 ```
 
-End-to-end test from an empty state (files → producer → Kafka → Bronze → ref seed → Silver → Gold in MinIO, plus restart, re-send and deduplication checks; 28 checks). **It deletes the Kafka, MinIO and catalog volumes first; `data/raw` is never touched.** Expected counts are computed from `data/raw`. It ends with PASS/FAIL, exit code 0/1, and leaves the stack running:
+Serving and dashboards. The Gold job writes every micro-batch to the Gold Iceberg table **and** to ClickHouse (retry-safe on both sides; see [streaming/serving.py](streaming/serving.py)). Superset reads ClickHouse with a read-only user; its connection, datasets, charts and dashboard are imported at start-up from [superset/build_bundle.py](superset/build_bundle.py).
+
+```powershell
+docker compose up -d superset                 # starts superset-db, runs superset-init (migrate + import), then the UI
+docker compose run --rm spark-serving-reload  # recovery only: copy Gold Iceberg -> ClickHouse (e.g. after losing its volume)
+docker exec gnip-clickhouse clickhouse client --user gnip_admin --password <CLICKHOUSE_ADMIN_PASSWORD> `
+  -q "SELECT country_name, sum(events) FROM gnip.v_events_15m GROUP BY 1 ORDER BY 2 DESC LIMIT 10"
+```
+
+To change the dashboard, edit `superset/build_bundle.py` and run `docker compose run --rm superset-init` (re-import updates the same objects). Changes made only in the UI are lost on a reset.
+
+End-to-end test from an empty state (files → producer → Kafka → Bronze → ref seed → Silver → Gold in MinIO → ClickHouse → Superset, plus restart, re-send and deduplication checks; 35 checks). **It deletes the Kafka, MinIO, catalog, ClickHouse and Superset volumes first; `data/raw` is never touched.** Expected counts are computed from `data/raw`. It ends with PASS/FAIL, exit code 0/1, and leaves the stack running:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1          # asks before deleting
@@ -82,6 +100,8 @@ UIs (localhost only):
 - Silver job: http://localhost:4042
 - Gold job: http://localhost:4043
 - MinIO console: http://localhost:9001 (root login from `.env`)
+- **Superset dashboards: http://localhost:8088** (login `SUPERSET_ADMIN_USER` / `SUPERSET_ADMIN_PASSWORD` from `.env`), dashboard *GDELT global news: live overview*
+- ClickHouse SQL console: http://localhost:8123/play (user `gnip_admin`, or the read-only `superset` user)
 - Iceberg catalog API: http://localhost:8181/v1/config
 
 ## Ingestion contract

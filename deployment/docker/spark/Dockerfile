@@ -39,8 +39,10 @@ RUN set -eux; \
 #   pandas + pyarrow : pandas UDFs (registered_domain), applyInPandasWithState, Arrow transfer
 #   tldextract       : registered-domain extraction with its bundled Public Suffix List (no network at runtime)
 #   pytest           : run the Spark transformation tests inside this image (python3 -m pytest)
+#   clickhouse-connect: Gold job writes the ClickHouse serving copy (same version as Superset's driver)
 RUN python3 -m pip install --no-cache-dir \
-        "pandas==2.2.3" "pyarrow==17.0.0" "tldextract==5.1.3" "pytest==8.3.5"
+        "pandas==2.2.3" "pyarrow==17.0.0" "tldextract==5.1.3" "pytest==8.3.5" \
+        "clickhouse-connect==0.15.1"
 
 COPY conf/ /opt/spark/conf/
 # /opt/spark/python + py4j: makes `import pyspark` work in plain python3 (tests), not only via spark-submit.

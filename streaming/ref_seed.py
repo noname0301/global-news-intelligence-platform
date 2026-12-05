@@ -45,6 +45,7 @@ SCHEMAS = {
     "cameo_ethnic": _CODE_LABEL,
     "cameo_religions": _CODE_LABEL,
     "fips_countries": _schema(("fips", S), ("name", S), ("iso2", S), ("iso3", S), ("continent", S)),
+    "iso_countries": _schema(("iso3", S), ("iso2", S), ("name", S), ("continent", S), ("continent_name", S)),
 }
 
 

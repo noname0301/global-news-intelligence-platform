@@ -1,0 +1,247 @@
+"""Build the Superset import bundle (ZIP) for the GNIP dashboards: database, datasets, charts,
+dashboard. Run by superset/bootstrap.sh inside the Superset container, then imported with
+`superset import-dashboards`. Re-importing updates the same objects (stable UUIDs), so this file is
+the source of truth for the dashboard: change it here, not only in the UI.
+
+    python build_bundle.py OUT.zip        (needs CLICKHOUSE_SUPERSET_PASSWORD in the environment)
+
+Superset reads the bundle files as YAML; they are written as JSON, which YAML parsers accept.
+Metrics are defined on the datasets as ratios of sums (e.g. SUM(conflict_events)/SUM(events)),
+so they stay correct at any time grain or filter; averaging the per-window ratios would not be.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import uuid
+import zipfile
+
+NS = uuid.UUID("6f1f6f1e-6a1b-4c55-9d5e-0b4b8f5b6a10")   # fixed namespace -> stable UUIDs
+
+
+def uid(name: str) -> str:
+    return str(uuid.uuid5(NS, name))
+
+
+VERSION = "1.0.0"
+DB_NAME = "GNIP ClickHouse"
+DB_UUID = uid("database:clickhouse")
+
+# ---------------------------------------------------------------------------
+# Datasets (ClickHouse views from storage/clickhouse/init/02-schema.sql)
+# ---------------------------------------------------------------------------
+
+def col(name: str, type_: str, dttm: bool = False, label: str | None = None) -> dict:
+    return {"column_name": name, "verbose_name": label, "is_dttm": dttm, "is_active": True, "type": type_,
+            "advanced_data_type": None, "groupby": True, "filterable": True, "expression": None,
+            "description": None, "python_date_format": None, "extra": {}}
+
+
+def metric(name: str, expr: str, label: str, fmt: str | None = None, desc: str | None = None) -> dict:
+    return {"metric_name": name, "verbose_name": label, "metric_type": None, "expression": expr,
+            "description": desc, "d3format": fmt, "currency": None, "extra": {}, "warning_text": None}
+
+
+INT, FLOAT, STR, TS = "Int64", "Nullable(Float64)", "String", "DateTime('UTC')"
+
+DATASETS = {
+    "events": {
+        "table_name": "v_events_15m",
+        "main_dttm_col": "window_start",
+        "description": "Gold G1: events per 15-minute window (DATEADDED) and action country.",
+        "columns": [
+            col("window_start", TS, True, "Window start (UTC)"), col("window_end", TS, True),
+            col("country_iso3", STR, label="Country (ISO3)"), col("country_name", STR, label="Country"),
+            col("continent", STR, label="Continent"),
+            *[col(c, INT) for c in ("events", "events_verbal_coop", "events_material_coop",
+                                    "events_verbal_conflict", "events_material_conflict",
+                                    "conflict_events", "late_events")],
+            *[col(c, FLOAT) for c in ("conflict_share", "material_conflict_share", "avg_tone",
+                                      "weighted_tone", "avg_goldstein", "stability_index",
+                                      "tone_x_articles", "goldstein_x_articles")],
+            col("articles", "Nullable(Int64)"), col("mentions", "Nullable(Int64)"),
+        ],
+        "metrics": [
+            metric("events", "SUM(events)", "Events", ",d"),
+            metric("articles", "SUM(articles)", "Articles", ",d"),
+            metric("verbal_coop", "SUM(events_verbal_coop)", "Verbal cooperation", ",d"),
+            metric("material_coop", "SUM(events_material_coop)", "Material cooperation", ",d"),
+            metric("verbal_conflict", "SUM(events_verbal_conflict)", "Verbal conflict", ",d"),
+            metric("material_conflict", "SUM(events_material_conflict)", "Material conflict", ",d"),
+            metric("conflict_share", "SUM(conflict_events) / nullIf(SUM(events), 0)", "Conflict share",
+                   ".1%", "Share of events in QuadClass 3-4 (verbal + material conflict)"),
+            metric("material_conflict_share", "SUM(events_material_conflict) / nullIf(SUM(events), 0)",
+                   "Material conflict share", ".1%"),
+            metric("weighted_tone", "SUM(tone_x_articles) / nullIf(SUM(articles), 0)",
+                   "Article-weighted tone", ".2f", "Average tone weighted by number of articles"),
+            metric("stability_index", "SUM(goldstein_x_articles) / nullIf(SUM(articles), 0)",
+                   "Stability index", ".2f", "Goldstein scale weighted by number of articles (-10..10)"),
+            metric("late_events", "SUM(late_events)", "Late events", ",d",
+                   "Events reported more than a day after the event date"),
+            metric("countries", "uniqExactIf(country_iso3, country_iso3 != '')", "Countries", ",d"),
+        ],
+    },
+    "dq": {
+        "table_name": "v_data_quality_15m",
+        "main_dttm_col": "window_start",
+        "description": "Gold G8: data-quality outcomes per 15-minute GDELT batch window.",
+        "columns": [col("window_start", TS, True, "Batch window (UTC)"), col("window_end", TS, True),
+                    col("category", STR, label="Category"), col("code", STR, label="Code"),
+                    col("outcome", STR, label="Outcome"), col("rows", INT)],
+        "metrics": [metric("rows", "SUM(rows)", "Rows", ",d")],
+    },
+}
+
+# ---------------------------------------------------------------------------
+# Charts
+# ---------------------------------------------------------------------------
+
+KNOWN_COUNTRY = {"expressionType": "SQL", "sqlExpression": "country_iso3 != ''", "clause": "WHERE"}
+
+
+def sql_filter(expr: str) -> dict:
+    return {"expressionType": "SQL", "sqlExpression": expr, "clause": "WHERE"}
+
+
+def big_number(name: str, metric_name: str, fmt: str, subheader: str) -> dict:
+    return {"name": name, "dataset": "events", "viz_type": "big_number_total", "params": {
+        "metric": metric_name, "adhoc_filters": [], "time_range": "No filter", "y_axis_format": fmt,
+        "header_font_size": 0.4, "subheader_font_size": 0.15, "subheader": subheader}}
+
+
+def timeseries(name: str, dataset: str, viz: str, metrics: list[str], groupby: list[str] | None = None,
+               filters: list[dict] | None = None, stack: bool = False, fmt: str = "SMART_NUMBER",
+               series_limit: int = 0) -> dict:
+    return {"name": name, "dataset": dataset, "viz_type": viz, "params": {
+        "x_axis": "window_start", "time_grain_sqla": "PT15M", "time_range": "No filter",
+        "metrics": metrics, "groupby": groupby or [], "adhoc_filters": filters or [],
+        "series_limit": series_limit, "series_limit_metric": metrics[0] if series_limit else None,
+        "order_desc": True, "row_limit": 10000, "truncate_metric": True, "show_legend": True,
+        "legendType": "scroll", "legendOrientation": "top", "rich_tooltip": True,
+        "x_axis_time_format": "smart_date", "y_axis_format": fmt, "stack": "Stack" if stack else None,
+        "only_total": True, "markerEnabled": False, "zoomable": True, "comparison_type": "values",
+        "annotation_layers": [], "sort_series_type": "sum", "color_scheme": "supersetColors"}}
+
+
+CHARTS = [
+    big_number("Events", "events", ",d", "events in closed 15-minute windows"),
+    big_number("Conflict share", "conflict_share", ".1%", "verbal + material conflict"),
+    big_number("Article-weighted tone", "weighted_tone", ".2f", "negative = hostile coverage"),
+    big_number("Countries", "countries", ",d", "with at least one located event"),
+    {"name": "Events by country", "dataset": "events", "viz_type": "world_map", "params": {
+        "entity": "country_iso3", "country_fieldtype": "cca3", "metric": "events",
+        "secondary_metric": "conflict_share", "adhoc_filters": [KNOWN_COUNTRY], "time_range": "No filter",
+        "row_limit": 10000, "show_bubbles": True, "max_bubble_size": "25", "color_by": "metric",
+        "linear_color_scheme": "oranges", "color_picker": {"r": 0, "g": 122, "b": 135, "a": 1},
+        "y_axis_format": "SMART_NUMBER"}},
+    {"name": "Top countries", "dataset": "events", "viz_type": "table", "params": {
+        "query_mode": "aggregate", "groupby": ["country_name", "continent"],
+        "metrics": ["events", "conflict_share", "weighted_tone", "stability_index"],
+        "all_columns": [], "percent_metrics": [], "adhoc_filters": [KNOWN_COUNTRY],
+        "timeseries_limit_metric": "events", "order_desc": True, "row_limit": 50,
+        "time_range": "No filter", "table_timestamp_format": "smart_date", "show_cell_bars": True,
+        "color_pn": True, "include_search": True, "server_pagination": False}},
+    timeseries("Events per 15 minutes by QuadClass", "events", "echarts_area",
+               ["verbal_coop", "material_coop", "verbal_conflict", "material_conflict"], stack=True),
+    timeseries("Conflict share by continent", "events", "echarts_timeseries_line", ["conflict_share"],
+               groupby=["continent"], filters=[KNOWN_COUNTRY], fmt=".0%", series_limit=6),
+    timeseries("Rows per batch window: valid vs quarantined", "dq", "echarts_timeseries_bar", ["rows"],
+               groupby=["category"], filters=[sql_filter("category IN ('valid', 'quarantined')")], stack=True),
+    {"name": "Data-quality flags and quarantine reasons", "dataset": "dq", "viz_type": "table", "params": {
+        "query_mode": "aggregate", "groupby": ["category", "code"], "metrics": ["rows"],
+        "all_columns": [], "percent_metrics": [], "time_range": "No filter",
+        "adhoc_filters": [sql_filter("category IN ('flag', 'reason')")],
+        "timeseries_limit_metric": "rows", "order_desc": True, "row_limit": 100, "server_pagination": False}},
+]
+
+# Dashboard rows: (chart name, width of 12, height)
+LAYOUT = [
+    [("Events", 3, 22), ("Conflict share", 3, 22), ("Article-weighted tone", 3, 22), ("Countries", 3, 22)],
+    [("Events by country", 8, 70), ("Top countries", 4, 70)],
+    [("Events per 15 minutes by QuadClass", 6, 55), ("Conflict share by continent", 6, 55)],
+    [("Rows per batch window: valid vs quarantined", 8, 45), ("Data-quality flags and quarantine reasons", 4, 45)],
+]
+DASHBOARD = {"title": "GDELT global news: live overview", "slug": "gnip-overview"}
+
+
+# ---------------------------------------------------------------------------
+# Bundle
+# ---------------------------------------------------------------------------
+
+def database(password: str) -> dict:
+    return {"database_name": DB_NAME, "sqlalchemy_uri": f"clickhousedb://superset:{password}@clickhouse:8123/gnip",
+            "cache_timeout": None, "expose_in_sqllab": True, "allow_run_async": False, "allow_ctas": False,
+            "allow_cvas": False, "allow_dml": False, "allow_file_upload": False,
+            "extra": {"allows_virtual_table_explore": True}, "uuid": DB_UUID, "version": VERSION}
+
+
+def dataset(key: str, spec: dict) -> dict:
+    return {"table_name": spec["table_name"], "main_dttm_col": spec["main_dttm_col"],
+            "description": spec["description"], "default_endpoint": None, "offset": 0, "cache_timeout": None,
+            "catalog": None, "schema": "gnip", "sql": None, "params": None, "template_params": None,
+            "filter_select_enabled": True, "fetch_values_predicate": None, "extra": None,
+            "normalize_columns": False, "always_filter_main_dttm": False, "uuid": uid(f"dataset:{key}"),
+            "metrics": spec["metrics"], "columns": spec["columns"], "version": VERSION,
+            "database_uuid": DB_UUID}
+
+
+def chart(spec: dict) -> dict:
+    ds = DATASETS[spec["dataset"]]
+    params = {**spec["params"], "viz_type": spec["viz_type"], "datasource": f"__{ds['table_name']}"}
+    return {"slice_name": spec["name"], "description": None, "certified_by": None,
+            "certification_details": None, "viz_type": spec["viz_type"], "params": params,
+            "query_context": None, "cache_timeout": None, "uuid": uid(f"chart:{spec['name']}"),
+            "version": VERSION, "dataset_uuid": uid(f"dataset:{spec['dataset']}")}
+
+
+def dashboard() -> dict:
+    position = {"DASHBOARD_VERSION_KEY": "v2",
+                "ROOT_ID": {"id": "ROOT_ID", "type": "ROOT", "children": ["GRID_ID"]},
+                "GRID_ID": {"id": "GRID_ID", "type": "GRID", "children": [], "parents": ["ROOT_ID"]},
+                "HEADER_ID": {"id": "HEADER_ID", "type": "HEADER", "meta": {"text": DASHBOARD["title"]}}}
+    for i, row in enumerate(LAYOUT):
+        row_id = f"ROW-{i}"
+        position["GRID_ID"]["children"].append(row_id)
+        position[row_id] = {"id": row_id, "type": "ROW", "children": [], "parents": ["ROOT_ID", "GRID_ID"],
+                            "meta": {"background": "BACKGROUND_TRANSPARENT"}}
+        for j, (name, width, height) in enumerate(row):
+            chart_id = f"CHART-{i}-{j}"
+            position[row_id]["children"].append(chart_id)
+            position[chart_id] = {"id": chart_id, "type": "CHART", "children": [],
+                                  "parents": ["ROOT_ID", "GRID_ID", row_id],
+                                  "meta": {"chartId": 0, "uuid": uid(f"chart:{name}"), "sliceName": name,
+                                           "width": width, "height": height}}
+    metadata = {"refresh_frequency": 60, "timed_refresh_immune_slices": [], "expanded_slices": {},
+                "default_filters": "{}", "color_scheme": "", "label_colors": {}, "shared_label_colors": [],
+                "color_scheme_domain": [], "cross_filters_enabled": True, "native_filter_configuration": [],
+                "chart_configuration": {}}
+    return {"dashboard_title": DASHBOARD["title"], "description": None, "css": "", "slug": DASHBOARD["slug"],
+            "certified_by": None, "certification_details": None, "published": True,
+            "uuid": uid("dashboard:overview"), "position": position, "metadata": metadata, "version": VERSION}
+
+
+def build(out_path: str, password: str) -> None:
+    names = {c["name"] for c in CHARTS}
+    laid_out = [n for row in LAYOUT for n, _, _ in row]
+    if sorted(laid_out) != sorted(names):
+        raise ValueError(f"layout and charts differ: {sorted(set(laid_out) ^ names)}")
+    root = "gnip_bundle"
+    files = {f"{root}/metadata.yaml": {"version": VERSION, "type": "Dashboard",
+                                       "timestamp": "2026-12-05T00:00:00+00:00"},
+             f"{root}/databases/gnip_clickhouse.yaml": database(password),
+             f"{root}/dashboards/gnip_overview.yaml": dashboard()}
+    for key, spec in DATASETS.items():
+        files[f"{root}/datasets/gnip_clickhouse/{spec['table_name']}.yaml"] = dataset(key, spec)
+    for i, spec in enumerate(CHARTS):
+        files[f"{root}/charts/chart_{i:02d}.yaml"] = chart(spec)
+    with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path, content in files.items():
+            zf.writestr(path, json.dumps(content, indent=2))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    build(sys.argv[1], os.environ["CLICKHOUSE_SUPERSET_PASSWORD"])
+    print(f"bundle written: {sys.argv[1]} ({len(CHARTS)} charts)")

@@ -11,6 +11,28 @@ x-lakehouse-s3-env: &lakehouse-s3-env
   AWS_REGION: ${S3_REGION:?set in .env}
   AWS_DEFAULT_REGION: ${S3_REGION:?set in .env}
 
+# ClickHouse connection of the Gold job (least-privilege writer, created by storage/clickhouse/init).
+x-clickhouse-writer-env: &clickhouse-writer-env
+  CLICKHOUSE_HOST: clickhouse
+  CLICKHOUSE_PORT: "8123"
+  CLICKHOUSE_USER: gnip_writer
+  CLICKHOUSE_PASSWORD: ${CLICKHOUSE_WRITER_PASSWORD:?set in .env}
+  CLICKHOUSE_DATABASE: gnip
+
+x-superset-common: &superset-common
+  image: gnip/superset:6.1.0
+  build:
+    context: ./deployment/docker/superset
+  environment:
+    SUPERSET_CONFIG_PATH: /app/gnip/superset_config.py
+    SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:?set in .env}
+    SUPERSET_DB_PASSWORD: ${SUPERSET_DB_PASSWORD:?set in .env}
+    SUPERSET_ADMIN_USER: ${SUPERSET_ADMIN_USER:?set in .env}
+    SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD:?set in .env}
+    CLICKHOUSE_SUPERSET_PASSWORD: ${CLICKHOUSE_SUPERSET_PASSWORD:?set in .env}
+  volumes:
+    - ./superset:/app/gnip:ro
+
 x-spark-common: &spark-common
   image: gnip/spark:3.5.9-iceberg1.10.1
   build:
@@ -252,6 +274,7 @@ services:
       - "127.0.0.1:4042:4040"   # this job's Spark UI
 
   # Gold streaming job: silver.* -> gold.* (closed windows, append). Window state in RocksDB.
+  # Each micro-batch is written to the Gold Iceberg table and to the ClickHouse serving copy.
   spark-gold:
     <<: *spark-common
     container_name: gnip-spark-gold
@@ -269,12 +292,102 @@ services:
         condition: service_started
       iceberg-rest:
         condition: service_healthy
+      clickhouse:
+        condition: service_healthy
     environment:
-      <<: *lakehouse-s3-env
+      <<: [*lakehouse-s3-env, *clickhouse-writer-env]
     ports:
       - "127.0.0.1:4043:4040"   # this job's Spark UI
+
+  # One-off batch job: copy Gold Iceberg -> ClickHouse (recovery only; computes nothing).
+  #   docker compose run --rm spark-serving-reload
+  spark-serving-reload:
+    <<: *spark-common
+    container_name: gnip-spark-serving-reload
+    hostname: spark-serving-reload
+    profiles: ["jobs"]
+    restart: "no"
+    command: ["/opt/spark/bin/spark-submit", "--conf", "spark.cores.max=1",
+              "/opt/app/streaming/jobs/serving_reload.py"]
+    depends_on:
+      spark-worker:
+        condition: service_started
+      clickhouse:
+        condition: service_healthy
+    environment:
+      <<: [*lakehouse-s3-env, *clickhouse-writer-env]
+
+  # ---------------------------------------------------------------------------
+  # Serving: ClickHouse holds a query-optimised copy of the Gold tables for dashboards.
+  # Schema and users are created on first start (empty volume) by storage/clickhouse/init.
+  # ---------------------------------------------------------------------------
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8.55.16
+    container_name: gnip-clickhouse
+    environment:
+      CLICKHOUSE_USER: ${CLICKHOUSE_ADMIN_USER:?set in .env}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?set in .env}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"   # admin may create users (SQL-driven access control)
+      CLICKHOUSE_WRITER_PASSWORD: ${CLICKHOUSE_WRITER_PASSWORD:?set in .env}
+      CLICKHOUSE_SUPERSET_PASSWORD: ${CLICKHOUSE_SUPERSET_PASSWORD:?set in .env}
+    ports:
+      - "127.0.0.1:8123:8123"   # HTTP interface (queries, /play web console)
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - ./storage/clickhouse/init:/docker-entrypoint-initdb.d:ro
+    ulimits:
+      nofile: {soft: 262144, hard: 262144}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8123/ping | grep -q Ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  # ---------------------------------------------------------------------------
+  # Visualization: Apache Superset (UI http://127.0.0.1:8088) on ClickHouse.
+  # superset-db holds Superset's own metadata; superset-init migrates it and imports the
+  # dashboard bundle built from superset/build_bundle.py.
+  # ---------------------------------------------------------------------------
+  superset-db:
+    image: postgres:17.12-alpine
+    container_name: gnip-superset-db
+    environment:
+      POSTGRES_USER: superset
+      POSTGRES_PASSWORD: ${SUPERSET_DB_PASSWORD:?set in .env}
+      POSTGRES_DB: superset
+    volumes:
+      - superset-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U superset -d superset"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  superset-init:
+    <<: *superset-common
+    container_name: gnip-superset-init
+    restart: "no"
+    command: ["bash", "/app/gnip/bootstrap.sh"]
+    depends_on:
+      superset-db:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+
+  superset:
+    <<: *superset-common
+    container_name: gnip-superset
+    restart: unless-stopped
+    depends_on:
+      superset-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8088:8088"
 
 volumes:
   kafka-data:
   minio-data:
   iceberg-catalog:
+  clickhouse-data:
+  superset-db:

@@ -23,6 +23,8 @@ Line endings are CRLF, with some LF lines; the loader handles both.
 | Typo or name-variant duplicates (`wel`, `WTO`) | Explicit label override |
 | Codes with two different meanings (`CEM`, `bod`, `moh`, `mon`) | Merged label `"A / B"`, `is_ambiguous = true` |
 | CAMEO "country" codes that are regions (25), territories (`WSB`, `GZS`), a city (`BAG`), or old codes (`ROM`, `TMP`, `IMY`, `MTN`) | `kind` column; `iso3` null for regions; explicit ISO3 for the others |
+| CAMEO country `SSD` (South Sudan) used by GDELT but missing from `CAMEO.country.txt` (the file predates 2011; 78 events on 2026-01-01) | Extra row `SSD` → South Sudan, kind `country` |
+| CAMEO event code `106` used by GDELT but missing from `CAMEO.eventcodes.txt` and `CAMEO.goldsteinscale.txt` (1 event on 2026-01-01) | Extra row `106` → "Demand withdrawal" (CAMEO codebook), Goldstein −5.0 (the value GDELT records for it, same as 105 and 107) |
 | FIPS code `RB` used by GDELT but missing from `FIPS.country.txt` (found in batch `20260101004500`; the same event's other locations use `RI` = Serbia) | Extra row `RB` → Serbia / SRB |
 | FIPS codes without a GeoNames ISO match | Explicit mapping for `GZ` → PS, `JN` → SJ, US minor islands → UM, French scattered islands → TF; 12 remain without ISO (oceans, undersea features, disputed or uninhabited areas) |
 

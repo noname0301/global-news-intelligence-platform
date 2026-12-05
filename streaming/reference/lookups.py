@@ -46,6 +46,14 @@ CAMEO_TERRITORIES = {"WSB": "PSE", "GZS": "PSE"}          # West Bank, Gaza Stri
 CAMEO_CITIES = {"BAG": "IRQ"}                              # Baghdad
 CAMEO_LEGACY_ISO3 = {"ROM": "ROU", "TMP": "TLS", "IMY": "IMN", "MTN": "MNE"}
 
+# Codes that GDELT emits but the CAMEO lookup files lack: added as extra rows.
+# SSD: South Sudan (independent 2011; CAMEO.country.txt predates it). 78 events on 2026-01-01.
+CAMEO_COUNTRY_SUPPLEMENT = {"SSD": "South Sudan"}
+# 106: "Demand withdrawal" (CAMEO codebook, between 105 and 107); missing from both
+# CAMEO.eventcodes.txt and CAMEO.goldsteinscale.txt. Goldstein -5.0 = the value GDELT itself
+# records for this code (and for siblings 105, 107). Seen in batch 20260101 (1 event).
+EVENT_CODE_SUPPLEMENT = {"106": ("Demand withdrawal", -5.0)}
+
 # FIPS codes that GDELT emits but FIPS.country.txt lacks: added as extra rows (name, ISO2).
 # RB: alternate FIPS 10-4 code for Serbia (the file and GeoNames use RI). Seen in batch
 # 20260101004500, in an event whose other locations are coded RI = Serbia.
@@ -58,6 +66,9 @@ FIPS_ISO2_OVERRIDES = {
     **{c: "UM" for c in ("FQ", "HQ", "DQ", "JQ", "KQ", "MQ", "BQ", "LQ", "WQ")},  # US minor islands
     **{c: "TF" for c in ("BS", "EU", "GO", "JU", "TE")},   # French scattered islands
 }
+
+CONTINENTS = {"AF": "Africa", "AN": "Antarctica", "AS": "Asia", "EU": "Europe",
+              "NA": "North America", "OC": "Oceania", "SA": "South America"}
 
 _EVENT_CODE_RE = re.compile(r"^\d{2,4}$")
 _ISO3_RE = re.compile(r"^[A-Z]{3}$")
@@ -113,8 +124,14 @@ def geonames(lookup_dir: Path) -> list[dict]:
 
 def cameo_event_codes(lookup_dir: Path) -> list[dict]:
     goldstein = {r[0]: float(r[1]) for r in read_rows(lookup_dir / "CAMEO.goldsteinscale.txt", True)}
+    source = code_labels(lookup_dir / "CAMEO.eventcodes.txt")
+    have = {r["code"] for r in source}
+    for code, (label, g) in EVENT_CODE_SUPPLEMENT.items():
+        if code not in have:
+            source.append({"code": code, "label": label, "is_ambiguous": False})
+        goldstein.setdefault(code, g)
     rows = []
-    for r in code_labels(lookup_dir / "CAMEO.eventcodes.txt"):
+    for r in sorted(source, key=lambda r: r["code"]):
         code = r["code"]
         if not _EVENT_CODE_RE.match(code):
             raise ValueError(f"cameo_event_codes: bad code {code!r}")
@@ -157,8 +174,12 @@ def eventroot_quadclass() -> list[dict]:
 
 def cameo_countries(lookup_dir: Path) -> list[dict]:
     iso3_known = {g["iso3"] for g in geonames(lookup_dir)}
+    source = code_labels(lookup_dir / "CAMEO.country.txt")
+    have = {r["code"] for r in source}
+    source += [{"code": c, "label": label, "is_ambiguous": False}
+               for c, label in CAMEO_COUNTRY_SUPPLEMENT.items() if c not in have]
     rows = []
-    for r in code_labels(lookup_dir / "CAMEO.country.txt"):
+    for r in source:
         code = r["code"]
         if code in CAMEO_REGIONS:
             kind, iso3 = "region", None
@@ -211,6 +232,18 @@ def fips_countries(lookup_dir: Path) -> list[dict]:
     return rows
 
 
+def iso_countries(lookup_dir: Path) -> list[dict]:
+    """One row per ISO 3166 country (GeoNames): the country dimension for dashboards and maps.
+    Silver's *_country_iso3 columns join to it."""
+    rows = [{"iso3": g["iso3"], "iso2": g["iso2"], "name": g["name"], "continent": g["continent"],
+             "continent_name": CONTINENTS[g["continent"]]} for g in geonames(lookup_dir)]
+    assert_unique(rows, "iso3", "iso_countries")
+    bad = [r["iso3"] for r in rows if not _ISO3_RE.match(r["iso3"])]
+    if bad:
+        raise ValueError(f"iso_countries: bad ISO3 codes {bad}")
+    return rows
+
+
 def build_all(lookup_dir: Path) -> dict[str, list[dict]]:
     """Every reference table, keyed by its Iceberg table name (lakehouse.ref.<name>)."""
     return {
@@ -223,4 +256,5 @@ def build_all(lookup_dir: Path) -> dict[str, list[dict]]:
         "cameo_ethnic": simple_codes(lookup_dir, "CAMEO.ethnic.txt", "cameo_ethnic"),
         "cameo_religions": simple_codes(lookup_dir, "CAMEO.religion.txt", "cameo_religions"),
         "fips_countries": fips_countries(lookup_dir),
+        "iso_countries": iso_countries(lookup_dir),
     }
