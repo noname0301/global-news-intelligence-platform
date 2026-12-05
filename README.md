@@ -104,6 +104,42 @@ UIs (localhost only):
 - ClickHouse SQL console: http://localhost:8123/play (user `gnip_admin`, or the read-only `superset` user)
 - Iceberg catalog API: http://localhost:8181/v1/config
 
+## Demo from scratch
+
+Prerequisites: Docker Desktop with about 10 GB of memory for its VM, Python 3.11+ with `.venv` (see Quick start), `.env` created from `.env.example`. `data/raw` is not in git, so download it first; the lookups in `data/lookups` are.
+
+```powershell
+# 0. Data: two days of GDELT Events (192 files, about 9 MB; skips files already present)
+python -m ingestion.file_downloader --start 2026-01-01T00:00 --end 2026-01-02T23:45
+
+# 1. Clean slate (DELETES Kafka, MinIO, Iceberg catalog, ClickHouse and Superset volumes; data/raw is kept)
+docker compose down -v
+Remove-Item state\ingestion_ledger.jsonl -ErrorAction SilentlyContinue
+
+# 2. Infrastructure, serving, dashboards
+docker compose up -d --build --wait kafka minio minio-init iceberg-rest spark-master spark-worker clickhouse superset
+python -m ingestion.topics create
+docker compose run --rm spark-ref-seed            # lookups -> lakehouse.ref.* (needed before Silver starts)
+
+# 3. Streaming jobs (Bronze -> Silver -> Gold -> ClickHouse)
+docker compose up -d spark-bronze spark-silver spark-gold
+
+# 4. Preload history: day 1 as fast as possible (batch 0..96 = 2026-01-01 00:00 .. 01-02 00:00)
+python -m ingestion.ingestion_scheduler --limit-batches 97
+
+# 5. Live part of the demo: open http://localhost:8088/superset/dashboard/gnip-overview/ (refreshes every 10 s)
+#    and stream day 2 at a visible pace (the ledger skips day 1)
+python -m ingestion.ingestion_scheduler --speed 180
+```
+
+To verify the whole chain instead, run the e2e test. It does steps 1–3, streams everything in `data/raw` and runs 35 checks (allow about 20 minutes for two days of data):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1 -Yes -Speed 900 -TimeoutSec 900
+```
+
+Repeating the live part requires either a reset (steps 1–5) or new days downloaded. Re-sending with `--force` is deduplicated by Silver, so the dashboard does not change.
+
 ## Ingestion contract
 
 - **Kafka listeners:** `127.0.0.1:9092` from the host (IPv4 literal; on Windows `localhost` tries IPv6 first), `kafka:29092` from other containers (Spark).

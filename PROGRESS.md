@@ -323,6 +323,17 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 - ClickHouse (FINAL) = Gold Iceberg row for row; Superset's read-only connection reads the same 62,272.
 - Restart and full re-send leave Silver, Gold and ClickHouse unchanged.
 
+## Current state (2026-12-05)
+
+- `data/raw`: **192 batches, 2026-01-01 00:00 → 2026-01-02 23:45** (9.2 MB zipped). Day 2 was streamed live at `--speed 180` with the dashboard refreshing every 10 s.
+- Live stack after that run:
+  - Bronze 201,174 rows (includes the e2e `--force` duplicates of day 1).
+  - Silver 136,916 events, 0 quarantined.
+  - Gold G1 134,885 events in closed windows up to 2026-01-02 23:00; the last windows stay open until newer data arrives.
+  - ClickHouse = Gold.
+- New finding from day 2: FIPS `OC` (oceans; the file uses `OS`) in 6 events. Added as a supplement, but Silver is append-only, so the 6 rows already in Silver keep the `unknown_geo_country` flag until the next replay (e.g. the from-scratch demo in README).
+- Reproducibility: README "Demo from scratch" (download → reset → infra → ref seed → jobs → preload day 1 → stream day 2 live) and the e2e test.
+
 ## Next step: stage 5, Gold part 2
 
 Remaining Gold tables from [docs/transformation_plan.md](docs/transformation_plan.md) section 5, in this order:

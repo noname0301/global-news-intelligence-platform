@@ -73,7 +73,8 @@ def test_cameo_countries_classified(tables):
 
 def test_fips_to_iso(tables):
     f = by(tables["fips_countries"], "fips")
-    assert len(f) == 275                                                   # 274 from the file + RB
+    assert len(f) == 276                                                   # 274 from the file + RB + OC
+    assert (f["OC"]["name"], f["OC"]["iso3"]) == ("Oceans", None)
     assert (f["RB"]["name"], f["RB"]["iso3"]) == ("Serbia", "SRB")       # supplement, same as RI
     assert f["RI"]["iso3"] == "SRB"
     assert (f["US"]["iso3"], f["UK"]["iso3"], f["CH"]["iso3"], f["UP"]["iso3"]) == ("USA", "GBR", "CHN", "UKR")

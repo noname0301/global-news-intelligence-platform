@@ -57,7 +57,9 @@ EVENT_CODE_SUPPLEMENT = {"106": ("Demand withdrawal", -5.0)}
 # FIPS codes that GDELT emits but FIPS.country.txt lacks: added as extra rows (name, ISO2).
 # RB: alternate FIPS 10-4 code for Serbia (the file and GeoNames use RI). Seen in batch
 # 20260101004500, in an event whose other locations are coded RI = Serbia.
-FIPS_SUPPLEMENT = {"RB": ("Serbia", "RS")}
+# OC: oceans (the file uses OS); GDELT uses it for "Indian Ocean", "Atlantic Ocean" (2026-01-02,
+# 6 events). Not a country, so no ISO code, like OS.
+FIPS_SUPPLEMENT = {"RB": ("Serbia", "RS"), "OC": ("Oceans", None)}
 
 # FIPS codes that GeoNames does not map, with a clear ISO equivalent.
 FIPS_ISO2_OVERRIDES = {

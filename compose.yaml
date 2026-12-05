@@ -212,7 +212,7 @@ services:
     <<: *spark-common
     container_name: gnip-spark-bronze
     hostname: spark-bronze   # executors connect back to this driver
-    restart: on-failure:3
+    restart: unless-stopped   # streaming job: always come back (Docker backs off between restarts)
     command: ["/opt/spark/bin/spark-submit",
               "--conf", "spark.cores.max=1",
               "--conf", "spark.driver.memory=1g",
@@ -255,7 +255,7 @@ services:
     <<: *spark-common
     container_name: gnip-spark-silver
     hostname: spark-silver
-    restart: on-failure:3
+    restart: unless-stopped   # streaming job: always come back (Docker backs off between restarts)
     command: ["/opt/spark/bin/spark-submit",
               "--conf", "spark.cores.max=2",
               "--conf", "spark.driver.memory=1g",
@@ -279,7 +279,7 @@ services:
     <<: *spark-common
     container_name: gnip-spark-gold
     hostname: spark-gold
-    restart: on-failure:3
+    restart: unless-stopped   # streaming job: always come back (Docker backs off between restarts)
     command: ["/opt/spark/bin/spark-submit",
               "--conf", "spark.cores.max=2",
               "--conf", "spark.driver.memory=1g",

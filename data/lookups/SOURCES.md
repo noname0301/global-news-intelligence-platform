@@ -26,6 +26,7 @@ Line endings are CRLF, with some LF lines; the loader handles both.
 | CAMEO country `SSD` (South Sudan) used by GDELT but missing from `CAMEO.country.txt` (the file predates 2011; 78 events on 2026-01-01) | Extra row `SSD` → South Sudan, kind `country` |
 | CAMEO event code `106` used by GDELT but missing from `CAMEO.eventcodes.txt` and `CAMEO.goldsteinscale.txt` (1 event on 2026-01-01) | Extra row `106` → "Demand withdrawal" (CAMEO codebook), Goldstein −5.0 (the value GDELT records for it, same as 105 and 107) |
 | FIPS code `RB` used by GDELT but missing from `FIPS.country.txt` (found in batch `20260101004500`; the same event's other locations use `RI` = Serbia) | Extra row `RB` → Serbia / SRB |
+| FIPS code `OC` used by GDELT for oceans ("Indian Ocean", "Atlantic Ocean"; 6 events on 2026-01-02) but missing from `FIPS.country.txt`, which uses `OS` for oceans | Extra row `OC` → Oceans, no ISO code (same as `OS`) |
 | FIPS codes without a GeoNames ISO match | Explicit mapping for `GZ` → PS, `JN` → SJ, US minor islands → UM, French scattered islands → TF; 12 remain without ISO (oceans, undersea features, disputed or uninhabited areas) |
 
 The seed job fails, without writing anything, if any key is duplicated or a new unclassified country code appears.
