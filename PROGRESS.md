@@ -16,7 +16,7 @@ Last updated: 2026-12-05
 | 7 | Advanced Spark (windows, pivots, UDFs, joins, MLlib, GraphFrames) | ⬜ Todo |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
 | 9 | Monitoring (Prometheus + Grafana), tests, performance | ⬜ Todo |
-| 10 | Demo replay setup and report | ⬜ Todo |
+| 10 | Demo replay, reprocessing demo (Kappa rule 4) and report | ⬜ Todo |
 
 Approach: build the whole pipeline end to end on Docker Compose with the sample batch first, then add data volume, features and the Kubernetes deployment.
 
@@ -73,6 +73,37 @@ Approach: build the whole pipeline end to end on Docker Compose with the sample 
 | Schema registry | Not used. There is one producer and one consumer, the GDELT schema lives in Spark, and the envelope has its own version field `v`. Revisit if messages move to Avro or other consumers appear. |
 
 ---
+
+## Kappa rules (apply to every stage)
+
+1. **One processing path.** Every hop from Kafka → Bronze → Silver → Gold is a Spark Structured Streaming job. No scheduled batch job produces data the dashboards use; that would be a batch layer (Lambda).
+2. **Same code for all data.** Backfill, demo replay and live data go through the same producer, topics and streaming jobs. Only the pacing differs.
+3. **The log is the source of truth.** Raw Kafka topics keep the full history (unlimited retention in dev). If disk space forces shorter retention for the 30 GB backfill, replay from Bronze with a **streaming** read of the Iceberg table using the same job code, never a batch rewrite.
+4. **Reprocessing means replay.** To change logic, deploy a new job version with a new consumer group and checkpoint, read from the earliest offset, and write to versioned tables (`silver_v2`, `gold_v2`). When it has caught up, switch ClickHouse and Superset to the new tables and retire the old version. This is planned as a demo item.
+5. **Event time is never rewritten.** `DATEADDED` / `MentionTimeDate` drive windows and watermarks, so a replay gives the same results as live processing.
+6. **Batch Spark is downstream only.** MLlib training, GraphFrames and ad-hoc analysis read Iceberg tables as consumers of the stream's output; they never compute the dashboard data. Scoring new events with a trained model runs inside the stream.
+7. **Bad data stays visible.** Structural rejects go to `gdelt.dlq` (Kafka). Rows failing content checks go to a Silver quarantine table. Nothing is silently dropped.
+
+## Layer contract
+
+```text
+Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ──▶ Superset
+      stream     stream     stream     load
+```
+
+| Layer | Reads (as a stream) | Does | Writes | Write mode |
+|---|---|---|---|---|
+| **Bronze** | Kafka `gdelt.*.raw` | Parse `raw` with the explicit 61- or 16-column schema; keep the envelope fields (`source_file`, `line_no`, `batch_ts`, `ingest_ts`) and add Kafka metadata (topic, partition, offset) and processing time. No cleaning. | `bronze.events`, `bronze.mentions` | **Append only** |
+| **Silver** | Bronze Iceberg tables | Types, empty → null, `-1` offsets → null, validation rules (failures → `silver.*_quarantine`), deduplication with `dropDuplicatesWithinWatermark` (`GlobalEventID`; `GlobalEventID` + `MentionIdentifier`), broadcast lookups (CAMEO, QuadClass, FIPS → ISO), derived columns | `silver.events`, `silver.mentions`, quarantine tables | **Append only**: deduplicate *before* writing, never `MERGE` (an Iceberg streaming read rejects changes other than appends) |
+| **Gold** | Silver Iceberg tables (several Gold jobs may read the same Silver stream) | Windowed aggregates on `DATEADDED` (15 minutes or longer), daily totals by event date (`Day`), events ⋈ mentions, metrics (conflict share, stability index, weighted tone, …) | `gold.*` | Append for closed windows; **`MERGE` (upsert) allowed** for totals that late data can change. Nothing streams from Gold. |
+| **ClickHouse** | Gold | Serving copy for dashboards | Tables keyed by (time, dimensions…) | `ReplacingMergeTree` / deterministic keys, so retries and upserts don't double-count |
+
+**Rules:**
+- Gold never reads Bronze. Cleaning and deduplication happen once, in Silver.
+- Each streaming job has its own durable checkpoint (persistent volume / MinIO), which is never deleted between runs except for a deliberate reprocessing or demo reset.
+- Timestamps kept as separate columns from Bronze onward: `DATEADDED` (event time), `Day` (event date), `ingest_ts` (producer), processing time (Spark).
+- Partitioning: `days(DATEADDED)` on Silver and Gold; `bucket(N, GlobalEventID)` on Silver events and mentions for the join. Never partition by actor or event ID directly.
+- Latency budget: each hop adds its trigger interval plus the Iceberg commit (about 10 s each). Measure end-to-end latency and report it.
 
 ## Decisions affecting later stages
 
