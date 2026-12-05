@@ -132,17 +132,22 @@ CHARTS = [
     big_number("Conflict share", "conflict_ratio", ".1%", "verbal + material conflict"),
     big_number("Article-weighted tone", "tone_weighted", ".2f", "negative = hostile coverage"),
     big_number("Countries", "country_count", ",d", "with at least one located event"),
-    {"name": "Conflict share (colour) and events (bubbles) by country", "key": "Events by country", "dataset": "events", "viz_type": "world_map", "params": {
+    # The world map formats its colour AND bubble values with one number format, so a % format
+    # can't coexist with event-count bubbles ("19.6k%"). Map = conflict share only; event volume is
+    # in the Events card and the Top countries table. Countries under 20 events are left out, so a
+    # 2-of-3 country doesn't look like a hotspot.
+    {"name": "Conflict share by country (countries with 20+ events)", "key": "Events by country",
+     "dataset": "events", "viz_type": "world_map", "params": {
         "entity": "country_iso3", "country_fieldtype": "cca3", "metric": "conflict_ratio",
-        "secondary_metric": "total_events", "adhoc_filters": [KNOWN_COUNTRY], "time_range": "No filter",
-        "row_limit": 10000, "show_bubbles": True, "max_bubble_size": "25", "color_by": "metric",
-        "linear_color_scheme": "oranges", "color_picker": {"r": 0, "g": 122, "b": 135, "a": 1},
-        "y_axis_format": ".1%"}},
+        "adhoc_filters": [KNOWN_COUNTRY, {"expressionType": "SQL", "sqlExpression": "SUM(events) >= 20",
+                                          "clause": "HAVING"}],
+        "time_range": "No filter", "row_limit": 10000, "show_bubbles": False, "color_by": "metric",
+        "linear_color_scheme": "oranges", "y_axis_format": ".1%"}},
     {"name": "Top countries", "dataset": "events", "viz_type": "table", "params": {
         "query_mode": "aggregate", "groupby": ["country_name", "continent"],
         "metrics": ["total_events", "conflict_ratio", "tone_weighted", "stability_weighted"],
         "all_columns": [], "percent_metrics": [], "adhoc_filters": [KNOWN_COUNTRY],
-        "timeseries_limit_metric": "total_events", "order_desc": True, "row_limit": 50,
+        "timeseries_limit_metric": "total_events", "order_desc": True, "row_limit": 1000, "page_length": 25,
         "time_range": "No filter", "table_timestamp_format": "smart_date", "show_cell_bars": True,
         "color_pn": True, "include_search": True, "server_pagination": False}},
     timeseries("Events per 15 minutes by QuadClass", "events", "echarts_area",
@@ -163,7 +168,7 @@ CHARTS = [
 # Dashboard rows: (chart name, width of 12, height)
 LAYOUT = [
     [("Events", 3, 22), ("Conflict share", 3, 22), ("Article-weighted tone", 3, 22), ("Countries", 3, 22)],
-    [("Conflict share (colour) and events (bubbles) by country", 8, 70), ("Top countries", 4, 70)],
+    [("Conflict share by country (countries with 20+ events)", 8, 70), ("Top countries", 4, 70)],
     [("Events per 15 minutes by QuadClass", 6, 55), ("Conflict share by continent (hourly)", 6, 55)],
     [("Rows per batch window: valid vs quarantined", 8, 45), ("Data-quality flags and quarantine reasons", 4, 45)],
 ]
