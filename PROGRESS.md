@@ -401,6 +401,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
   - ClickHouse = Iceberg for all served tables; no unknown codes.
 - Dashboard: 13 charts plus a "how to read" note explaining the two time bases (publication time vs event date).
 - Reproducibility: README "Demo from scratch" (download → reset → infra → topics → ref seed → jobs → paced preload of days 1-9 → day 10 live) and the e2e test.
+- **End of day 2026-12-05: stack shut down with `docker compose down -v`.** All volumes are deleted (Kafka, MinIO, Iceberg catalog, ClickHouse, Superset); `data/raw` (960 files) is kept. `state/ingestion_ledger.jsonl` still lists every file as sent, so start with README "Demo from scratch" (step 1 deletes it), or run `scripts/e2e_test.ps1 -Yes -Speed 3600 -TimeoutSec 2400`.
 
 ## Code and docs cleanup (2026-12-05)
 
