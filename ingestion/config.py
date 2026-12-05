@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import os
 
-KAFKA_BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP", "localhost:9092")
+# IPv4 literal on purpose: on Windows "localhost" resolves to ::1 first, but Kafka's host
+# port is bound to 127.0.0.1 only.
+KAFKA_BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP", "127.0.0.1:9092")
 
 TOPIC_EVENTS = os.environ.get("TOPIC_EVENTS", "gdelt.events.raw")
 TOPIC_MENTIONS = os.environ.get("TOPIC_MENTIONS", "gdelt.mentions.raw")

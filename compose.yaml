@@ -1,14 +1,30 @@
 # Local development stack (Docker Compose). Kubernetes manifests come later;
-# Compose is the dev loop only.
+# Compose is the dev loop only. Secrets come from .env (copy .env.example).
+# Host ports are bound to 127.0.0.1 only.
 name: gnip
+
+# S3 credentials of the least-privilege service account (created by minio-init).
+# Iceberg S3FileIO and Hadoop S3A both read these standard variables.
+x-lakehouse-s3-env: &lakehouse-s3-env
+  AWS_ACCESS_KEY_ID: ${LAKEHOUSE_S3_ACCESS_KEY:?set in .env}
+  AWS_SECRET_ACCESS_KEY: ${LAKEHOUSE_S3_SECRET_KEY:?set in .env}
+  AWS_REGION: ${S3_REGION:?set in .env}
+  AWS_DEFAULT_REGION: ${S3_REGION:?set in .env}
+
+x-spark-common: &spark-common
+  image: gnip/spark:3.5.9-iceberg1.10.1
+  build:
+    context: ./deployment/docker/spark
+  volumes:
+    - ./streaming:/opt/app/streaming:ro
 
 services:
   kafka:
     image: confluentinc/cp-kafka:8.4.1
     container_name: gnip-kafka
     ports:
-      # Host clients (Python ingestion on Windows) use localhost:9092.
-      - "9092:9092"
+      # Host clients (Python ingestion on Windows) use 127.0.0.1:9092.
+      - "127.0.0.1:9092:9092"
     environment:
       # Single-node KRaft (broker + controller in one process).
       # CLUSTER_ID must be a base64url-encoded UUID (22 chars).
@@ -19,9 +35,10 @@ services:
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
 
       # INTERNAL: other containers (Spark, etc.) -> kafka:29092
-      # EXTERNAL: host machine -> localhost:9092
+      # EXTERNAL: host machine -> 127.0.0.1:9092. Use the IPv4 literal, not "localhost":
+      # on Windows "localhost" resolves to ::1 first, and the port is bound to 127.0.0.1 only.
       KAFKA_LISTENERS: INTERNAL://:29092,EXTERNAL://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:9092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://127.0.0.1:9092
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
 
@@ -47,5 +64,123 @@ services:
       retries: 12
       start_period: 20s
 
+  # ---------------------------------------------------------------------------
+  # Object storage: MinIO-compatible server. MinIO stopped publishing free
+  # community images in 2025; pgsty/silo is a community build of the same server.
+  # ---------------------------------------------------------------------------
+  minio:
+    image: pgsty/silo:RELEASE.2026-10-26T00-00-00Z
+    container_name: gnip-minio
+    command: ["server", "/data", "--address", ":9000", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set in .env}
+      MINIO_PROMETHEUS_AUTH_TYPE: public
+    ports:
+      - "127.0.0.1:9000:9000"   # S3 API
+      - "127.0.0.1:9001:9001"   # web console
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  # One-shot: buckets + least-privilege service account (idempotent).
+  minio-init:
+    image: pgsty/mc:RELEASE.2026-10-26T00-00-00Z
+    container_name: gnip-minio-init
+    restart: "no"
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["bash", "/scripts/init-buckets.sh"]
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKETS: gnip-lakehouse
+      LAKEHOUSE_S3_ACCESS_KEY: ${LAKEHOUSE_S3_ACCESS_KEY}
+      LAKEHOUSE_S3_SECRET_KEY: ${LAKEHOUSE_S3_SECRET_KEY}
+    volumes:
+      - ./storage/minio/init-buckets.sh:/scripts/init-buckets.sh:ro
+
+  # ---------------------------------------------------------------------------
+  # Iceberg REST catalog (reference implementation, JDBC catalog on SQLite).
+  # The SQLite file lives at /tmp/iceberg_catalog.db; /tmp is a named volume so
+  # table metadata survives restarts. Swap for Apache Polaris if needed later.
+  # ---------------------------------------------------------------------------
+  iceberg-rest:
+    image: apache/iceberg-rest-fixture:1.10.1
+    container_name: gnip-iceberg-rest
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *lakehouse-s3-env
+      CATALOG_WAREHOUSE: s3://gnip-lakehouse/warehouse
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+      CATALOG_S3_ENDPOINT: http://minio:9000
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
+    ports:
+      - "127.0.0.1:8181:8181"
+    volumes:
+      - iceberg-catalog:/tmp
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8181/v1/config >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  # ---------------------------------------------------------------------------
+  # Spark standalone cluster. Jobs run with spark-submit (client mode) from the
+  # master container for now; each streaming job gets its own service later.
+  # ---------------------------------------------------------------------------
+  spark-master:
+    <<: *spark-common
+    container_name: gnip-spark-master
+    hostname: spark-master   # executors connect back to drivers started here
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master",
+              "--host", "spark-master", "--port", "7077", "--webui-port", "8080"]
+    depends_on:
+      iceberg-rest:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      <<: *lakehouse-s3-env
+      SPARK_NO_DAEMONIZE: "true"
+    ports:
+      - "127.0.0.1:8080:8080"   # master UI
+      - "127.0.0.1:4040:4040"   # UI of a driver started in this container
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import json,urllib.request,sys; s=json.load(urllib.request.urlopen('http://localhost:8080/json/', timeout=4)); sys.exit(0 if s.get('status')=='ALIVE' else 1)"]
+      interval: 10s
+      timeout: 6s
+      retries: 12
+      start_period: 15s
+
+  spark-worker:
+    <<: *spark-common
+    container_name: gnip-spark-worker
+    hostname: spark-worker
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker",
+              "--webui-port", "8081", "--work-dir", "/opt/spark/work", "spark://spark-master:7077"]
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    environment:
+      <<: *lakehouse-s3-env
+      SPARK_NO_DAEMONIZE: "true"
+      SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-2}
+      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-2g}
+    ports:
+      - "127.0.0.1:8081:8081"   # worker UI
+
 volumes:
   kafka-data:
+  minio-data:
+  iceberg-catalog:

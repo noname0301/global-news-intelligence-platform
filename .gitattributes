@@ -1,0 +1,4 @@
+# Shell scripts and configs run inside Linux containers: always LF line endings.
+*.sh   text eol=lf
+*.conf text eol=lf
+Dockerfile text eol=lf

@@ -9,7 +9,7 @@ Kappa-architecture streaming analytics on GDELT 2.0. See
 | Stage | State |
 |---|---|
 | 1. Ingestion → Kafka | done (local files; GDELT download mode to follow) |
-| 2. MinIO + Iceberg REST + Spark | todo |
+| 2. MinIO + Iceberg REST + Spark | done |
 | 3. Spark Bronze job | todo |
 | 4. Silver job | todo |
 | 5. Gold → ClickHouse → Superset | todo |
@@ -20,7 +20,8 @@ Kappa-architecture streaming analytics on GDELT 2.0. See
 python -m venv .venv; .venv\Scripts\activate
 pip install -r requirements-dev.txt
 
-docker compose up -d --wait                 # Kafka (KRaft, single node)
+Copy-Item .env.example .env                 # then change the secrets in .env
+docker compose up -d --build --wait         # Kafka, MinIO, Iceberg REST catalog, Spark master + worker
 python -m ingestion.topics create           # gdelt.events.raw, gdelt.mentions.raw (6 partitions), gdelt.dlq
 python -m ingestion.ingestion_scheduler     # publish data/raw/* in batch order
 python -m ingestion.topics describe         # message counts per topic
@@ -37,9 +38,22 @@ python -m ingestion.ingestion_scheduler --rate 2000      # steady 2,000 messages
 
 `--speed` follows GDELT's own timeline: busy batches stream faster, and missing batches become gaps. `--rate` gives a flat throughput, which suits stress tests and burst scenarios.
 
+Check that Spark, Iceberg, MinIO and Kafka work together. Add `--cleanup` to drop the test table afterwards:
+
+```powershell
+docker exec gnip-spark-master /opt/spark/bin/spark-submit /opt/app/streaming/jobs/smoke_test.py --cleanup
+```
+
+UIs (localhost only):
+- Spark master: http://localhost:8080
+- Spark worker: http://localhost:8081
+- Spark driver (while a job runs): http://localhost:4040
+- MinIO console: http://localhost:9001 (root login from `.env`)
+- Iceberg catalog API: http://localhost:8181/v1/config
+
 ## Ingestion contract
 
-- **Kafka listeners:** `localhost:9092` from the host, `kafka:29092` from other containers (Spark).
+- **Kafka listeners:** `127.0.0.1:9092` from the host (IPv4 literal; on Windows `localhost` tries IPv6 first), `kafka:29092` from other containers (Spark).
 - **Topics:**
   - `gdelt.events.raw` and `gdelt.mentions.raw` are keyed by `GlobalEventID`. Equal partition counts keep each event and its mentions in the same partition number. Retention is unlimited in dev, so the whole history can be replayed.
   - `gdelt.dlq` receives lines that fail structural checks (field count, `GlobalEventID`, 14-digit timestamps, UTF-8), with an `error` field.

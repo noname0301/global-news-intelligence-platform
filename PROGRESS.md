@@ -8,8 +8,8 @@ Last updated: 2026-12-05
 |---|---|---|
 | 0 | Exploratory data analysis (EDA) of sample data | ✅ Done |
 | 1 | Ingestion → Kafka (local files) | ✅ Done |
-| 2 | MinIO + Iceberg REST catalog + Spark in Compose | ⏳ Next |
-| 3 | Spark Bronze job (Kafka → Iceberg) | ⬜ Todo |
+| 2 | MinIO + Iceberg REST catalog + Spark in Compose | ✅ Done |
+| 3 | Spark Bronze job (Kafka → Iceberg) | ⏳ Next |
 | 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ⬜ Todo |
 | 5 | Gold aggregates → ClickHouse → Superset | ⬜ Todo |
 | 6 | GDELT download / backfill mode (30 GB) | ⬜ Todo |
@@ -46,7 +46,7 @@ Approach: build the whole pipeline end to end on Docker Compose with the sample 
 **Built:**
 - [compose.yaml](compose.yaml): single-node Kafka (KRaft mode).
   - Pinned to `confluentinc/cp-kafka:8.4.1` with a valid cluster ID.
-  - Two listeners: `localhost:9092` for the host, `kafka:29092` for other containers.
+  - Two listeners: `127.0.0.1:9092` for the host, `kafka:29092` for other containers.
   - Automatic topic creation is off. Health check enabled.
 - [ingestion/](ingestion/): `file_parser.py`, `kafka_producer.py`, `topics.py`, `ingestion_scheduler.py`, `config.py`.
 - [tests/](tests/): 27 unit tests (file parser and pacing), all passing.
@@ -71,6 +71,48 @@ Approach: build the whole pipeline end to end on Docker Compose with the sample 
 | Delivery | At-least-once. Producer idempotence plus zstd compression. The ledger (`state/ingestion_ledger.jsonl`) lets a restart resume without re-sending. Spark deduplicates on `GlobalEventID` for events and (`GlobalEventID`, `MentionIdentifier`) for mentions. |
 | Replay pacing | A continuous stream, one record at a time ([ingestion/pacing.py](ingestion/pacing.py)). `--speed X` runs GDELT time X times faster, spreading each batch over 900/X seconds and keeping gaps where batches are missing. `--rate N` sends a steady N messages per second, catching up at most 0.25 s of lost time so Windows timer jitter doesn't lower the rate. With no flag, speed is unlimited (backfill). Event timestamps are never changed; GDELT time only advances in 15-minute steps, so event-time windows should be 15 minutes or longer. Verified against Kafka: speed 900× gave 3 batches in 3.2 s; rate 3,000 and 500 msg/s were accurate. |
 | Schema registry | Not used. There is one producer and one consumer, the GDELT schema lives in Spark, and the envelope has its own version field `v`. Revisit if messages move to Avro or other consumers appear. |
+
+## 2. MinIO + Iceberg REST catalog + Spark (done)
+
+**Built:**
+- [compose.yaml](compose.yaml): new services `minio`, `minio-init` (one-shot), `iceberg-rest`, `spark-master`, `spark-worker`. All host ports are bound to `127.0.0.1`.
+- [deployment/docker/spark/](deployment/docker/spark/): Spark image with pinned libraries, each checked against its Maven SHA-1, plus `spark-defaults.conf` (catalog `lakehouse` is the default).
+- [storage/minio/init-buckets.sh](storage/minio/init-buckets.sh): creates the `gnip-lakehouse` bucket and a least-privilege service account (`gnip-*` buckets only). Engines never use the MinIO root account.
+- [streaming/jobs/smoke_test.py](streaming/jobs/smoke_test.py): end-to-end check (see below).
+- `.env.example` (committed) and `.env` (gitignored, random secrets); `.gitattributes` forces LF line endings for scripts and configs.
+
+**Pinned version set** (change only as a set):
+
+| Component | Version |
+|---|---|
+| Spark base image | `apache/spark:3.5.9-scala2.12-java17-python3-ubuntu` |
+| Iceberg Spark runtime + AWS bundle | 1.10.1 (`iceberg-spark-runtime-3.5_2.12`) |
+| Iceberg REST catalog | `apache/iceberg-rest-fixture:1.10.1` |
+| Kafka source | `spark-sql-kafka-0-10_2.12` 3.5.9, `kafka-clients` 3.4.1, `commons-pool2` 2.11.1, token provider 3.5.9 (from the connector's POM) |
+| S3A for checkpoints | `hadoop-aws` 3.3.4 (matches Spark's Hadoop), `aws-java-sdk-bundle` 1.12.262 |
+| Object storage | `pgsty/silo` / `pgsty/mc` `RELEASE.2026-10-26T00-00-00Z`. MinIO stopped publishing free community images in 2025; this is a community build of the same server, also used in the previous project. |
+
+This is the same set the previous version of this project used successfully. `kafka-clients` 3.4.1 works with the Kafka 4.x broker (cp-kafka 8.4.1), as the smoke test confirmed.
+
+**Verified** (smoke test, all checks passed):
+- Spark created an Iceberg table partitioned by `days(ts)`, wrote and read back 3 rows, and produced one snapshot.
+- The Parquet data files and metadata are in MinIO under `s3://gnip-lakehouse/warehouse/...`.
+- A batch read of `gdelt.events.raw` returned 1,562 messages (zstd decompression works).
+- A streaming read from Kafka with its checkpoint on `s3a://gnip-lakehouse/checkpoints/...` read 1,562 rows; a second run read 0, so the checkpoint is durable and resumable.
+- After restarting `iceberg-rest`, the table was still there (the catalog database is kept on a volume).
+- The service account can only see `gnip-*` buckets.
+- The smoke data was removed afterwards, so the lake is empty.
+
+**Design decisions:**
+
+| Topic | Decision |
+|---|---|
+| Catalog | Iceberg REST reference server with a JDBC catalog on SQLite. The file `/tmp/iceberg_catalog.db` is on the named volume `iceberg-catalog`, so metadata survives restarts. Apache Polaris (or Postgres-backed JDBC) is a later option. |
+| Checkpoints | On MinIO via S3A (`s3a://gnip-lakehouse/checkpoints/<job>`). Driver and executors share them (state stores are written by executors), and the same path works unchanged on Kubernetes without a shared ReadWriteMany volume. S3 rename is copy + delete, but a single-object copy is atomic and MinIO is strongly consistent; checked by the resume test. |
+| Spark topology | Standalone master + 1 worker (2 cores / 2 GB) in Compose. The smoke test runs `spark-submit` in client mode from the master container. Each streaming job will get its own service, which maps to one driver pod per job on Kubernetes. |
+| Credentials | Only in `.env`; S3FileIO and S3A read them from `AWS_*` environment variables. Nothing is stored in config files or images. |
+
+**UIs:** Spark master http://localhost:8080, worker http://localhost:8081, driver http://localhost:4040 (while a job runs), MinIO console http://localhost:9001, catalog API http://localhost:8181/v1/config.
 
 ---
 
@@ -119,12 +161,14 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 ## Open items and known issues
 
 - [ ] **Producer partitioner:** consider `"partitioner": "murmur2_random"` so keys map to the same partitions as Java Kafka clients do. The current default, `consistent_random` (CRC32), only matters if a Java producer is added.
-- [ ] **Version set for Spark, Scala, Iceberg runtime and S3 bundle:** pin and verify a compatible combination. Local Java 1.8 is too old, so run Spark in containers.
-- [ ] **Iceberg catalog:** use the lightweight Iceberg REST catalog in development instead of Apache Polaris. The architecture lists Polaris only as an example; record this choice in the report.
+- [x] **Version set for Spark, Scala, Iceberg runtime and S3 bundle:** pinned and verified in stage 2.
+- [ ] **Iceberg catalog:** the lightweight Iceberg REST catalog is in use for development (stage 2). The architecture lists Polaris only as an example; record this choice in the report.
 - [ ] **NoSQL requirement:** confirm with the instructor whether ClickHouse counts. The architecture document already flags this.
 - [ ] **Data download:** GDELT has missing batches (seen while sampling). The backfill downloader must log the gaps and keep going.
 - [ ] **Git:** stage 1 work is not committed yet.
 
-## Next step: stage 2
+## Next step: stage 3, the Bronze streaming job
 
-Add MinIO, the Iceberg REST catalog and a Spark container to `compose.yaml`. **Done when** Spark can create and read an Iceberg table stored in MinIO. Then the Bronze streaming job reads `gdelt.events.raw` and `gdelt.mentions.raw` from `kafka:29092`, with a durable checkpoint.
+Kafka (`gdelt.events.raw`, `gdelt.mentions.raw`) → parse `raw` with the explicit 61- and 16-column schemas → `lakehouse.bronze.events` / `lakehouse.bronze.mentions` (append only). Keep the envelope fields and Kafka metadata. Checkpoint on `s3a://gnip-lakehouse/checkpoints/bronze_*`. Run it as its own Compose service.
+
+**Done when** the tables hold exactly 1,562 and 2,104 rows, and restarting the job adds no rows.
