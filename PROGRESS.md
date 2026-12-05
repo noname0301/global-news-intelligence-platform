@@ -16,7 +16,7 @@ Last updated: 2026-12-05
 | 7 | Advanced Spark (windows, pivots, UDFs, joins, MLlib, GraphFrames) | ⬜ Todo |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
 | 9 | Monitoring (Prometheus + Grafana), tests, performance | ⬜ Todo |
-| 10 | Demo replay, reprocessing demo (Kappa rule 4) and report | ⬜ Todo |
+| 10 | Demo replay, live producer controls, reprocessing demo (Kappa rule 4) and report | ⬜ Todo |
 
 Approach: build the whole pipeline end to end on Docker Compose with the sample batch first, then add data volume, features and the Kubernetes deployment.
 
@@ -109,6 +109,11 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 
 - **30 GB data requirement** (from the course; not stated in `milestone_project_guidelines.md`). Measured uncompressed sizes per day (96 batches) are about 50–165 MB for English events and 45–130 MB for English mentions. All four Events/Mentions feeds together give about 170–360 MB/day. GKG would be 1.3–4 GB/day. **Plan:** Events + Mentions from both the English and translated feeds over about 4–6 months. Confirm whether "30 GB" means raw, zipped or stored Parquet size.
 - **Demo:** backfill the history through the same Kafka → Spark path before the presentation, then replay from a fixed cutoff at a variable rate. Keep the original GDELT timestamps, so windows and watermarks work at any replay speed. Prepare a reset script: Iceberg snapshot rollback, Kafka offsets and Spark checkpoint copy.
+- **Live producer controls (planned with stages 9–10):** an HTTP control API inside the producer plus a simple web page with buttons.
+  - Controls: pause/resume, set speed or rate (speed mode re-anchors its clock, so the GDELT timeline doesn't jump), burst (e.g. ×10 for 30 s, then back automatically), step one batch, inject a late batch (watermark demo), resend a batch (deduplication demo), and a status display (GDELT time, actual msg/s, mode).
+  - The same server provides `/metrics` for Prometheus.
+  - Reachable only through localhost or `kubectl port-forward`.
+  - Inject and Resend bypass the ledger on purpose and are logged.
 - **Fault tolerance:** keep 1 broker with replication factor 1 in Compose. In Kubernetes use 3 brokers, replication factor 3 and `min.insync.replicas=2`, and raise the internal topics' replication factor too. On Minikube everything runs on one node, so this protects against pod failures, not machine failures.
 
 ## Open items and known issues
