@@ -3,3 +3,8 @@ data/raw
 __pycache__/
 
 .venv
+.pytest_cache/
+.env
+# runtime state: ingestion ledger, Spark checkpoints, local volumes
+state/
+checkpoints/
