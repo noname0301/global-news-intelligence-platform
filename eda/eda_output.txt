@@ -1,0 +1,317 @@
+
+==============================================================================
+EVENTS: 1,562 rows x 61 cols
+==============================================================================
+                       null_pct  distinct                                                                                             example
+GlobalEventID               0.0      1562                                                                                          1281735146
+Day                         0.0         5                                                                                            20250101
+MonthYear                   0.0         3                                                                                              202501
+Year                        0.0         2                                                                                                2025
+FractionDate                0.0         5                                                                                           2025.0027
+Actor1Code                 11.5       121                                                                                                 AUS
+Actor1Name                 11.5       259                                                                                           AUSTRALIA
+Actor1CountryCode          43.8        50                                                                                                 AUS
+Actor1KnownGroupCode       99.4         3                                                                                                 ASN
+Actor1EthnicCode           99.6         4                                                                                                 cre
+Actor1Religion1Code        99.6         2                                                                                                 CHR
+Actor1Religion2Code        99.9         1                                                                                                 PRO
+Actor1Type1Code            56.7        21                                                                                                 GOV
+Actor1Type2Code            99.4         4                                                                                                 GOV
+Actor1Type3Code           100.0         0                                                                                                    
+Actor2Code                 36.3       111                                                                                                 CVL
+Actor2Name                 36.3       218                                                                                           COMMUNITY
+Actor2CountryCode          63.0        39                                                                                                 GBR
+Actor2KnownGroupCode      100.0         0                                                                                                    
+Actor2EthnicCode           99.9         1                                                                                                 dak
+Actor2Religion1Code        99.6         2                                                                                                 CHR
+Actor2Religion2Code        99.9         1                                                                                                 CTH
+Actor2Type1Code            65.4        21                                                                                                 CVL
+Actor2Type2Code            99.5         4                                                                                                 AGR
+Actor2Type3Code           100.0         0                                                                                                    
+IsRootEvent                 0.0         2                                                                                                   0
+EventCode                   0.0        88                                                                                                 190
+EventBaseCode               0.0        78                                                                                                 190
+EventRootCode               0.0        19                                                                                                  19
+QuadClass                   0.0         4                                                                                                   4
+GoldsteinScale              0.0        36                                                                                               -10.0
+NumMentions                 0.0        37                                                                                                   2
+NumSources                  0.0         8                                                                                                   1
+NumArticles                 0.0        31                                                                                                   2
+AvgTone                     0.0       337                                                                                   -2.27032734952481
+Actor1Geo_Type              0.0         6                                                                                                   0
+Actor1Geo_Fullname         15.5       242                                                 Jervis Bay, Australian Capital Territory, Australia
+Actor1Geo_CountryCode      15.5        57                                                                                                  AS
+Actor1Geo_ADM1Code         15.5       163                                                                                                AS01
+Actor1Geo_ADM2Code         51.7       134                                                                                                5129
+Actor1Geo_Lat              15.5       229                                                                                            -35.1333
+Actor1Geo_Long             15.5       237                                                                                               150.7
+Actor1Geo_FeatureID        15.5       236                                                                                            -1580121
+Actor2Geo_Type              0.0         6                                                                                                   4
+Actor2Geo_Fullname         38.3       211                                                 Jervis Bay, Australian Capital Territory, Australia
+Actor2Geo_CountryCode      38.3        56                                                                                                  AS
+Actor2Geo_ADM1Code         38.3       140                                                                                                AS01
+Actor2Geo_ADM2Code         71.1        93                                                                                                5129
+Actor2Geo_Lat              38.3       199                                                                                            -35.1333
+Actor2Geo_Long             38.3       205                                                                                               150.7
+Actor2Geo_FeatureID        38.3       205                                                                                            -1580121
+ActionGeo_Type              0.0         6                                                                                                   4
+ActionGeo_Fullname          4.7       257                                                 Jervis Bay, Australian Capital Territory, Australia
+ActionGeo_CountryCode       4.7        57                                                                                                  AS
+ActionGeo_ADM1Code          4.7       166                                                                                                AS01
+ActionGeo_ADM2Code         55.6       116                                                                                                5129
+ActionGeo_Lat               4.7       245                                                                                            -35.1333
+ActionGeo_Long              4.7       252                                                                                               150.7
+ActionGeo_FeatureID         4.7       251                                                                                            -1580121
+DATEADDED                   0.0         1                                                                                      20260101000000
+SOURCEURL                   0.0       289  https://www.batemansbaypost.com.au/story/9143817/nsw-extends-blue-groper-fishing-ban-after-outcry/
+
+==============================================================================
+Keys / duplicates
+==============================================================================
+GlobalEventID unique: True range 1,281,735,146..1,281,736,707
+Exact duplicate rows (excl. ID): 0 (0.0%)
+Rows sharing SOURCEURL with another row: 1,487 (95.2%) | distinct URLs: 289
+Events per URL: {'count': 289.0, 'mean': 5.4, 'std': 6.49, 'min': 1.0, '25%': 1.0, '50%': 3.0, '75%': 6.0, 'max': 39.0}
+
+==============================================================================
+Time fields (Day = event date, DATEADDED = GDELT ingest, UTC)
+==============================================================================
+DATEADDED distinct: {'20260101000000': 1562}
+Day distinct values: 5 | min 20250101 max 20260101
+Top Day values:
+ Day
+20260101    1535
+20250101      15
+20251231       6
+20251225       4
+20251202       2
+Lag DATEADDED - Day:
+ same day    1535
+1d             6
+2d             0
+3-7d           4
+8-31d          2
+32-366d       15
+>1y            0
+FractionDate vs Year+doy/365 max abs diff: 0.011
+
+==============================================================================
+Actors
+==============================================================================
+Actor1Code present: 1,382 (88.5%) | Actor2Code present: 995 (63.7%) | both (dyadic): 815 (52.2%) | neither: 0 (0.0%)
+Actor1CountryCode present: 878 (56.2%) | Actor2CountryCode present: 578 (37.0%)
+Top Actor1CountryCode: {'USA': 452, 'CAN': 53, 'GBR': 44, 'CHN': 43, 'UKR': 24, 'AUS': 22, 'RUS': 19, 'ISR': 18, 'NGA': 15, 'NZL': 13}
+Top Actor1Type1Code: {'GOV': 225, 'JUD': 64, 'COP': 54, 'CVL': 52, 'EDU': 44, 'BUS': 42, 'MED': 36, 'MIL': 35, 'HLH': 21, 'LEG': 20}
+Top Actor1Name: {'UNITED STATES': 272, 'PRESIDENT': 50, 'ADMINISTRATION': 32, 'UNITED KINGDOM': 30, 'CANADA': 30, 'POLICE': 24, 'COMMUNITY': 23, 'CHINA': 21, 'MINNESOTA': 20, 'SUPREME COURT': 17}
+Actor1KnownGroupCode present: 10 (0.6%)
+Actor1EthnicCode present: 7 (0.4%)
+Actor1Religion1Code present: 6 (0.4%)
+Actor1Type2Code present: 9 (0.6%)
+Actor1Type3Code present: 0 (0.0%)
+Country dyads (both country codes present): 280 (17.9%); same-country: 136 (48.6%)
+Top cross-country dyads:
+ Actor1CountryCode  Actor2CountryCode
+USA                ISR                  11
+UKR                RUS                  10
+USA                CHN                   6
+CHN                USA                   5
+ISR                USA                   5
+GBR                SYR                   5
+CAN                USA                   4
+RUS                UKR                   4
+MYS                CHN                   4
+GBR                CAN                   4
+
+==============================================================================
+Event classification
+==============================================================================
+EventCode leading-zero values: 1,061 (67.9%) | lengths: {3: 1526, 4: 36}
+Hierarchy violations (Code !startswith Base !startswith Root): 0
+Distinct EventCode/Base/Root: 88 78 19
+EventRootCode:
+ EventRootCode
+04 Consult                             309
+01 Make public statement               252
+05 Engage in diplomatic cooperation    138
+11 Disapprove                          115
+02 Appeal                              113
+17 Coerce                              109
+19 Fight                               107
+08 Yield                                70
+12 Reject                               66
+07 Provide aid                          64
+03 Express intent to cooperate          50
+09 Investigate                          35
+06 Engage in material cooperation       30
+18 Assault                              23
+14 Protest                              21
+15 Exhibit force posture                19
+10 Demand                               17
+13 Threaten                             13
+16 Reduce relations                     11
+QuadClass:
+ QuadClass
+Verbal Cooperation      862  (55.2%)
+Material Conflict       269  (17.2%)
+Verbal Conflict         232  (14.9%)
+Material Cooperation    199  (12.7%)
+IsRootEvent=1: 760 (48.7%)
+EventCodes with >1 distinct Goldstein value: 0 of 88
+Root code -> QuadClass mapping consistent: True
+
+==============================================================================
+Numeric measures
+==============================================================================
+       GoldsteinScale  NumMentions  NumSources  NumArticles  AvgTone
+count         1562.00      1562.00     1562.00      1562.00  1562.00
+mean             0.07         5.94        1.31         5.71    -2.63
+std              4.80         9.52        1.34         8.67     3.90
+min            -10.00         1.00        1.00         1.00   -13.84
+25%             -2.00         2.00        1.00         2.00    -4.95
+50%              0.40         4.00        1.00         4.00    -2.70
+75%              3.40         8.00        1.00         7.00    -0.85
+90%              7.00        10.00        2.00        10.00     2.19
+99%              9.00        30.78       10.56        30.00     9.06
+max             10.00       218.00       13.00       218.00    10.34
+
+Spearman correlations:
+                 GoldsteinScale  NumMentions  NumSources  NumArticles  AvgTone
+GoldsteinScale            1.00         0.05       -0.02         0.05     0.29
+NumMentions               0.05         1.00        0.39         1.00    -0.06
+NumSources               -0.02         0.39        1.00         0.39    -0.13
+NumArticles               0.05         1.00        0.39         1.00    -0.06
+AvgTone                   0.29        -0.06       -0.13        -0.06     1.00
+
+NumSources <= NumArticles <= NumMentions holds: 1,562 (100.0%)
+AvgTone by QuadClass:
+                         n  avg_tone  avg_goldstein  avg_mentions
+QuadClass                                                       
+Material Conflict     269     -4.99          -7.57          5.73
+Material Cooperation  199     -3.02           5.50          8.45
+Verbal Conflict       232     -3.48          -3.47          6.34
+Verbal Cooperation    862     -1.57           2.16          5.32
+
+==============================================================================
+Geography (FIPS 10-4 for *Geo_CountryCode, CAMEO 3-letter for Actor*CountryCode)
+==============================================================================
+Actor1Geo_Type: {0: 242, 1: 183, 2: 319, 3: 369, 4: 428, 5: 21} | CountryCode present: 1,320 (84.5%)
+Actor2Geo_Type: {0: 599, 1: 134, 2: 237, 3: 258, 4: 319, 5: 15} | CountryCode present: 963 (61.7%)
+ActionGeo_Type: {0: 74, 1: 201, 2: 361, 3: 419, 4: 484, 5: 23} | CountryCode present: 1,488 (95.3%)
+ActionGeo_Type=0 / missing: 74 (4.7%)
+Lat/Long out of range: 0
+Top ActionGeo_CountryCode: {'US': 787, 'CA': 109, 'UK': 66, 'IS': 60, 'CH': 56, 'AS': 49, 'VE': 28, 'RS': 28, 'UP': 25, 'NI': 24, 'IN': 21, 'SO': 20, 'MY': 18, 'NZ': 13, 'BR': 13}
+Distinct ActionGeo_FeatureID: 251 | distinct ActionGeo_Fullname: 257
+FeatureIDs with >1 Fullname spelling: 5
+FeatureID non-numeric values: ['UP', 'AE', 'VE', 'NY', 'AO', 'BR', 'MN', 'ID', 'CA', 'TX']
+Example A1 CAMEO country vs ActionGeo FIPS: {('USA', 'US'): 399, ('CAN', 'CA'): 40, ('CHN', 'CH'): 30, ('GBR', 'UK'): 30, ('AUS', 'AS'): 20, ('RUS', 'RS'): 16, ('ISR', 'IS'): 15, ('NGA', 'NI'): 15}
+
+==============================================================================
+Source URLs
+==============================================================================
+Distinct domains: 120 | non-http SOURCEURL: 0
+Top domains: {'spokesman.com': 60, 'mercurynews.com': 59, 'firstalert4.com': 59, 'bostonglobe.com': 57, 'radaronline.com': 51, 'mauinews.com': 49, 'wknofm.org': 46, 'tnonline.com': 46, 'bbc.com': 43, 'ibtimes.com': 43}
+
+==============================================================================
+MENTIONS: 2,104 rows x 16 cols
+==============================================================================
+                           null_pct  distinct                                                                                             example
+GlobalEventID                   0.0      1573                                                                                          1281735146
+EventTimeDate                   0.0         9                                                                                      20260101000000
+MentionTimeDate                 0.0         1                                                                                      20260101000000
+MentionType                     0.0         1                                                                                                   1
+MentionSourceName               0.0       130                                                                              batemansbaypost.com.au
+MentionIdentifier               0.0       363  https://www.batemansbaypost.com.au/story/9143817/nsw-extends-blue-groper-fishing-ban-after-outcry/
+SentenceID                      0.0        42                                                                                                  12
+Actor1CharOffset                0.0       963                                                                                                  -1
+Actor2CharOffset                0.0       773                                                                                                3696
+ActionCharOffset                0.0      1144                                                                                                3770
+InRawText                       0.0         2                                                                                                   1
+Confidence                      0.0        10                                                                                                  20
+MentionDocLen                   0.0       296                                                                                               11269
+MentionDocTone                  0.0       300                                                                                   -2.27032734952481
+MentionDocTranslationInfo     100.0         0                                                                                                    
+Extras                        100.0         0                                                                                                    
+
+==============================================================================
+Timing
+==============================================================================
+MentionTimeDate distinct: {'20260101000000': 2104}
+Mentions of events first recorded in this same batch (lag 0): 2,089 (99.3%)
+Lag MentionTimeDate - EventTimeDate:
+ 0 (new)    2089
+<=1h          0
+1-24h         2
+1-7d          1
+7-30d         2
+30d-1y       10
+>1y           0
+Oldest EventTimeDate: 20250101000000
+
+==============================================================================
+Sources
+==============================================================================
+MentionType: {'WEB': 2104}
+Distinct MentionSourceName: 130 | numeric-looking source names: 0
+Top sources: {'bostonglobe.com': 71, 'firstalert4.com': 68, 'brandonsun.com': 63, 'spokesman.com': 63, 'mercurynews.com': 59, 'keprtv.com': 55, 'radaronline.com': 52, 'wknofm.org': 52, 'ibtimes.com': 50, 'mauinews.com': 50, 'columbian.com': 47, 'tnonline.com': 46, 'katv.com': 45, 'bemidjipioneer.com': 44, 'nebraska.tv': 44}
+Distinct MentionIdentifier (documents): 363
+Mentions per document: {'count': 363.0, 'mean': 5.8, 'std': 6.97, 'min': 1.0, '25%': 1.0, '50%': 3.0, '75%': 7.0, 'max': 39.0}
+Duplicate (GlobalEventID, MentionIdentifier): 0 (0.0%) | duplicate (ID, doc, SentenceID, offsets): 0 (0.0%)
+
+==============================================================================
+Position / quality / tone
+==============================================================================
+       SentenceID  Actor1CharOffset  Actor2CharOffset  ActionCharOffset  Confidence  MentionDocLen  MentionDocTone
+count     2104.00           2104.00           2104.00           2104.00     2104.00        2104.00         2104.00
+mean         9.49           2217.98           1560.81           2531.78       43.39        4732.28           -2.91
+std          7.71           2231.69           2143.76           2267.46       30.04        3019.52            3.80
+min          1.00             -1.00             -1.00             -1.00       10.00         137.00          -13.84
+25%          4.00            488.50             -1.00            827.00       20.00        2657.00           -5.47
+50%          8.00           1689.00            654.50           2009.00       40.00        3644.00           -2.96
+75%         12.00           3110.00           2601.00           3270.50       60.00        6232.00           -1.24
+90%         19.00           5216.90           4526.60           5850.20      100.00        9064.00            1.97
+max         51.00          14518.00          14518.00          14487.00      100.00       15430.00           10.34
+Actor1CharOffset == -1 (actor/action absent): 210 (10.0%)
+Actor2CharOffset == -1 (actor/action absent): 816 (38.8%)
+ActionCharOffset == -1 (actor/action absent): 18 (0.9%)
+InRawText: {0: 1191, 1: 913}
+Confidence values: {10: 307, 20: 574, 30: 135, 40: 319, 50: 90, 60: 227, 70: 48, 80: 96, 90: 3, 100: 305}
+Confidence by InRawText: {0: 24.8, 1: 67.6}
+Offset beyond MentionDocLen: 40
+
+==============================================================================
+Translation provenance
+==============================================================================
+Translated mentions: 0 (0.0%)
+Source languages: {}
+Extras non-null: 0
+
+==============================================================================
+EVENTS <-> MENTIONS relationship
+==============================================================================
+Distinct events in mentions: 1573
+Mention event IDs found in this events batch: 1,562 (99.3%)
+Mentions rows whose event is in this batch: 2,089 (99.3%)
+Events in this batch with >=1 mention row: 1,562 (100.0%)
+New-event mentions whose ID is NOT in events batch (orphans): 0
+Re-mentions of older events found in this events batch: 0
+Joined events: 1,562
+NumArticles == distinct docs in mentions: 195 (12.5%)
+NumSources == distinct sources in mentions: 1,562 (100.0%)
+NumMentions == mention rows: 195 (12.5%)
+|AvgTone - mean(MentionDocTone)| < 0.01: 1,530 (98.0%)
+SOURCEURL appears among event's MentionIdentifiers: 1,562 (100.0%)
+Mention rows per event: {'count': 1573.0, 'mean': 1.34, 'std': 1.46, 'min': 1.0, '25%': 1.0, '50%': 1.0, '75%': 1.0, 'max': 22.0}
+Source co-coverage edges (distinct source pairs): 187
+Top co-covering source pairs:
+ MentionSourceName_x        MentionSourceName_y       
+katv.com                   nebraska.tv                   42
+                           keprtv.com                    40
+keprtv.com                 nebraska.tv                   40
+kunr.org                   wknofm.org                    32
+northwaleschronicle.co.uk  stroudnewsandjournal.co.uk    30
+brandonsun.com             columbian.com                 26
+columbian.com              texastribune.org              21
+brandonsun.com             texastribune.org              21
+
+Mentions joined to event attributes: 2089
+Mention-level doc tone by QuadClass: {'Material Conflict': -4.94, 'Material Cooperation': -3.74, 'Verbal Conflict': -4.07, 'Verbal Cooperation': -1.67}
