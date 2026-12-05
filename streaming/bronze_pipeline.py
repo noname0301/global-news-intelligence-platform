@@ -19,26 +19,19 @@ Duplicates created upstream (a re-sent file) are kept here and removed in Silver
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 import sys
 
 from pyspark.sql import Column, DataFrame, SparkSession, functions as F
-from pyspark.sql.streaming import StreamingQuery, StreamingQueryListener
+from pyspark.sql.streaming import StreamingQuery
 
+from streaming.common import ProgressLogger, await_queries, ensure_table, setup_logging
 from streaming.schemas.gdelt import ENVELOPE_SCHEMA, FEED_COLUMNS
 
 log = logging.getLogger("bronze")
 
 TOPICS = {"events": "gdelt.events.raw"}
 NAMESPACE = "lakehouse.bronze"
-TABLE_PROPERTIES = {
-    "format-version": "2",
-    "write.parquet.compression-codec": "zstd",
-    # Streaming commits often; keep the metadata folder bounded.
-    "write.metadata.delete-after-commit.enabled": "true",
-    "write.metadata.previous-versions-max": "50",
-}
 
 
 def to_bronze(kafka_df: DataFrame, feed: str) -> DataFrame:
@@ -78,38 +71,6 @@ def to_bronze(kafka_df: DataFrame, feed: str) -> DataFrame:
     return df.select(*gdelt, *meta)
 
 
-def ensure_table(spark: SparkSession, table: str, df: DataFrame) -> None:
-    """Create the Bronze table on first run, partitioned by day of the GDELT batch."""
-    if spark.catalog.tableExists(table):
-        return
-    empty = spark.createDataFrame([], df.schema)
-    writer = empty.writeTo(table).using("iceberg").partitionedBy(F.days("_batch_ts"))
-    for k, v in TABLE_PROPERTIES.items():
-        writer = writer.tableProperty(k, v)
-    writer.create()
-    log.info("created table %s", table)
-
-
-class ProgressLogger(StreamingQueryListener):
-    """One log line per micro-batch: rows in, throughput, duration."""
-
-    def onQueryStarted(self, event):
-        log.info("query started: %s (id=%s)", event.name, event.id)
-
-    def onQueryProgress(self, event):
-        p = json.loads(event.progress.json)
-        log.info("%s batch=%s rows=%s in/s=%.0f proc/s=%.0f duration_ms=%s",
-                 p.get("name"), p.get("batchId"), p.get("numInputRows"),
-                 p.get("inputRowsPerSecond") or 0, p.get("processedRowsPerSecond") or 0,
-                 p.get("durationMs", {}).get("triggerExecution"))
-
-    def onQueryIdle(self, event):
-        pass
-
-    def onQueryTerminated(self, event):
-        log.info("query terminated: id=%s exception=%s", event.id, event.exception)
-
-
 def start_query(spark: SparkSession, feed: str, args: argparse.Namespace) -> StreamingQuery:
     table = f"{NAMESPACE}.{feed}"
     source = (spark.readStream.format("kafka")
@@ -120,7 +81,7 @@ def start_query(spark: SparkSession, feed: str, args: argparse.Namespace) -> Str
     if args.max_offsets:
         source = source.option("maxOffsetsPerTrigger", args.max_offsets)
     bronze = to_bronze(source.load(), feed)
-    ensure_table(spark, table, bronze)
+    ensure_table(spark, table, bronze, [F.days("_batch_ts")])  # partitioned by day of the GDELT batch
 
     writer = (bronze.writeStream.format("iceberg").outputMode("append")
               .queryName(f"bronze_{feed}")
@@ -141,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-offsets", type=int, default=None, help="maxOffsetsPerTrigger (rows per micro-batch)")
     ap.add_argument("--starting-offsets", default="earliest", choices=["earliest", "latest"])
     args = ap.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    setup_logging()
 
     feeds = [f.strip() for f in args.feeds.split(",") if f.strip()]
     unknown = set(feeds) - set(TOPICS)
@@ -157,23 +118,9 @@ def main(argv: list[str] | None = None) -> int:
     log.info("started %d queries (%s)", len(queries),
              "available-now" if args.available_now else f"trigger every {args.trigger}")
 
-    if args.available_now:
-        for q in queries:
-            q.awaitTermination()
-    else:
-        # Live mode: if any query fails, stop the others and exit non-zero (the container restarts).
-        try:
-            spark.streams.awaitAnyTermination()
-        finally:
-            for q in queries:
-                if q.isActive:
-                    q.stop()
-
-    failed = [q for q in queries if q.exception() is not None]
-    for q in failed:
-        log.error("query %s failed: %s", q.name, q.exception())
+    rc = await_queries(spark, queries, args.available_now)
     spark.stop()
-    return 1 if failed else 0
+    return rc
 
 
 if __name__ == "__main__":

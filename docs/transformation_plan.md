@@ -1,6 +1,6 @@
 # Transformation Plan: Bronze → Silver → Gold (Events only)
 
-**Status: DRAFT, awaiting approval.** Only Bronze (§2) is implemented.
+**Status: APPROVED 2026-12-05 (defaults D1–D9).** Implemented: Bronze (§2), reference data (§3), Silver (§4). Next: Gold (§5).
 **Scope:** GDELT Events only. Mentions were dropped on 2026-12-05 to simplify the project.
 Open decisions are collected in §9.
 

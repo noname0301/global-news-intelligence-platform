@@ -18,6 +18,7 @@ x-spark-common: &spark-common
   volumes:
     - ./streaming:/opt/app/streaming:ro
     - ./tests:/opt/app/tests:ro
+    - ./data/lookups:/opt/app/data/lookups:ro
 
 services:
   kafka:
@@ -176,8 +177,8 @@ services:
     environment:
       <<: *lakehouse-s3-env
       SPARK_NO_DAEMONIZE: "true"
-      SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-2}
-      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-2g}
+      SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-6}
+      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-6g}
     ports:
       - "127.0.0.1:8081:8081"   # worker UI
 
@@ -206,6 +207,49 @@ services:
       <<: *lakehouse-s3-env
     ports:
       - "127.0.0.1:4041:4040"   # this job's Spark UI (Structured Streaming tab)
+
+  # One-off batch job: data/lookups -> lakehouse.ref.* (run it, it exits).
+  #   docker compose run --rm spark-ref-seed
+  spark-ref-seed:
+    <<: *spark-common
+    container_name: gnip-spark-ref-seed
+    hostname: spark-ref-seed
+    profiles: ["jobs"]          # not started by a plain `docker compose up`
+    restart: "no"
+    command: ["/opt/spark/bin/spark-submit", "--conf", "spark.cores.max=1",
+              "/opt/app/streaming/ref_seed.py"]
+    depends_on:
+      spark-worker:
+        condition: service_started
+      iceberg-rest:
+        condition: service_healthy
+    environment:
+      <<: *lakehouse-s3-env
+
+  # Silver streaming job: bronze.events -> silver.events / events_quarantine / event_locations.
+  # State (deduplication) lives in RocksDB with changelog checkpointing. The state store provider
+  # is recorded in each checkpoint and can't be changed later without a new checkpoint.
+  spark-silver:
+    <<: *spark-common
+    container_name: gnip-spark-silver
+    hostname: spark-silver
+    restart: on-failure:3
+    command: ["/opt/spark/bin/spark-submit",
+              "--conf", "spark.cores.max=2",
+              "--conf", "spark.driver.memory=1g",
+              "--conf", "spark.sql.streaming.stateStore.providerClass=org.apache.spark.sql.execution.streaming.state.RocksDBStateStoreProvider",
+              "--conf", "spark.sql.streaming.stateStore.rocksdb.changelogCheckpointing.enabled=true",
+              "/opt/app/streaming/silver_pipeline.py",
+              "--trigger", "10 seconds"]
+    depends_on:
+      spark-worker:
+        condition: service_started
+      iceberg-rest:
+        condition: service_healthy
+    environment:
+      <<: *lakehouse-s3-env
+    ports:
+      - "127.0.0.1:4042:4040"   # this job's Spark UI
 
 volumes:
   kafka-data:

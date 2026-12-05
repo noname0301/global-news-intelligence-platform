@@ -12,8 +12,8 @@ Last updated: 2026-12-05
 | 1 | Ingestion → Kafka (local files) | ✅ Done |
 | 2 | MinIO + Iceberg REST catalog + Spark in Compose | ✅ Done |
 | 3 | Spark Bronze job (Kafka → Iceberg) | ✅ Done |
-| 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ⏳ Next |
-| 5 | Gold aggregates → ClickHouse → Superset | ⬜ Todo |
+| 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ✅ Done |
+| 5 | Gold aggregates → ClickHouse → Superset | ⏳ Next |
 | 6 | GDELT download / backfill mode (30 GB) | ⬜ Todo |
 | 7 | Advanced Spark (windows, pivots, UDFs, joins, MLlib, GraphFrames) | ⬜ Todo |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
@@ -152,6 +152,50 @@ This is the same set the previous version of this project used successfully. `ka
 - **Micro-batch duration is 8–10 s for 1–2k rows** on 1 core, close to the 10 s trigger. Fixed overhead dominates: the Iceberg commit plus catalog and S3 round trips, with two queries sharing one core. Before the 30 GB backfill, use `--available-now` with a large `--max-offsets`, give the job more cores, and measure throughput.
 - **Small files:** each micro-batch writes a new file per partition. Plan Iceberg compaction (`rewrite_data_files`) and snapshot expiry as maintenance; this belongs in the Data Storage lesson.
 
+## 4. Reference data + Silver streaming job (done)
+
+Design: [docs/transformation_plan.md](docs/transformation_plan.md), **approved 2026-12-05** with defaults D1–D9.
+
+**Built:**
+- **Reference data:**
+  - [streaming/reference/lookups.py](streaming/reference/lookups.py): pure-Python builders for the 9 `ref.*` tables. All lookup fixes are explicit in code; it fails on duplicate keys or unclassified country codes.
+  - [streaming/ref_seed.py](streaming/ref_seed.py): one-off batch job writing `lakehouse.ref.*` (`docker compose run --rm spark-ref-seed`).
+  - [data/lookups/SOURCES.md](data/lookups/SOURCES.md): provenance of each file and the corrections applied.
+  - `GEONAMES.countryInfo.txt` added (D1, CC BY 4.0) for FIPS → ISO. 262 of 274 FIPS codes map; the 12 that don't are oceans, undersea features and disputed or uninhabited areas.
+- **Silver:** [streaming/silver_pipeline.py](streaming/silver_pipeline.py). One application with 3 streaming queries, each reading `bronze.events` with its own checkpoint:
+  - `silver.events`: hard rules E02–E07 (failures go to quarantine), typing, `dropDuplicatesWithinWatermark` (1 day, **RocksDB** state store with changelog checkpointing), 12 broadcast lookups on cached ref tables, 10 soft `dq_flags`, derived columns, and the `registered_domain` pandas UDF (tldextract, offline suffix list). Partitioned `days(dateadded_ts)`, `bucket(16, global_event_id)`.
+  - `silver.events_quarantine`: Bronze rows unchanged, plus `reasons`.
+  - `silver.event_locations`: `stack` unpivot of the 3 location groups.
+- [streaming/common.py](streaming/common.py): shared table creation, progress logging (now including watermark, state rows and rows dropped by watermark) and query supervision. Bronze was refactored to use it, with unchanged behaviour.
+- **Infrastructure:**
+  - Spark image: added pandas 2.2.3, pyarrow 17.0.0 and tldextract 5.1.3.
+  - Lookups mounted into the Spark containers.
+  - Services `spark-ref-seed` (profile `jobs`) and `spark-silver` (UI :4042).
+  - Worker raised to 6 cores / 6 GB.
+- **Tests:**
+  - 7 lookup tests on the host;
+  - 23 Silver tests in the Spark image (every hard rule, every soft flag, deduplication, enrichment, derived columns, unpivot). Spark tests now use the built-in catalog, so they don't need the stack running.
+  - The e2e test was extended to 22 checks.
+
+**Verified** (e2e, 22/22):
+- Ref keys are unique.
+- Silver holds **2,607** events with 0 quarantined, 0 unknown codes, and unique IDs. `event_locations` has 6,228 rows, matching the EDA's 6,228 location country codes.
+- A restart changes nothing.
+- **Re-sending all data** (`--force`): Bronze 5,214, **Silver still 2,607** (deduplication works).
+- RocksDB state files are present in the checkpoint.
+- The progress log shows the watermark trailing the newest event time by 1 day, 2,607 IDs in deduplication state, and 0 rows dropped by the watermark.
+
+**Engine findings (Spark 3.5.9), useful for the report:**
+- `pivot` and `rank()` are rejected on streams; unpivot, windows, chained stateful operators and stream-static joins work.
+- **A pandas aggregate UDF does work inside streaming windowed aggregations**, which resolves the plan's open point.
+- `dropDuplicatesWithinWatermark` is **rejected on batch DataFrames**, so batch input (tests) falls back to `dropDuplicates`.
+- A pandas UDF must declare its return type as a type object, not a string, so the module can be imported without a SparkSession.
+
+**Sample observations:**
+- 39 late events (report lag > 1 day).
+- Tone: 1,601 negative, 617 neutral, 389 positive.
+- No `dq_flags`. The 15 New Year events are exactly 365 days old, just under the "> 365 days" flag.
+
 ---
 
 ## Kappa rules (apply to every stage)
@@ -227,15 +271,14 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 - [ ] **NoSQL requirement:** confirm with the instructor whether ClickHouse counts. The architecture document already flags this.
 - [ ] **Data download:** GDELT has missing batches (seen while sampling). The backfill downloader must log the gaps and keep going.
 
-## Next step: stage 4, the Silver streaming job
+## Next step: stage 5, Gold
 
-`bronze.events` (read as a stream) → `lakehouse.silver.events` (plus `silver.event_locations` and `silver.events_quarantine`), append only. Full design: [docs/transformation_plan.md](docs/transformation_plan.md) (awaiting approval).
-- Proper types; `""` → null.
-- Timestamps `event_date`, `dateadded_ts`.
-- Validation rules from the EDA; failing rows go to a quarantine table.
-- `dropDuplicatesWithinWatermark` on `GlobalEventID`.
-- Broadcast lookups: CAMEO root and event codes, QuadClass labels, FIPS → ISO countries.
-- Derived columns, including the `is_late` flag (late-data scenario 1).
-- Partitioned by `days(dateadded_ts)` and `bucket(N, GlobalEventID)`.
+`silver.events` (read as a stream) → `gold.*`, following [docs/transformation_plan.md](docs/transformation_plan.md) section 5, in this order:
+1. G1 `events_15m` (tumbling window; the weighted-tone aggregate can now be a streaming pandas UDAF) and G8 `data_quality_15m`.
+2. G3 `daily_by_event_date` (`foreachBatch` recompute + `MERGE`, `rank()`) and G4 (watermark on `event_date`, 1 vs 7 days).
+3. G5 `dyads_daily` and G7 `sources_daily`.
+4. G6 `country_alerts` (`applyInPandasWithState`).
 
-**Done when** every Bronze row ends up in exactly one of Silver or quarantine, a re-sent batch produces no duplicates in Silver, and restarting the job adds no rows.
+Then ClickHouse and Superset for the first dashboard.
+
+**Done when** every Gold table is non-empty after its watermark passes, G1 totals equal Silver counts in closed windows, G3 totals equal Silver counts grouped by `event_date`, and a restart changes nothing.

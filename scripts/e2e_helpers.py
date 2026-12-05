@@ -19,11 +19,15 @@ from ingestion.file_parser import discover, read_messages  # noqa: E402
 def expected(source_dir: Path) -> dict:
     """Count what the producer will publish, using the producer's own parser."""
     counts = {"events": 0, "dlq": 0, "files": 0}
+    ids = set()
     files, _ = discover(source_dir)
     for sf in files:
         counts["files"] += 1
         for msg in read_messages(sf):
             counts["dlq" if msg.topic_feed == "dlq" else msg.topic_feed] += 1
+            if msg.topic_feed != "dlq":
+                ids.add(msg.key)
+    counts["distinct_ids"] = len(ids)   # what Silver should hold after deduplication
     return counts
 
 

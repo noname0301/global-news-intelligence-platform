@@ -23,6 +23,7 @@ KAFKA_SCHEMA = "key BINARY, value BINARY, topic STRING, partition INT, offset BI
 def spark():
     s = (SparkSession.builder.master("local[1]").appName("bronze-tests")
          .config("spark.sql.session.timeZone", "UTC").config("spark.ui.enabled", "false")
+         .config("spark.sql.defaultCatalog", "spark_catalog")   # never touch the Iceberg catalog
          .config("spark.sql.shuffle.partitions", "1").getOrCreate())
     yield s
     s.stop()

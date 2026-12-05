@@ -11,7 +11,7 @@ Kappa-architecture streaming analytics on GDELT 2.0 **Events** (Mentions and GKG
 | 1. Ingestion → Kafka | done (local files; GDELT download mode to follow) |
 | 2. MinIO + Iceberg REST + Spark | done |
 | 3. Spark Bronze job | done |
-| 4. Silver job | todo |
+| 4. Reference data + Silver job | done |
 | 5. Gold → ClickHouse → Superset | todo |
 
 ## Quick start (local dev, Docker Compose)
@@ -56,7 +56,15 @@ docker exec gnip-spark-master /opt/spark/bin/spark-sql -e "SELECT count(*) FROM 
 docker compose run --rm --no-deps spark-master python3 -m pytest -q /opt/app/tests/streaming
 ```
 
-End-to-end test from an empty state (files → producer → Kafka → Bronze → Iceberg in MinIO, plus restart and re-send checks). **It deletes the Kafka, MinIO and catalog volumes first; `data/raw` is never touched.** Expected counts are computed from `data/raw`. It ends with PASS/FAIL, exit code 0/1, and leaves the stack running:
+Reference data and Silver (design: [docs/transformation_plan.md](docs/transformation_plan.md)):
+
+```powershell
+docker compose run --rm spark-ref-seed   # data/lookups -> lakehouse.ref.* (re-run after changing lookups, then restart Silver)
+docker compose up -d spark-silver        # bronze.events -> silver.events, silver.events_quarantine, silver.event_locations
+docker logs -f gnip-spark-silver         # per micro-batch: rows, watermark, deduplication state
+```
+
+End-to-end test from an empty state (files → producer → Kafka → Bronze → ref seed → Silver in MinIO, plus restart, re-send and deduplication checks; 22 checks). **It deletes the Kafka, MinIO and catalog volumes first; `data/raw` is never touched.** Expected counts are computed from `data/raw`. It ends with PASS/FAIL, exit code 0/1, and leaves the stack running:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1          # asks before deleting
@@ -68,6 +76,7 @@ UIs (localhost only):
 - Spark worker: http://localhost:8081
 - Spark driver (while a job runs): http://localhost:4040
 - Bronze job (Structured Streaming tab): http://localhost:4041
+- Silver job: http://localhost:4042
 - MinIO console: http://localhost:9001 (root login from `.env`)
 - Iceberg catalog API: http://localhost:8181/v1/config
 
