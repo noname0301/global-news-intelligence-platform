@@ -11,7 +11,9 @@ SQLALCHEMY_DATABASE_URI = (
 
 # Small local stack: in-process caches, no Celery workers (no async queries, no alerts/reports).
 CACHE_CONFIG = {"CACHE_TYPE": "SimpleCache", "CACHE_DEFAULT_TIMEOUT": 60}
-DATA_CACHE_CONFIG = {"CACHE_TYPE": "SimpleCache", "CACHE_DEFAULT_TIMEOUT": 60}   # dashboards are near-live
+# Chart results are cached 10 s: no longer than the dashboard's auto-refresh, so every refresh of the
+# live dashboard shows new Gold windows (ClickHouse answers these small queries in milliseconds).
+DATA_CACHE_CONFIG = {"CACHE_TYPE": "SimpleCache", "CACHE_DEFAULT_TIMEOUT": 10}
 
 FEATURE_FLAGS = {
     "DASHBOARD_RBAC": False,

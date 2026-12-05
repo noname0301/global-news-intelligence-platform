@@ -229,7 +229,7 @@ def dashboard() -> dict:
                                   "parents": ["ROOT_ID", "GRID_ID", row_id],
                                   "meta": {"chartId": 0, "uuid": chart_uuid(by_name[name]), "sliceName": name,
                                            "width": width, "height": height}}
-    metadata = {"refresh_frequency": 60, "timed_refresh_immune_slices": [], "expanded_slices": {},
+    metadata = {"refresh_frequency": 10,   # live demo; Gold emits a window every 15 GDELT minutes "timed_refresh_immune_slices": [], "expanded_slices": {},
                 "default_filters": "{}", "color_scheme": "", "label_colors": {}, "shared_label_colors": [],
                 "color_scheme_domain": [], "cross_filters_enabled": True, "native_filter_configuration": [],
                 "chart_configuration": {}}
