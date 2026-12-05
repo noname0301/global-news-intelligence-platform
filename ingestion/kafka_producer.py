@@ -48,6 +48,10 @@ class GdeltProducer:
                 self._producer.poll(0.5)
         self._producer.poll(0)
 
+    def wait(self, seconds: float) -> None:
+        """Idle for up to `seconds` while serving delivery callbacks (used by the pacer)."""
+        self._producer.poll(seconds)
+
     def flush(self, timeout: float = 120.0) -> int:
         """Wait for outstanding messages. Returns the number still undelivered."""
         return self._producer.flush(timeout)

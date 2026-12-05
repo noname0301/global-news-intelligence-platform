@@ -49,7 +49,7 @@ Approach: build the whole pipeline end to end on Docker Compose with the sample 
   - Two listeners: `localhost:9092` for the host, `kafka:29092` for other containers.
   - Automatic topic creation is off. Health check enabled.
 - [ingestion/](ingestion/): `file_parser.py`, `kafka_producer.py`, `topics.py`, `ingestion_scheduler.py`, `config.py`.
-- [tests/test_file_parser.py](tests/test_file_parser.py): 17 unit tests, all passing.
+- [tests/](tests/): 27 unit tests (file parser and pacing), all passing.
 - `requirements.txt` / `requirements-dev.txt`, [README.md](README.md), `.gitignore` additions (`state/`, `checkpoints/`, `.env`, `.pytest_cache/`).
 
 **Verified against the running Kafka:**
@@ -69,7 +69,7 @@ Approach: build the whole pipeline end to end on Docker Compose with the sample 
 | Partitions | 6 for each raw topic, matching the planned Spark parallelism. The count can be raised later but never lowered. |
 | Retention | Unlimited for the raw topics in development, so the full history can be replayed (Kappa). Revisit before the 30 GB backfill. |
 | Delivery | At-least-once. Producer idempotence plus zstd compression. The ledger (`state/ingestion_ledger.jsonl`) lets a restart resume without re-sending. Spark deduplicates on `GlobalEventID` for events and (`GlobalEventID`, `MentionIdentifier`) for mentions. |
-| Replay rate | `--batch-delay N` pauses N seconds between 15-minute batches. Backfill and demo replay use this same producer. |
+| Replay pacing | A continuous stream, one record at a time ([ingestion/pacing.py](ingestion/pacing.py)). `--speed X` runs GDELT time X times faster, spreading each batch over 900/X seconds and keeping gaps where batches are missing. `--rate N` sends a steady N messages per second, catching up at most 0.25 s of lost time so Windows timer jitter doesn't lower the rate. With no flag, speed is unlimited (backfill). Event timestamps are never changed; GDELT time only advances in 15-minute steps, so event-time windows should be 15 minutes or longer. Verified against Kafka: speed 900× gave 3 batches in 3.2 s; rate 3,000 and 500 msg/s were accurate. |
 | Schema registry | Not used. There is one producer and one consumer, the GDELT schema lives in Spark, and the envelope has its own version field `v`. Revisit if messages move to Avro or other consumers appear. |
 
 ---

@@ -27,8 +27,15 @@ python -m ingestion.topics describe         # message counts per topic
 python -m pytest -q                         # unit tests
 ```
 
-Replay at a chosen rate, for example one 15-minute GDELT batch every 5 seconds:
-`python -m ingestion.ingestion_scheduler --batch-delay 5`.
+Replay as a continuous stream at a chosen rate. Records are sent one at a time; the event timestamps (`DATEADDED` and the rest) are never modified.
+
+```powershell
+python -m ingestion.ingestion_scheduler                  # unlimited speed (backfill)
+python -m ingestion.ingestion_scheduler --speed 180      # GDELT time at 180x: each 15-min batch spread over 5 s
+python -m ingestion.ingestion_scheduler --rate 2000      # steady 2,000 messages/s
+```
+
+`--speed` follows GDELT's own timeline: busy batches stream faster, and missing batches become gaps. `--rate` gives a flat throughput, which suits stress tests and burst scenarios.
 
 ## Ingestion contract
 
