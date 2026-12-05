@@ -160,8 +160,8 @@ services:
       start_period: 15s
 
   # ---------------------------------------------------------------------------
-  # Spark standalone cluster. Jobs run with spark-submit (client mode) from the
-  # master container for now; each streaming job gets its own service later.
+  # Spark standalone cluster (one master, one worker). Each streaming job is its own service below
+  # (one driver each, client mode); ad-hoc spark-sql runs from the master container.
   # ---------------------------------------------------------------------------
   spark-master:
     <<: *spark-common

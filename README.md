@@ -12,22 +12,23 @@ Kappa-architecture streaming analytics on GDELT 2.0 **Events** (Mentions and GKG
 | 2. MinIO + Iceberg REST + Spark | done |
 | 3. Spark Bronze job | done |
 | 4. Reference data + Silver job | done |
-| 5. Gold | G1 + G8 done; G2–G7 todo |
-| 5. Gold → ClickHouse → Superset | done (overview dashboard on G1 + G8) |
+| 5. Gold | G1, G2, G3, G4, G8 done; G5, G6, G7 todo |
+| 5. Gold → ClickHouse → Superset | done (overview dashboard, 13 charts) |
 
 ## Quick start (local dev, Docker Compose)
+
+One-time setup on the host:
 
 ```powershell
 python -m venv .venv; .venv\Scripts\activate
 pip install -r requirements-dev.txt
-
 Copy-Item .env.example .env                 # then change the secrets in .env
-docker compose up -d --build --wait         # infrastructure, ClickHouse, Superset (+ any jobs not under a profile)
-python -m ingestion.topics create           # gdelt.events.raw (6 partitions), gdelt.dlq
-python -m ingestion.ingestion_scheduler     # publish data/raw/* in batch order
-python -m ingestion.topics describe         # message counts per topic
-python -m pytest -q                         # unit tests
+python -m pytest -q                         # host unit tests
 ```
+
+**First start, or after `docker compose down -v`:** follow [Demo from scratch](#demo-from-scratch). The order matters: the Kafka topics and the reference tables must exist before the streaming jobs start. A plain `docker compose up` also starts the jobs, and Silver would fail and restart until the reference seed has run.
+
+**Later starts** (volumes kept): `docker compose up -d --wait` brings everything back, and the jobs resume from their checkpoints. `python -m ingestion.topics describe` shows message counts per topic.
 
 Download more GDELT batches into `data/raw` (skips files already there; checks each zip):
 

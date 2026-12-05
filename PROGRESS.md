@@ -14,7 +14,7 @@ Last updated: 2026-12-05
 | 3 | Spark Bronze job (Kafka → Iceberg) | ✅ Done |
 | 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ✅ Done |
 | 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1, G2, G3, G4, G8 → ClickHouse → Superset done; G5, G6, G7 next |
-| 6 | GDELT download / backfill mode (30 GB) | 🟡 Downloader done (1 day fetched); full backfill todo |
+| 6 | GDELT download / backfill mode (30 GB) | 🟡 Downloader done (10 days fetched, English only); full backfill todo |
 | 7 | Advanced Spark (windows, pivots, UDFs, joins, MLlib, GraphFrames) | ⬜ Todo |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
 | 9 | Monitoring (Prometheus + Grafana), tests, performance | ⬜ Todo |
@@ -219,7 +219,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 |---|---|---|---|---|
 | **Bronze** | Kafka `gdelt.*.raw` | Parse `raw` with the explicit 61-column schema; keep the envelope fields (`source_file`, `line_no`, `batch_ts`, `ingest_ts`) and add Kafka metadata (topic, partition, offset) and processing time. No cleaning. | `bronze.events` | **Append only** |
 | **Silver** | Bronze Iceberg tables | Types, empty → null, validation rules (failures → `silver.*_quarantine`), deduplication with `dropDuplicatesWithinWatermark` (`GlobalEventID`), broadcast lookups (CAMEO, QuadClass, FIPS → ISO), derived columns | `silver.events`, `silver.event_locations`, `silver.events_quarantine` | **Append only**: deduplicate *before* writing, never `MERGE` (an Iceberg streaming read rejects changes other than appends) |
-| **Gold** | Silver Iceberg tables (several Gold jobs may read the same Silver stream) | Windowed aggregates on `DATEADDED` (15 minutes or longer), daily totals by event date (`Day`), metrics (conflict share, stability index, weighted tone, …) | `gold.*` | Append for closed windows; **`MERGE` (upsert) allowed** for totals that late data can change. Nothing streams from Gold. |
+| **Gold** | Silver Iceberg tables (several Gold jobs may read the same Silver stream) | Windowed aggregates on `DATEADDED` (15 minutes or longer), daily totals by event date (`Day`), metrics (conflict share, stability index, weighted tone, …) | `gold.*` | Append for closed windows; **`MERGE` (upsert) allowed** for totals that late data can change. **No Gold table is the streaming source of another job.** Exception by design: G3 reads its own bookkeeping table `gold.daily_by_event_date_log` in batch, inside its `foreachBatch`. That log is G3's internal state (like a state store), written and read only by G3. |
 | **ClickHouse** | Gold | Serving copy for dashboards | Tables keyed by (time, dimensions…) | `ReplacingMergeTree` / deterministic keys, so retries and upserts don't double-count |
 
 **Rules:**
@@ -323,7 +323,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 - ClickHouse (FINAL) = Gold Iceberg row for row; Superset's read-only connection reads the same 62,272.
 - Restart and full re-send leave Silver, Gold and ClickHouse unchanged.
 
-## Current state (2026-12-05)
+## State after the 2-day live run (history; current state at the end)
 
 - `data/raw`: **192 batches, 2026-01-01 00:00 → 2026-01-02 23:45** (9.2 MB zipped). Day 2 was streamed live at `--speed 180` with the dashboard refreshing every 10 s.
 - Live stack after that run:
@@ -399,6 +399,16 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 | Jan 2 | 73,978 | 98.5% | 100% |
 | Jan 3 | 70,584 | 99.0% | still open |
 | Jan 9-10 | 121,460 / 78,620 | still open | still open |
+
+## Current state (2026-12-05)
+
+- `data/raw`: **10 days, 2026-01-01 → 01-10, 960 batches** (English events only, about 45 MB zipped), no GDELT gaps.
+- Stack after the last e2e run (43/43, paced `--speed 3600`):
+  - Kafka = Bronze = Silver = **979,990** events (Bronze holds 2× after the re-send test).
+  - Gold G1 978,462 and G2 977,832 (hour-aligned) = Silver in closed windows; G3 979,990 by event date.
+  - ClickHouse = Iceberg for all served tables; no unknown codes.
+- Dashboard: 13 charts plus a "how to read" note explaining the two time bases (publication time vs event date).
+- Reproducibility: README "Demo from scratch" (download → reset → infra → topics → ref seed → jobs → paced preload of days 1-9 → day 10 live) and the e2e test.
 
 ## Next step: stage 5, Gold part 2b
 

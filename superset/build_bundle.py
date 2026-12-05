@@ -230,7 +230,20 @@ CHARTS += [
 ]
 
 # Dashboard rows: (chart name, width of 12, height)
+# Text boxes on the dashboard, referenced in LAYOUT as "note:<key>" (Markdown).
+NOTES = {
+    "how_to_read": (
+        "**How to read this dashboard.** The cards, map and time charts count events by **when GDELT "
+        "published them** (`DATEADDED`), once their 15-minute window has closed, so the most recent "
+        "minutes are not in yet. The two tables at the bottom group events by **when they happened** "
+        "(event date) and include every report, also those published days later. Their totals are "
+        "therefore slightly higher. *Late data* compares that with what a 1-day and a 7-day watermark "
+        "would have kept."
+    ),
+}
+
 LAYOUT = [
+    [("note:how_to_read", 12, 12)],
     [("Events", 3, 22), ("Conflict share", 3, 22), ("Article-weighted tone", 3, 22), ("Countries", 3, 22)],
     [("Conflict share by country (countries with 20+ events)", 8, 70), ("Top countries", 4, 70)],
     [("Events per 15 minutes by QuadClass", 6, 55), ("Conflict share by continent (hourly)", 6, 55)],
@@ -289,13 +302,21 @@ def dashboard() -> dict:
         position[row_id] = {"id": row_id, "type": "ROW", "children": [], "parents": ["ROOT_ID", "GRID_ID"],
                             "meta": {"background": "BACKGROUND_TRANSPARENT"}}
         for j, (name, width, height) in enumerate(row):
+            if name.startswith("note:"):
+                md_id = f"MARKDOWN-{name[5:]}"
+                position[row_id]["children"].append(md_id)
+                position[md_id] = {"id": md_id, "type": "MARKDOWN", "children": [],
+                                   "parents": ["ROOT_ID", "GRID_ID", row_id],
+                                   "meta": {"width": width, "height": height, "code": NOTES[name[5:]]}}
+                continue
             chart_id = f"CHART-{i}-{j}"
             position[row_id]["children"].append(chart_id)
             position[chart_id] = {"id": chart_id, "type": "CHART", "children": [],
                                   "parents": ["ROOT_ID", "GRID_ID", row_id],
                                   "meta": {"chartId": 0, "uuid": chart_uuid(by_name[name]), "sliceName": name,
                                            "width": width, "height": height}}
-    metadata = {"refresh_frequency": 10,   # live demo; Gold emits a window every 15 GDELT minutes "timed_refresh_immune_slices": [], "expanded_slices": {},
+    # refresh every 10 s: live demo (Gold emits a window per 15 GDELT minutes)
+    metadata = {"refresh_frequency": 10, "timed_refresh_immune_slices": [], "expanded_slices": {},
                 "default_filters": "{}", "color_scheme": "", "label_colors": {}, "shared_label_colors": [],
                 "color_scheme_domain": [], "cross_filters_enabled": True, "native_filter_configuration": [],
                 "chart_configuration": {}}
@@ -319,7 +340,7 @@ def build(out_path: str, password: str) -> None:
             if unknown:
                 raise ValueError(f"chart {c['name']!r}: unknown metrics {sorted(unknown)}")
     names = {c["name"] for c in CHARTS}
-    laid_out = [n for row in LAYOUT for n, _, _ in row]
+    laid_out = [n for row in LAYOUT for n, _, _ in row if not n.startswith("note:")]
     if sorted(laid_out) != sorted(names):
         raise ValueError(f"layout and charts differ: {sorted(set(laid_out) ^ names)}")
     root = "gnip_bundle"

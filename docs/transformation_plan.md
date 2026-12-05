@@ -1,6 +1,6 @@
 # Transformation Plan: Bronze → Silver → Gold (Events only)
 
-**Status: APPROVED 2026-12-05 (defaults D1–D9).** Implemented: Bronze (§2), reference data (§3), Silver (§4), Gold G1, G8, G3, G4 (§5). Next: G2/G5/G7, G6.
+**Status: APPROVED 2026-12-05 (defaults D1–D9).** Implemented: Bronze (§2), reference data (§3), Silver (§4), Gold G1, G2, G3, G4, G8 (§5). Next: G5/G7, G6.
 **Scope:** GDELT Events only. Mentions were dropped on 2026-12-05 to simplify the project.
 Open decisions are collected in §9.
 
@@ -186,7 +186,7 @@ One row per event per location role, using `stack(3, 'actor1', …, 'actor2', �
 | G1 | `gold.events_15m` | 15-min window × `action_country_iso3` × `quad_class` | **Tumbling window** on `dateadded_ts`: event count, Σ articles, avg tone, **article-weighted tone**, avg Goldstein, conflict share, **conditional sums per QuadClass** (the streaming equivalent of a pivot) | 30 min / **append** | append | Trends, live map |
 | G2 | `gold.events_hourly_sliding` | 1-h window sliding every 15 min × country | **Sliding window** | 30 min / append | append | Smoothed trends, anomaly input |
 | G3 | `gold.daily_by_event_date` | `event_date` × country × root code | `foreachBatch`: find the `event_date`s touched by the micro-batch, **recompute** them from `silver.events`, `MERGE` into Gold. Idempotent, so safe on retry. Also writes `gold.top_countries_daily` using `rank()`. | none / update | `MERGE` | Late-data scenario 2 |
-| G4 | `gold.daily_by_event_date_wm` | same as G3 | Streaming aggregation **with a watermark on `event_date`** (D6: 1 day vs 7 days) | 1 or 7 days / append | append | Late-data scenario 1, measured against G3 |
+| G4 | `gold.daily_by_event_date_wm` | `event_date` × country (no root code, to keep state small) | Streaming aggregation **with a watermark on `event_date`** (D6: 1 day vs 7 days) | 1 or 7 days / append | append | Late-data scenario 1, measured against G3 |
 | G5 | `gold.dyads_daily` | 1-day window × `actor1_country_code` → `actor2_country_code` | count, avg Goldstein, avg tone, conflict share | 1 h / append | append | Relationship dashboard, **GraphFrames** input |
 | G6 | `gold.country_alerts` | one row per alert | **Arbitrary stateful processing** (`applyInPandasWithState`) per country: keeps a rolling baseline of 15-min event counts and emits an alert when a window exceeds it (D7), with an event-time state timeout | event-time timeout / append | append | Alerts panel, Grafana |
 | G7 | `gold.sources_daily` | 1-day window × `registered_domain` | events, avg tone, conflict share, distinct countries covered | 1 h / append | append | Media-source dashboard |
