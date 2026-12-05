@@ -35,7 +35,8 @@ import logging
 
 from pyspark.sql import DataFrame, SparkSession, Window, functions as F
 
-from streaming.serving import ClickHouseConfig, iceberg_append_once, insert
+from streaming.aggregations import weighted_mean   # the course's custom aggregate (UDAF)
+from streaming.serving import ClickHouseConfig, iceberg_append_once, insert_served, served
 
 log = logging.getLogger("gold.event_date")
 
@@ -62,8 +63,6 @@ def _null_safe_join(left: DataFrame, right: DataFrame, keys: list[str]) -> DataF
 
 def daily_partials(silver: DataFrame) -> DataFrame:
     """Partial totals of one micro-batch per (event_date, country, root code)."""
-    from streaming.gold_pipeline import weighted_mean   # the course's custom aggregate (UDAF)
-
     base = silver.select("event_date", F.col("action_geo_country_iso3").alias("country_iso3"),
                          "event_root_code", "event_root_label", "quad_class", "is_conflict", "is_late",
                          "num_articles", "num_mentions", "avg_tone", "goldstein_scale")
@@ -133,6 +132,9 @@ class DailyByEventDateSink:
                  top_n: int = TOP_N):
         self.log_table, self.table, self.top_table = log_table, table, top_table
         self.serving = serving
+        if serving:
+            for t in (table, top_table):
+                served(t)   # fail at start-up, not at the first batch, if a table isn't registered
         self.top_n = top_n
 
     def __call__(self, batch_df: DataFrame, batch_id: int) -> None:
@@ -175,10 +177,10 @@ class DailyByEventDateSink:
                 if self.serving:
                     # ClickHouse keys: (event_date, country, root) and (event_date, position). Counts
                     # only grow, so a date never has fewer positions than before: no deletes needed.
-                    insert(self.serving, "daily_by_event_date", totals.toPandas(), ["country_iso3", "event_root_code"])
+                    insert_served(self.serving, self.table, totals.toPandas())
                     pdf = top.toPandas()
                     if len(pdf):
-                        insert(self.serving, "top_countries_daily", pdf, [])
+                        insert_served(self.serving, self.top_table, pdf)
             finally:
                 top.unpersist()
         finally:

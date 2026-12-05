@@ -14,17 +14,10 @@ from streaming.serving import (BATCH_ID_PROPERTY, QUERY_ID_PROPERTY, GoldSink,  
                                iceberg_append_once, to_rows)
 
 
-@pytest.fixture(scope="module")
-def table(spark, tmp_path_factory):
-    wh = tmp_path_factory.mktemp("warehouse")
-    spark.conf.set("spark.sql.catalog.testcat", "org.apache.iceberg.spark.SparkCatalog")
-    spark.conf.set("spark.sql.catalog.testcat.type", "hadoop")
-    spark.conf.set("spark.sql.catalog.testcat.warehouse", f"file://{wh}")
-    # foreachBatch runs in a cloned session with its own catalog instance: no table cache, so this
-    # session sees the sink's commits
-    spark.conf.set("spark.sql.catalog.testcat.cache-enabled", "false")
-    spark.sql("CREATE TABLE testcat.gold.t (id BIGINT, k STRING) USING iceberg")
-    return "testcat.gold.t"
+@pytest.fixture
+def table(spark, iceberg):
+    spark.sql(f"CREATE TABLE {iceberg}.gold.t (id BIGINT, k STRING) USING iceberg")
+    return f"{iceberg}.gold.t"
 
 
 def snapshots(spark, table):
@@ -75,7 +68,7 @@ def test_gold_sink_in_a_streaming_query_tags_snapshots(spark, table, tmp_path):
     assert s[QUERY_ID_PROPERTY] == str(q.id) and s[BATCH_ID_PROPERTY] == "0"
 
 
-def test_gold_start_query_uses_the_sink(spark, table, tmp_path):
+def test_gold_start_query_uses_the_sink(spark, iceberg, tmp_path):
     """Regression: writeStream.foreachBatch(...).toTable() silently replaces foreachBatch with a
     direct Iceberg sink; start_query must use start() so every Gold batch goes through GoldSink."""
     import argparse
@@ -88,7 +81,7 @@ def test_gold_start_query_uses_the_sink(spark, table, tmp_path):
     (src / "part-0.json").write_text('{"window_start": "2026-01-01T00:00:00", "n": 1}\n')
     df = spark.readStream.schema("window_start TIMESTAMP, n BIGINT").json(str(src))
     args = argparse.Namespace(checkpoint_root=str(tmp_path / "ckpt"), available_now=True, trigger="1 second")
-    q = start_query("t_gold", df, "testcat.gold.t_gold", [F.days("window_start")], args, spark, None)
+    q = start_query("t_gold", df, f"{iceberg}.gold.t_gold", [F.days("window_start")], args, spark, None)
     q.awaitTermination()
-    s = snapshots(spark, "testcat.gold.t_gold")[-1]
+    s = snapshots(spark, f"{iceberg}.gold.t_gold")[-1]
     assert s.get(BATCH_ID_PROPERTY) == "0" and "spark.sql.streaming.epochId" not in s

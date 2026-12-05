@@ -23,15 +23,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
-from ingestion.config import ENVELOPE_VERSION
+from ingestion.config import ENVELOPE_VERSION, FEED
 
-EXPECTED_FIELDS = {"events": 61}
+EXPECTED_FIELDS = 61
 
 # Positions (0-based) of fields checked structurally.
-_KEY_INDEX = 0  # GlobalEventID
-_TIMESTAMP_INDEXES = {
-    "events": {"DATEADDED": 59},
-}
+_KEY_INDEX = 0          # GlobalEventID
+_DATEADDED_INDEX = 59   # 14-digit timestamp of the GDELT batch
 
 _FILENAME_RE = re.compile(
     r"^(?P<stamp>\d{14})\.(?P<translation>translation\.)?export\.csv(?P<zip>\.zip)?$",
@@ -45,7 +43,6 @@ _TS14 = re.compile(r"^\d{14}$")
 class SourceFile:
     path: Path
     batch_ts: str  # YYYYMMDDHHMMSS from the filename (GDELT 15-minute batch)
-    feed: str  # always "events" (kept in the envelope so other feeds can be added later)
     source_set: str  # "english" | "translingual"
     zipped: bool
 
@@ -57,20 +54,19 @@ class SourceFile:
 
 @dataclass(frozen=True)
 class Message:
-    topic_feed: str  # feed name, or "dlq"
+    dlq: bool  # True: goes to the dead-letter topic; False: to the events topic
     key: str | None
     value: dict
 
 
 def identify(path: Path) -> SourceFile | None:
-    """Return file metadata, or None if the filename is not a supported GDELT feed."""
+    """Return file metadata, or None if the filename is not a GDELT Events export."""
     m = _FILENAME_RE.match(path.name)
     if not m:
         return None
     return SourceFile(
         path=path,
         batch_ts=m["stamp"],
-        feed="events",
         source_set="translingual" if m["translation"] else "english",
         zipped=bool(m["zip"]),
     )
@@ -100,17 +96,15 @@ def _raw_lines(sf: SourceFile) -> Iterator[bytes]:
             yield from fh
 
 
-def validate_line(feed: str, line: str) -> tuple[list[str] | None, str | None]:
+def validate_line(line: str) -> tuple[list[str] | None, str | None]:
     """Structural checks. Returns (fields, None) if valid, else (None, error)."""
     fields = line.split("\t")
-    expected = EXPECTED_FIELDS[feed]
-    if len(fields) != expected:
-        return None, f"field_count:{len(fields)}!={expected}"
+    if len(fields) != EXPECTED_FIELDS:
+        return None, f"field_count:{len(fields)}!={EXPECTED_FIELDS}"
     if not _DIGITS.match(fields[_KEY_INDEX]):
         return None, "bad_global_event_id"
-    for name, idx in _TIMESTAMP_INDEXES[feed].items():
-        if not _TS14.match(fields[idx]):
-            return None, f"bad_timestamp:{name}"
+    if not _TS14.match(fields[_DATEADDED_INDEX]):
+        return None, "bad_timestamp:DATEADDED"
     return fields, None
 
 
@@ -119,7 +113,7 @@ def read_messages(sf: SourceFile, ingest_ts: datetime | None = None) -> Iterator
     ingest_iso = (ingest_ts or datetime.now(timezone.utc)).isoformat(timespec="milliseconds")
     base = {
         "v": ENVELOPE_VERSION,
-        "feed": sf.feed,
+        "feed": FEED,
         "source_set": sf.source_set,
         "source_file": sf.path.name,
         "batch_ts": sf.batch_ts,
@@ -132,12 +126,12 @@ def read_messages(sf: SourceFile, ingest_ts: datetime | None = None) -> Iterator
         try:
             line = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
-            yield Message("dlq", None, {**base, "line_no": line_no, "error": f"utf8:{exc.reason}",
+            yield Message(True, None, {**base, "line_no": line_no, "error": f"utf8:{exc.reason}",
                                         "raw": raw.decode("utf-8", errors="replace")})
             continue
-        fields, error = validate_line(sf.feed, line)
+        fields, error = validate_line(line)
         if error:
-            yield Message("dlq", None, {**base, "line_no": line_no, "error": error, "raw": line})
+            yield Message(True, None, {**base, "line_no": line_no, "error": error, "raw": line})
         else:
             # Key by GlobalEventID: all copies of an event land in the same partition, in order.
-            yield Message(sf.feed, fields[_KEY_INDEX], {**base, "line_no": line_no, "raw": line})
+            yield Message(False, fields[_KEY_INDEX], {**base, "line_no": line_no, "raw": line})

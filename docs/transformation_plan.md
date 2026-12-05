@@ -258,6 +258,8 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 
 ## 8. Infrastructure changes this plan needs
 
+> **Historical (pre-implementation plan, approved 2026-12-05).** What was actually built, and when, is recorded in [PROGRESS.md](../PROGRESS.md).
+
 | Change | Why |
 |---|---|
 | Spark image: add `pandas`, `pyarrow` (pinned, checked against PySpark 3.5) | `pandas_udf`, `applyInPandasWithState`, UDAF |
@@ -288,6 +290,8 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 
 ## 10. Testing and done criteria
 
+> **Historical (pre-implementation plan, approved 2026-12-05).** What was actually built, and when, is recorded in [PROGRESS.md](../PROGRESS.md).
+
 **Unit tests** (in the Spark image):
 - casts and null handling;
 - each hard rule and soft flag;
@@ -308,6 +312,8 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 ---
 
 ## 11. Build order (after approval)
+
+> **Historical (pre-implementation plan, approved 2026-12-05).** What was actually built, and when, is recorded in [PROGRESS.md](../PROGRESS.md).
 
 1. **Image and infrastructure** (§8).
 2. **Ref seed job and tests.**

@@ -22,6 +22,21 @@ def spark():
     s.stop()
 
 
+@pytest.fixture
+def iceberg(spark, tmp_path):
+    """A fresh local Iceberg catalog (Hadoop catalog in a temp folder) for one test; returns its
+    name, e.g. f"{iceberg}.gold.t". No Compose stack needed."""
+    name = f"ice_{tmp_path.name.replace('-', '_')}"
+    prefix = f"spark.sql.catalog.{name}"
+    spark.conf.set(prefix, "org.apache.iceberg.spark.SparkCatalog")
+    spark.conf.set(f"{prefix}.type", "hadoop")
+    spark.conf.set(f"{prefix}.warehouse", f"file://{tmp_path}/warehouse")
+    # foreachBatch runs in a cloned session with its own catalog instance: without a table cache,
+    # this session sees the sink's commits
+    spark.conf.set(f"{prefix}.cache-enabled", "false")
+    return name
+
+
 @pytest.fixture(scope="session")
 def refs(spark):
     from streaming.ref_seed import SCHEMAS

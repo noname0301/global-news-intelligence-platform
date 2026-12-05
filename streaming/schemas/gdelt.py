@@ -24,8 +24,6 @@ EVENT_COLUMNS: list[str] = (
     + ["DATEADDED", "SOURCEURL"]
 )
 
-FEED_COLUMNS: dict[str, list[str]] = {"events": EVENT_COLUMNS}
-
 assert len(EVENT_COLUMNS) == 61 and len(set(EVENT_COLUMNS)) == 61
 
 # JSON value of every Kafka message (see ingestion/file_parser.py and README "Ingestion contract").

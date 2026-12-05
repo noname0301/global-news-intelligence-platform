@@ -24,8 +24,8 @@ def expected(source_dir: Path) -> dict:
     for sf in files:
         counts["files"] += 1
         for msg in read_messages(sf):
-            counts["dlq" if msg.topic_feed == "dlq" else msg.topic_feed] += 1
-            if msg.topic_feed != "dlq":
+            counts["dlq" if msg.dlq else "events"] += 1
+            if not msg.dlq:
                 ids.add(msg.key)
     counts["distinct_ids"] = len(ids)   # what Silver should hold after deduplication
     return counts

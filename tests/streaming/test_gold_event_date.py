@@ -56,17 +56,11 @@ def test_top_countries_rank_position_share(spark, refs):
 
 
 @pytest.fixture
-def g3_tables(spark, refs, tmp_path):
+def g3_tables(spark, refs, iceberg):
     from pyspark.sql import functions as F
 
     from streaming.common import ensure_table
-    spark.conf.set("spark.sql.catalog.g3cat", "org.apache.iceberg.spark.SparkCatalog")
-    spark.conf.set("spark.sql.catalog.g3cat.type", "hadoop")
-    spark.conf.set("spark.sql.catalog.g3cat.warehouse", f"file://{tmp_path}/wh")
-    spark.conf.set("spark.sql.catalog.g3cat.cache-enabled", "false")
-    names = ("g3cat.gold.log", "g3cat.gold.daily", "g3cat.gold.top")
-    for n in names:
-        spark.sql(f"DROP TABLE IF EXISTS {n}")
+    names = tuple(f"{iceberg}.gold.{t}" for t in ("log", "daily", "top"))
     sample = daily_partials(silver(spark, refs, line()).limit(0))          # schemas only
     by_month = [F.months("event_date")]
     ensure_table(spark, names[0], sample, by_month)

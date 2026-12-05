@@ -249,8 +249,7 @@ services:
       <<: *lakehouse-s3-env
 
   # Silver streaming job: bronze.events -> silver.events / events_quarantine / event_locations.
-  # State (deduplication) lives in RocksDB with changelog checkpointing. The state store provider
-  # is recorded in each checkpoint and can't be changed later without a new checkpoint.
+  # Deduplication state lives in RocksDB (spark-defaults.conf).
   spark-silver:
     <<: *spark-common
     container_name: gnip-spark-silver
@@ -259,8 +258,6 @@ services:
     command: ["/opt/spark/bin/spark-submit",
               "--conf", "spark.cores.max=2",
               "--conf", "spark.driver.memory=1g",
-              "--conf", "spark.sql.streaming.stateStore.providerClass=org.apache.spark.sql.execution.streaming.state.RocksDBStateStoreProvider",
-              "--conf", "spark.sql.streaming.stateStore.rocksdb.changelogCheckpointing.enabled=true",
               "/opt/app/streaming/silver_pipeline.py",
               "--trigger", "10 seconds"]
     depends_on:
@@ -283,8 +280,6 @@ services:
     command: ["/opt/spark/bin/spark-submit",
               "--conf", "spark.cores.max=2",
               "--conf", "spark.driver.memory=1g",
-              "--conf", "spark.sql.streaming.stateStore.providerClass=org.apache.spark.sql.execution.streaming.state.RocksDBStateStoreProvider",
-              "--conf", "spark.sql.streaming.stateStore.rocksdb.changelogCheckpointing.enabled=true",
               "/opt/app/streaming/gold_pipeline.py",
               "--trigger", "10 seconds"]
     depends_on:

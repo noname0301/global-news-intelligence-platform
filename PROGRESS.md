@@ -130,7 +130,7 @@ This is the same set the previous version of this project used successfully. `ka
 - A message that can't be parsed (bad JSON, wrong field count, feed mismatch) is **kept** with `_parse_ok = false` and the whole Kafka value in `_raw_unparsed`.
 - Partitioned by `days(_batch_ts)`. Iceberg format v2, zstd Parquet, old metadata files cleaned up automatically (keeps 50).
 
-**Controls** (command-line options): `--trigger "10 seconds"` (live), `--available-now` (process the backlog, then exit; for backfills), `--max-offsets N` (cap per micro-batch), `--starting-offsets` (first run only), `--feeds`. Start and stop it with `docker compose up -d spark-bronze` / `docker compose stop spark-bronze`. While it's stopped, Kafka holds the backlog.
+**Controls** (command-line options): `--trigger "10 seconds"` (live), `--available-now` (process the backlog, then exit; for backfills), `--max-offsets N` (cap per micro-batch), `--starting-offsets` (first run only). Start and stop it with `docker compose up -d spark-bronze` / `docker compose stop spark-bronze`. While it's stopped, Kafka holds the backlog.
 
 **Verified:**
 - First run: exactly **1,562** events, all with `_parse_ok`. `EventCode` leading zeros kept. (Mentions, 2,104 rows, were also verified before the scope change.)
@@ -269,7 +269,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
   - Move tables by `register_table`, or by replaying from Kafka (the Kappa way).
   - With MinIO, either turn off Polaris's credential vending or configure MinIO's STS.
 - [ ] **NoSQL requirement:** confirm with the instructor whether ClickHouse counts. The architecture document already flags this.
-- [ ] **Data download:** GDELT has missing batches (seen while sampling). The backfill downloader must log the gaps and keep going.
+- [x] **Data download:** GDELT has missing batches (seen while sampling). `ingestion/file_downloader.py` logs a 404 as a gap and keeps going (no gaps in 2026-01-01..10).
 
 ## 5. Gold, part 1: G1 + G8 (done)
 
@@ -353,16 +353,8 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 **Verified** (e2e 40/40, two days, 136,916 events):
 - G3 total = Silver = 136,916 (nothing dropped), one row per key; ClickHouse = Iceberg.
 - Restart and full re-send change nothing.
-- Late-data comparison (`v_late_data_completeness`):
-
-| Event date | All reports (G3) | 1-day watermark kept | 7-day watermark kept |
-|---|---|---|---|
-| 2025-12-25 | 238 | 77 (32%) | **238 (100%)** |
-| 2025-12-31 | 118 | 118 (100%) | still open |
-| 2025-12-03, 2025-01-02, 2016-01-0x | 236, 479, 40 | 0 | 0 |
-| 2026-01-01 / 01-02 | 62,256 / 72,741 | still open | still open |
-
-- Partial counts for very old dates (e.g. 2025-01-01: 86 of 398) come from the **first micro-batch**. Spark applies a watermark only from the batch after it was set, so the first batch accepts everything. Later reports for those dates are dropped.
+- Late-data results: the two-day numbers are superseded by the **10-day results in section 5d**, the single place for G3 vs G4 numbers.
+- How to read them: partial counts for very old dates (e.g. 2025-01-01: 86 of 398) come from the **first micro-batch**. Spark applies a watermark only from the batch after it was set, so the first batch accepts everything. Later reports for those dates are dropped.
 - The view counts a day as closed once G4 has written that day or a later one; a closed day without rows lost all its reports (0%).
 
 **Deviation from the plan:** the plan recomputed touched dates from `silver.events`. Silver is partitioned by `DATEADDED`, not event date, so at 30 GB that would scan all of Silver on every 10-second batch. The per-batch log is small and partitioned by month of event date.
@@ -370,7 +362,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 **Data facts that shape the demo:**
 - GDELT rounds old event dates (exactly one month back, one year back, …), so two days of data have only 11 distinct event dates.
 - 98.5% of events are reported on the same day.
-- With a 1-day watermark, a day closes only once data two days later arrives. The 7-day watermark needs 9 days of data before its first day closes. **To show G4 properly, stream at least ~10 days.**
+- With a 1-day watermark, a day closes only once data two days later arrives. The 7-day watermark needs 9 days of data before its first day closes, hence the 10 days of data used from section 5d on.
 
 ## 5d. Gold G2: sliding window (done)
 
@@ -409,6 +401,23 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
   - ClickHouse = Iceberg for all served tables; no unknown codes.
 - Dashboard: 13 charts plus a "how to read" note explaining the two time bases (publication time vs event date).
 - Reproducibility: README "Demo from scratch" (download → reset → infra → topics → ref seed → jobs → paced preload of days 1-9 → day 10 live) and the e2e test.
+
+## Code and docs cleanup (2026-12-05)
+
+Redundancy review, then fixes:
+- **One Gold → ClickHouse registry:** `SERVED_TABLES` in `streaming/serving.py` (ClickHouse table, NULL-as-'' keys, date column), used by `GoldSink`, G3's sink and the reload job. It replaces two lists that had drifted apart.
+- **Shared streaming plumbing** in `streaming/common.py`: `add_streaming_args`, `with_trigger`, `start_iceberg_append`, `wait_for_tables`, `trigger_description`. These were repeated in Bronze, Silver and Gold.
+- **`streaming/aggregations.py`:** `weighted_mean` (pandas UDAF) and `weighted_avg` (native), shared by G1, G2 and G3. This removes a circular-import workaround.
+- **One local-Iceberg test fixture** (`iceberg` in `tests/streaming/conftest.py`) instead of two copies.
+- **README:** status now lives only in PROGRESS.md; the overlapping stage-by-stage commands became a short "Operating individual services" table; one e2e section.
+- **Verified:** 54 Spark tests and 35 host tests pass; the three jobs restart on the new code; `spark-serving-reload` ran on all six served tables with identical ClickHouse row counts before and after (audit item: reload verified).
+- Second round:
+  - **RocksDB settings** moved from two Compose commands to `spark-defaults.conf`. They apply to every Spark app; stateless ones are unaffected. Verified in the Spark UI environment of Silver and Gold.
+  - **Single-feed code:** no feed→topic map, per-feed column lists or `--feeds` option any more. `Message.dlq` replaces `topic_feed`, and `validate_line(line)` takes no feed.
+    - The message contract is unchanged (the envelope still carries `"feed": "events"`, and Bronze checks it), as is Bronze's query/checkpoint name (`bronze_events`).
+    - Verified: the jobs resumed from their checkpoints, the parser still expects 979,990 events, and a `--force` re-send of one batch reached Kafka and Bronze (+1,562) while Silver stayed at 979,990.
+  - **Docs:** transformation plan §8, §10 and §11 are marked historical. Late-data numbers now live only in 5d (5c keeps how to read them).
+  - **EDA:** the Mentions analysis code was removed from `eda_gdelt.py` (its results remain in `eda_output.txt`); the script runs and prints the Events sections.
 
 ## Next step: stage 5, Gold part 2b
 

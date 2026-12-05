@@ -10,10 +10,9 @@ KAFKA_BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP", "127.0.0.1:9092")
 TOPIC_EVENTS = os.environ.get("TOPIC_EVENTS", "gdelt.events.raw")
 TOPIC_DLQ = os.environ.get("TOPIC_DLQ", "gdelt.dlq")
 
-# Feed name -> raw topic. Scope: GDELT Events only (Mentions and GKG are out of scope).
-FEED_TOPICS = {
-    "events": TOPIC_EVENTS,
-}
+# Scope: GDELT Events only (Mentions and GKG are out of scope). Each message's envelope still says
+# "feed": "events" (message contract v1), and Bronze checks it.
+FEED = "events"
 
 # Envelope version: bump when the message layout changes.
 ENVELOPE_VERSION = 1

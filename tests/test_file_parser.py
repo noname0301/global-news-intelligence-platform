@@ -24,7 +24,7 @@ def _event_line(event_id="1281735146", dateadded="20260101000000", n=61):
 ])
 def test_identify_supported(name, source_set, zipped):
     sf = identify(Path(name))
-    assert (sf.feed, sf.source_set, sf.zipped) == ("events", source_set, zipped)
+    assert (sf.source_set, sf.zipped) == (source_set, zipped)
     assert sf.batch_ts == name[:14]
 
 
@@ -40,10 +40,10 @@ def test_identify_unsupported(name):
 
 
 def test_validate_line_ok_keeps_empty_trailing_fields():
-    fields, err = validate_line("events", _event_line() + "\t")  # 62 fields -> too many
+    fields, err = validate_line(_event_line() + "\t")  # 62 fields -> too many
     assert fields is None and err == "field_count:62!=61"
     line = "\t".join(["1", *[""] * 58, "20260101000000", ""])   # empty SOURCEURL at the end
-    fields, err = validate_line("events", line)
+    fields, err = validate_line(line)
     assert err is None and len(fields) == 61 and fields[-1] == ""
 
 
@@ -53,14 +53,14 @@ def test_validate_line_ok_keeps_empty_trailing_fields():
     (_event_line(dateadded="2026010100"), "bad_timestamp:DATEADDED"),
 ])
 def test_validate_line_errors(line, error):
-    assert validate_line("events", line) == (None, error)
+    assert validate_line(line) == (None, error)
 
 
 def test_bad_lines_go_to_dlq_and_good_lines_are_keyed(tmp_path):
     p = tmp_path / "20260101000000.export.CSV"
     p.write_bytes(("\n".join([_event_line(), _event_line(n=10), ""]) + "\n").encode() + b"\xff\xfe\n")
     msgs = list(read_messages(identify(p)))
-    assert [m.topic_feed for m in msgs] == ["events", "dlq", "dlq"]
+    assert [m.dlq for m in msgs] == [False, True, True]
     assert msgs[0].key == "1281735146"
     assert msgs[1].value["error"].startswith("field_count") and msgs[1].value["line_no"] == 2
     assert msgs[2].value["error"].startswith("utf8") and msgs[2].value["line_no"] == 4
@@ -100,7 +100,7 @@ def test_sample_files_are_fully_valid():
     counts = {}
     for sf in files:
         msgs = list(read_messages(sf))
-        assert all(m.topic_feed == "events" for m in msgs), "sample file produced DLQ records"
+        assert not any(m.dlq for m in msgs), "sample file produced DLQ records"
         counts[sf.path.name] = len(msgs)
     assert counts.get("20260101000000.export.CSV") == 1562
-    assert EXPECTED_FIELDS == {"events": 61}
+    assert EXPECTED_FIELDS == 61

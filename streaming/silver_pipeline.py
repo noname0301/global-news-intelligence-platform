@@ -20,14 +20,14 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-import time
 
 import pandas as pd
 from pyspark.sql import Column, DataFrame, SparkSession, functions as F
 from pyspark.sql.streaming import StreamingQuery
 from pyspark.sql.types import StringType
 
-from streaming.common import ProgressLogger, await_queries, ensure_table, setup_logging
+from streaming.common import (ProgressLogger, add_streaming_args, await_queries, ensure_table, setup_logging,
+                              start_iceberg_append, trigger_description, wait_for_tables)
 from streaming.schemas.gdelt import EVENT_COLUMNS
 
 log = logging.getLogger("silver")
@@ -330,18 +330,12 @@ def load_refs(spark: SparkSession) -> dict[str, DataFrame]:
 def start_query(name: str, df: DataFrame, table: str, partitioned_by: list[Column],
                 args: argparse.Namespace, spark: SparkSession) -> StreamingQuery:
     ensure_table(spark, table, df, partitioned_by)
-    writer = (df.writeStream.format("iceberg").outputMode("append").queryName(name)
-              .option("checkpointLocation", f"{args.checkpoint_root}/{name}")
-              .option("fanout-enabled", "true"))
-    writer = writer.trigger(availableNow=True) if args.available_now else writer.trigger(processingTime=args.trigger)
-    return writer.toTable(table)
+    return start_iceberg_append(name, df, table, args)
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--checkpoint-root", default="s3a://gnip-lakehouse/checkpoints")
-    ap.add_argument("--trigger", default="10 seconds")
-    ap.add_argument("--available-now", action="store_true")
+    add_streaming_args(ap)
     ap.add_argument("--max-rows", type=int, default=None,
                     help="cap Bronze rows per micro-batch (Iceberg streaming-max-rows-per-micro-batch)")
     ap.add_argument("--dedup-watermark", default=DEDUP_WATERMARK)
@@ -353,14 +347,7 @@ def main(argv: list[str] | None = None) -> int:
     spark.streams.addListener(ProgressLogger())
     spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {NAMESPACE}")
     refs = load_refs(spark)
-    # Bronze creates its table when it first starts; Silver may start at the same time.
-    for _ in range(60):
-        if spark.catalog.tableExists(BRONZE_TABLE):
-            break
-        log.info("waiting for %s to exist", BRONZE_TABLE)
-        time.sleep(5)
-    else:
-        raise RuntimeError(f"{BRONZE_TABLE} did not appear within 5 minutes (is spark-bronze running?)")
+    wait_for_tables(spark, [BRONZE_TABLE], producer="spark-bronze")
 
     def bronze_stream() -> DataFrame:
         reader = spark.readStream.format("iceberg")
@@ -377,8 +364,7 @@ def main(argv: list[str] | None = None) -> int:
         start_query("silver_event_locations", event_locations(silver_events(bronze_stream(), refs, args.dedup_watermark)),
                     f"{NAMESPACE}.event_locations", by_day_and_id, args, spark),
     ]
-    log.info("started %d queries (%s)", len(queries),
-             "available-now" if args.available_now else f"trigger every {args.trigger}")
+    log.info("started %d queries (%s)", len(queries), trigger_description(args))
     rc = await_queries(spark, queries, args.available_now)
     spark.stop()
     return rc

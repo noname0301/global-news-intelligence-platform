@@ -43,7 +43,7 @@ def kafka_rows(spark, values, topic="gdelt.events.raw"):
 
 def test_valid_event_is_parsed_losslessly(spark):
     line = event_line()
-    (row,) = to_bronze(kafka_rows(spark, [envelope(line)]), "events").collect()
+    (row,) = to_bronze(kafka_rows(spark, [envelope(line)])).collect()
     assert row._parse_ok is True and row._raw_unparsed is None
     assert row.GlobalEventID == "1281735147"
     assert row.EventCode == "0841"            # leading zero preserved (string)
@@ -58,13 +58,13 @@ def test_valid_event_is_parsed_losslessly(spark):
 
 def test_original_line_is_reproducible(spark):
     line = event_line(Actor1Name="UNITED STATES", AvgTone="-2.27032734952481")
-    df = to_bronze(kafka_rows(spark, [envelope(line)]), "events")
+    df = to_bronze(kafka_rows(spark, [envelope(line)]))
     rebuilt = df.select(F.concat_ws("\t", *EVENT_COLUMNS).alias("r")).first().r
     assert rebuilt == line
 
 
 def test_event_keeps_trailing_empty_field(spark):
-    df = to_bronze(kafka_rows(spark, [envelope(event_line(SOURCEURL=""))]), "events")
+    df = to_bronze(kafka_rows(spark, [envelope(event_line(SOURCEURL=""))]))
     row = df.first()
     assert row._parse_ok is True and row.SOURCEURL == ""   # last field empty, still 61 columns
     assert df.select(*EVENT_COLUMNS).columns == EVENT_COLUMNS
@@ -77,7 +77,7 @@ def test_event_keeps_trailing_empty_field(spark):
     envelope(None),                        # missing raw line
 ])
 def test_unparseable_messages_are_kept_not_dropped(spark, value):
-    rows = to_bronze(kafka_rows(spark, [value]), "events").collect()
+    rows = to_bronze(kafka_rows(spark, [value])).collect()
     assert len(rows) == 1
     row = rows[0]
     assert row._parse_ok is False

@@ -4,16 +4,8 @@ Kappa-architecture streaming analytics on GDELT 2.0 **Events** (Mentions and GKG
 [gdelt_architecture_tech_stack.md](gdelt_architecture_tech_stack.md) for the design and
 [eda/EDA_SUMMARY.md](eda/EDA_SUMMARY.md) for the data findings.
 
-## Status
-
-| Stage | State |
-|---|---|
-| 1. Ingestion → Kafka | done (local files + GDELT downloader) |
-| 2. MinIO + Iceberg REST + Spark | done |
-| 3. Spark Bronze job | done |
-| 4. Reference data + Silver job | done |
-| 5. Gold | G1, G2, G3, G4, G8 done; G5, G6, G7 todo |
-| 5. Gold → ClickHouse → Superset | done (overview dashboard, 13 charts) |
+**Status, decisions and results:** [PROGRESS.md](PROGRESS.md) (stage overview at the top, current state at
+the end). Transformation design: [docs/transformation_plan.md](docs/transformation_plan.md).
 
 ## Quick start (local dev, Docker Compose)
 
@@ -28,82 +20,7 @@ python -m pytest -q                         # host unit tests
 
 **First start, or after `docker compose down -v`:** follow [Demo from scratch](#demo-from-scratch). The order matters: the Kafka topics and the reference tables must exist before the streaming jobs start. A plain `docker compose up` also starts the jobs, and Silver would fail and restart until the reference seed has run.
 
-**Later starts** (volumes kept): `docker compose up -d --wait` brings everything back, and the jobs resume from their checkpoints. `python -m ingestion.topics describe` shows message counts per topic.
-
-Download more GDELT batches into `data/raw` (skips files already there; checks each zip):
-
-```powershell
-python -m ingestion.file_downloader --start 2026-01-01T01:15 --end 2026-01-02T00:00
-python -m ingestion.file_downloader --start 2026-01-02 --end 2026-01-31T23:45 --translation   # + translated events
-```
-
-Replay as a continuous stream at a chosen rate. Records are sent one at a time; the event timestamps (`DATEADDED` and the rest) are never modified.
-
-```powershell
-python -m ingestion.ingestion_scheduler                  # unlimited speed (backfill)
-python -m ingestion.ingestion_scheduler --speed 180      # GDELT time at 180x: each 15-min batch spread over 5 s
-python -m ingestion.ingestion_scheduler --rate 2000      # steady 2,000 messages/s
-```
-
-`--speed` follows GDELT's own timeline: busy batches stream faster, and missing batches become gaps. `--rate` gives a flat throughput, which suits stress tests and burst scenarios.
-
-Check that Spark, Iceberg, MinIO and Kafka work together. Add `--cleanup` to drop the test table afterwards:
-
-```powershell
-docker exec gnip-spark-master /opt/spark/bin/spark-submit /opt/app/streaming/jobs/smoke_test.py --cleanup
-```
-
-Bronze streaming job (Kafka → `lakehouse.bronze.events`). It runs continuously and picks up new Kafka messages every 10 s:
-
-```powershell
-docker compose up -d spark-bronze      # start (resumes from its checkpoint)
-docker compose stop spark-bronze       # stop; Kafka keeps the backlog
-docker logs -f gnip-spark-bronze       # one progress line per micro-batch
-docker exec gnip-spark-master /opt/spark/bin/spark-sql -e "SELECT count(*) FROM lakehouse.bronze.events"
-
-# Spark transformation tests (run inside the Spark image)
-docker compose run --rm --no-deps spark-master python3 -m pytest -q /opt/app/tests/streaming
-```
-
-Reference data and Silver (design: [docs/transformation_plan.md](docs/transformation_plan.md)):
-
-```powershell
-docker compose run --rm spark-ref-seed   # data/lookups -> lakehouse.ref.* (re-run after changing lookups, then restart Silver)
-docker compose up -d spark-silver        # bronze.events -> silver.events, silver.events_quarantine, silver.event_locations
-docker logs -f gnip-spark-silver         # per micro-batch: rows, watermark, deduplication state
-docker compose up -d spark-gold          # silver.* -> gold.events_15m (G1), gold.data_quality_15m (G8)
-docker logs -f gnip-spark-gold           # watermark and open-window state; rows appear when windows close
-```
-
-Serving and dashboards. The Gold job writes every micro-batch to the Gold Iceberg table **and** to ClickHouse (retry-safe on both sides; see [streaming/serving.py](streaming/serving.py)). Superset reads ClickHouse with a read-only user; its connection, datasets, charts and dashboard are imported at start-up from [superset/build_bundle.py](superset/build_bundle.py).
-
-```powershell
-docker compose up -d superset                 # starts superset-db, runs superset-init (migrate + import), then the UI
-docker compose run --rm spark-serving-reload  # recovery only: copy Gold Iceberg -> ClickHouse (e.g. after losing its volume)
-docker exec gnip-clickhouse clickhouse client --user gnip_admin --password <CLICKHOUSE_ADMIN_PASSWORD> `
-  -q "SELECT country_name, sum(events) FROM gnip.v_events_15m GROUP BY 1 ORDER BY 2 DESC LIMIT 10"
-```
-
-To change the dashboard, edit `superset/build_bundle.py` and run `docker compose run --rm superset-init` (re-import updates the same objects). Changes made only in the UI are lost on a reset.
-
-End-to-end test from an empty state (files → producer → Kafka → Bronze → ref seed → Silver → Gold in MinIO → ClickHouse → Superset, plus restart, re-send and deduplication checks; 43 checks). **It deletes the Kafka, MinIO, catalog, ClickHouse and Superset volumes first; `data/raw` is never touched.** Expected counts are computed from `data/raw`. It ends with PASS/FAIL, exit code 0/1, and leaves the stack running:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1          # asks before deleting
-powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1 -Yes     # no prompt; options: -Speed 300 -TimeoutSec 300
-```
-
-UIs (localhost only):
-- Spark master: http://localhost:8080
-- Spark worker: http://localhost:8081
-- Spark driver (while a job runs): http://localhost:4040
-- Bronze job (Structured Streaming tab): http://localhost:4041
-- Silver job: http://localhost:4042
-- Gold job: http://localhost:4043
-- MinIO console: http://localhost:9001 (root login from `.env`)
-- **Superset dashboards: http://localhost:8088** (login `SUPERSET_ADMIN_USER` / `SUPERSET_ADMIN_PASSWORD` from `.env`), dashboard *GDELT global news: live overview*
-- ClickHouse SQL console: http://localhost:8123/play (user `gnip_admin`, or the read-only `superset` user)
-- Iceberg catalog API: http://localhost:8181/v1/config
+**Later starts** (volumes kept): `docker compose up -d --wait` brings everything back, and the jobs resume from their checkpoints.
 
 ## Demo from scratch
 
@@ -135,13 +52,47 @@ python -m ingestion.ingestion_scheduler --limit-batches 864 --speed 3600
 python -m ingestion.ingestion_scheduler --speed 180
 ```
 
-To verify the whole chain instead, run the e2e test. It does steps 1–3, streams everything in `data/raw` and runs 43 checks (allow about 30-40 minutes for ten days of data):
+Repeating the live part requires either a reset (steps 1–5) or new days downloaded. Re-sending with `--force` is deduplicated by Silver, so the dashboard does not change.
+
+## End-to-end test
+
+`scripts/e2e_test.ps1` checks the whole chain from an empty state: files → producer → Kafka → Bronze → ref seed → Silver → Gold in MinIO → ClickHouse → Superset, then a restart, a ledger re-run and a full re-send (deduplication). 43 checks; expected counts are computed from `data/raw`. **It deletes the Kafka, MinIO, catalog, ClickHouse and Superset volumes first; `data/raw` is never touched.** It ends with PASS/FAIL (exit code 0/1) and leaves the stack running with all data loaded.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1 -Yes -Speed 3600 -TimeoutSec 2400   # -Speed 0 = unpaced
+powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1                                      # asks before deleting
+powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1 -Yes -Speed 3600 -TimeoutSec 2400   # ten days: 30-40 min
 ```
 
-Repeating the live part requires either a reset (steps 1–5) or new days downloaded. Re-sending with `--force` is deduplicated by Silver, so the dashboard does not change.
+`-Speed` is the producer's `--speed` (`0` = unpaced); `-TimeoutSec` is the longest wait for the jobs to catch up.
+
+## Operating individual services
+
+| Task | Command |
+|---|---|
+| Download GDELT batches (skips existing files, checks each zip; `--translation` adds translated events) | `python -m ingestion.file_downloader --start 2026-01-11 --end 2026-01-31T23:45` |
+| Stream `data/raw` to Kafka: unpaced / GDELT time × 180 / fixed rate | `python -m ingestion.ingestion_scheduler` · `--speed 180` · `--rate 2000` |
+| Message counts per topic | `python -m ingestion.topics describe` |
+| Start / stop / follow a streaming job (`spark-bronze`, `spark-silver`, `spark-gold`) | `docker compose up -d spark-gold` · `docker compose stop spark-gold` · `docker logs -f gnip-spark-gold` |
+| Re-seed the reference tables after changing `data/lookups` (then restart Silver) | `docker compose run --rm spark-ref-seed` |
+| Query the lakehouse with Spark SQL | `docker exec gnip-spark-master /opt/spark/bin/spark-sql --conf spark.cores.max=1 -e "SELECT count(*) FROM lakehouse.silver.events"` |
+| Query ClickHouse | `docker exec gnip-clickhouse clickhouse client --user gnip_admin --password <CLICKHOUSE_ADMIN_PASSWORD> -q "SELECT ..."` |
+| Re-import the dashboard after editing `superset/build_bundle.py` (overwrites UI-only changes) | `docker compose run --rm superset-init` |
+| Recovery: copy Gold Iceberg → ClickHouse (e.g. after losing its volume; safe to re-run) | `docker compose run --rm spark-serving-reload` |
+| Spark ↔ Iceberg ↔ MinIO ↔ Kafka connectivity check | `docker exec gnip-spark-master /opt/spark/bin/spark-submit /opt/app/streaming/jobs/smoke_test.py --cleanup` |
+| Spark transformation tests (inside the Spark image) | `docker compose run --rm --no-deps spark-master python3 -m pytest -q /opt/app/tests/streaming` |
+
+`--speed` follows GDELT's own timeline (busy batches stream faster, missing batches become gaps); `--rate` gives a flat throughput for stress tests. Records are sent one at a time, and the event timestamps are never modified.
+
+How the pieces connect: the Gold job writes every micro-batch to its Gold Iceberg table **and** to ClickHouse, retry-safe on both sides ([streaming/serving.py](streaming/serving.py)). Superset reads ClickHouse with a read-only user; its connection, datasets, charts and dashboard are imported at start-up from [superset/build_bundle.py](superset/build_bundle.py). The ClickHouse schema ([storage/clickhouse/schema.sql](storage/clickhouse/schema.sql)) is applied on every `up` by the one-shot `clickhouse-schema` service.
+
+## UIs (localhost only)
+
+- **Superset dashboards: http://localhost:8088** (login `SUPERSET_ADMIN_USER` / `SUPERSET_ADMIN_PASSWORD` from `.env`), dashboard *GDELT global news: live overview*
+- Spark jobs (Structured Streaming tab): Bronze http://localhost:4041 · Silver http://localhost:4042 · Gold http://localhost:4043
+- Spark master http://localhost:8080 · worker http://localhost:8081 · ad-hoc driver http://localhost:4040
+- ClickHouse SQL console: http://localhost:8123/play (user `gnip_admin`, or the read-only `superset` user)
+- MinIO console: http://localhost:9001 (root login from `.env`)
+- Iceberg catalog API: http://localhost:8181/v1/config
 
 ## Ingestion contract
 

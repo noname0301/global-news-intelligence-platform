@@ -1,14 +1,19 @@
-"""Helpers shared by the Spark jobs: table creation, progress logging, query supervision."""
+"""Helpers shared by the Spark jobs: table creation, job options and triggers, progress logging,
+query supervision."""
 from __future__ import annotations
 
+import argparse
 import json
 import logging
+import time
 
 from pyspark.sql import Column, DataFrame, SparkSession
-from pyspark.sql.streaming import StreamingQuery, StreamingQueryListener
+from pyspark.sql.streaming import DataStreamWriter, StreamingQuery, StreamingQueryListener
 from pyspark.sql.types import StructField, StructType
 
 log = logging.getLogger("gnip")
+
+CHECKPOINT_ROOT = "s3a://gnip-lakehouse/checkpoints"
 
 TABLE_PROPERTIES = {
     "format-version": "2",
@@ -38,6 +43,50 @@ def ensure_table(spark: SparkSession, table: str, df: DataFrame, partitioned_by:
     writer.create()
     log.info("created table %s", table)
 
+
+# ---------------------------------------------------------------------------
+# Streaming job options, triggers and start-up (same for Bronze, Silver and Gold)
+# ---------------------------------------------------------------------------
+
+def add_streaming_args(ap: argparse.ArgumentParser) -> None:
+    """Options every streaming job has."""
+    ap.add_argument("--checkpoint-root", default=CHECKPOINT_ROOT)
+    ap.add_argument("--trigger", default="10 seconds", help="micro-batch interval in live mode")
+    ap.add_argument("--available-now", action="store_true", help="process everything available, then exit")
+
+
+def with_trigger(writer: DataStreamWriter, args: argparse.Namespace) -> DataStreamWriter:
+    return writer.trigger(availableNow=True) if args.available_now else writer.trigger(processingTime=args.trigger)
+
+
+def trigger_description(args: argparse.Namespace) -> str:
+    return "available-now" if args.available_now else f"trigger every {args.trigger}"
+
+
+def start_iceberg_append(name: str, df: DataFrame, table: str, args: argparse.Namespace) -> StreamingQuery:
+    """Append a stream to an Iceberg table with Iceberg's streaming sink (exactly-once per epoch)."""
+    writer = (df.writeStream.format("iceberg").outputMode("append").queryName(name)
+              .option("checkpointLocation", f"{args.checkpoint_root}/{name}")
+              .option("fanout-enabled", "true"))   # no per-batch sort needed to write partitions
+    return with_trigger(writer, args).toTable(table)
+
+
+def wait_for_tables(spark: SparkSession, tables: list[str], producer: str, minutes: int = 5) -> None:
+    """Upstream jobs create their tables when they first start; a downstream job may start at the
+    same time, so it waits instead of failing."""
+    missing = list(tables)
+    for _ in range(minutes * 12):
+        missing = [t for t in tables if not spark.catalog.tableExists(t)]
+        if not missing:
+            return
+        log.info("waiting for %s", ", ".join(missing))
+        time.sleep(5)
+    raise RuntimeError(f"tables did not appear within {minutes} minutes: {missing} (is {producer} running?)")
+
+
+# ---------------------------------------------------------------------------
+# Progress logging and supervision
+# ---------------------------------------------------------------------------
 
 class ProgressLogger(StreamingQueryListener):
     """One log line per micro-batch: rows in, throughput, duration, watermark, state rows."""

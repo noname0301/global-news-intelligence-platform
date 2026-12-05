@@ -7,7 +7,8 @@ import pytest
 pytest.importorskip("pyspark")
 
 from sample_rows import FIGHT, bronze, line  # noqa: E402
-from streaming.gold_pipeline import data_quality_15m, events_15m, events_hourly_sliding, weighted_mean  # noqa: E402
+from streaming.aggregations import weighted_mean  # noqa: E402
+from streaming.gold_pipeline import data_quality_15m, events_15m, events_hourly_sliding  # noqa: E402
 from streaming.silver_pipeline import quarantine, silver_events  # noqa: E402
 
 

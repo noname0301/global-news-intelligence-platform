@@ -56,7 +56,7 @@ class Ledger:
 
     def mark(self, sf: SourceFile, digest: str, published: int, dlq: int, seconds: float) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        rec = {"file": sf.path.name, "sha256": digest, "feed": sf.feed, "source_set": sf.source_set,
+        rec = {"file": sf.path.name, "sha256": digest, "feed": config.FEED, "source_set": sf.source_set,
                "batch_ts": sf.batch_ts, "published": published, "dlq": dlq, "seconds": round(seconds, 3),
                "completed_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         with self.path.open("a", encoding="utf-8") as fh:
@@ -71,11 +71,11 @@ def publish_file(producer: GdeltProducer, sf: SourceFile, messages: list[Message
     raw = dlq = 0
     for msg in messages:
         pacer.before_send()
-        if msg.topic_feed == "dlq":
+        if msg.dlq:
             producer.send(config.TOPIC_DLQ, msg.key, msg.value)
             dlq += 1
         else:
-            producer.send(config.FEED_TOPICS[msg.topic_feed], msg.key, msg.value)
+            producer.send(config.TOPIC_EVENTS, msg.key, msg.value)
             raw += 1
     remaining = producer.flush()
     if remaining or producer.failed:
@@ -123,7 +123,7 @@ def run(source_dir: Path, bootstrap: str, ledger_path: Path, rate: float | None,
             totals["files"] += 1
             totals["published"] += raw
             totals["dlq"] += dlq
-            log.info("batch=%s %-9s %-12s published=%d dlq=%d (%.2fs, %.0f msg/s)", batch_ts, sf.feed,
+            log.info("batch=%s %-12s published=%d dlq=%d (%.2fs, %.0f msg/s)", batch_ts,
                      sf.source_set, raw, dlq, elapsed, (raw + dlq) / elapsed if elapsed else 0)
         if pacer.mode == "speed" and pacer.max_lag > 1.0:
             log.warning("batch=%s ran up to %.1fs behind schedule; lower --speed to keep up",

@@ -46,4 +46,4 @@ def bronze(spark, *lines, raw_values=(), batch_ts="20260101000000"):
               for i, ln in enumerate(lines)] + list(raw_values)
     rows = [(b"k", bytearray(v), "gdelt.events.raw", 0, i, datetime(2026, 12, 5, 3, 10, 55))
             for i, v in enumerate(values)]
-    return to_bronze(spark.createDataFrame(rows, KAFKA_SCHEMA), "events")
+    return to_bronze(spark.createDataFrame(rows, KAFKA_SCHEMA))

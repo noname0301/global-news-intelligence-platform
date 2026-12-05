@@ -1,10 +1,13 @@
-"""Exploratory data analysis of one GDELT 2.0 15-minute batch (Events + Mentions).
+"""Exploratory data analysis of one GDELT 2.0 15-minute batch (Events).
 
 Usage (from project root):
     python eda/eda_gdelt.py [--raw data/raw] [--stamp 20260101000000]
 
 Reads raw files read-only; prints a text report to stdout.
-Column order follows the GDELT 2.0 Event / Mentions codebooks (data/schema).
+Column order follows the GDELT 2.0 Event codebook (data/schema).
+
+The original run also analysed the Mentions file of the same batch; Mentions were later dropped from
+the project scope and that code removed. Its results remain in eda/eda_output.txt and EDA_SUMMARY.md.
 """
 from __future__ import annotations
 
@@ -32,14 +35,7 @@ EVENT_COLS = (
 )
 assert len(EVENT_COLS) == 61
 
-MENTION_COLS = [
-    "GlobalEventID", "EventTimeDate", "MentionTimeDate", "MentionType", "MentionSourceName",
-    "MentionIdentifier", "SentenceID", "Actor1CharOffset", "Actor2CharOffset", "ActionCharOffset",
-    "InRawText", "Confidence", "MentionDocLen", "MentionDocTone", "MentionDocTranslationInfo", "Extras",
-]
-
 QUAD = {1: "Verbal Cooperation", 2: "Material Cooperation", 3: "Verbal Conflict", 4: "Material Conflict"}
-MENTION_TYPE = {1: "WEB", 2: "CITATIONONLY", 3: "CORE", 4: "DTIC", 5: "JSTOR", 6: "NONTEXTUALSOURCE"}
 CAMEO_ROOT = {
     "01": "Make public statement", "02": "Appeal", "03": "Express intent to cooperate", "04": "Consult",
     "05": "Engage in diplomatic cooperation", "06": "Engage in material cooperation", "07": "Provide aid",
@@ -184,96 +180,6 @@ def eda_events(ev: pd.DataFrame) -> None:
     print("Top domains:", dom.value_counts().head(10).to_dict())
 
 
-def eda_mentions(me: pd.DataFrame) -> None:
-    n = len(me)
-    h(f"MENTIONS: {n:,} rows x {me.shape[1]} cols")
-    with pd.option_context("display.width", 200, "display.max_colwidth", 45):
-        print(null_profile(me).to_string())
-    to_num(me, ["GlobalEventID", "MentionType", "SentenceID", "Actor1CharOffset", "Actor2CharOffset",
-                "ActionCharOffset", "InRawText", "Confidence", "MentionDocLen", "MentionDocTone"])
-
-    h("Timing")
-    print("MentionTimeDate distinct:", me.MentionTimeDate.value_counts().to_dict())
-    lag_h = (ts(me.MentionTimeDate) - ts(me.EventTimeDate)).dt.total_seconds() / 3600
-    print("Mentions of events first recorded in this same batch (lag 0):", pct((lag_h == 0).sum(), n))
-    bins = [-1, 0, 1, 24, 24 * 7, 24 * 30, 24 * 366, 1e9]
-    labels = ["0 (new)", "<=1h", "1-24h", "1-7d", "7-30d", "30d-1y", ">1y"]
-    print("Lag MentionTimeDate - EventTimeDate:\n",
-          pd.cut(lag_h, bins=bins, labels=labels).value_counts(sort=False).to_string())
-    print("Oldest EventTimeDate:", me.EventTimeDate.min())
-
-    h("Sources")
-    print("MentionType:", me.MentionType.map(MENTION_TYPE).value_counts().to_dict())
-    print("Distinct MentionSourceName:", me.MentionSourceName.nunique(),
-          "| numeric-looking source names:", int(me.MentionSourceName.fillna("").str.fullmatch(r"\d+").sum()))
-    print("Top sources:", me.MentionSourceName.value_counts().head(15).to_dict())
-    print("Distinct MentionIdentifier (documents):", me.MentionIdentifier.nunique())
-    print("Mentions per document:", me.groupby("MentionIdentifier").size().describe().round(2).to_dict())
-    print("Duplicate (GlobalEventID, MentionIdentifier):",
-          pct(me.duplicated(["GlobalEventID", "MentionIdentifier"]).sum(), n),
-          "| duplicate (ID, doc, SentenceID, offsets):",
-          pct(me.duplicated(["GlobalEventID", "MentionIdentifier", "SentenceID", "ActionCharOffset"]).sum(), n))
-
-    h("Position / quality / tone")
-    print(me[["SentenceID", "Actor1CharOffset", "Actor2CharOffset", "ActionCharOffset", "Confidence",
-              "MentionDocLen", "MentionDocTone"]].describe(percentiles=[.25, .5, .75, .9]).round(2).to_string())
-    for c in ["Actor1CharOffset", "Actor2CharOffset", "ActionCharOffset"]:
-        print(f"{c} == -1 (actor/action absent):", pct((me[c] == -1).sum(), n))
-    print("InRawText:", me.InRawText.value_counts().to_dict())
-    print("Confidence values:", me.Confidence.value_counts().sort_index().to_dict())
-    print("Confidence by InRawText:", me.groupby("InRawText").Confidence.mean().round(1).to_dict())
-    print("Offset beyond MentionDocLen:", int((me.ActionCharOffset > me.MentionDocLen).sum()))
-
-    h("Translation provenance")
-    tr = me.MentionDocTranslationInfo.notna()
-    print("Translated mentions:", pct(tr.sum(), n))
-    langs = me.MentionDocTranslationInfo.dropna().str.extract(r"srclc:(\w+)")[0]
-    print("Source languages:", langs.value_counts().head(15).to_dict())
-    print("Extras non-null:", int(me.Extras.notna().sum()))
-
-
-def eda_join(ev: pd.DataFrame, me: pd.DataFrame) -> None:
-    h("EVENTS <-> MENTIONS relationship")
-    ev_ids, me_ids = set(ev.GlobalEventID), set(me.GlobalEventID)
-    print("Distinct events in mentions:", len(me_ids))
-    print("Mention event IDs found in this events batch:", pct(len(me_ids & ev_ids), len(me_ids)))
-    print("Mentions rows whose event is in this batch:", pct(me.GlobalEventID.isin(ev_ids).sum(), len(me)))
-    print("Events in this batch with >=1 mention row:", pct(len(ev_ids & me_ids), len(ev_ids)))
-    new = me[me.EventTimeDate == me.MentionTimeDate]
-    print("New-event mentions whose ID is NOT in events batch (orphans):", int((~new.GlobalEventID.isin(ev_ids)).sum()))
-    old = me[me.EventTimeDate != me.MentionTimeDate]
-    print("Re-mentions of older events found in this events batch:", int(old.GlobalEventID.isin(ev_ids).sum()))
-
-    agg = me.groupby("GlobalEventID").agg(
-        mention_rows=("MentionIdentifier", "size"), docs=("MentionIdentifier", "nunique"),
-        sources=("MentionSourceName", "nunique"), mean_doc_tone=("MentionDocTone", "mean"),
-        mean_conf=("Confidence", "mean")).reset_index()
-    j = ev.merge(agg, on="GlobalEventID", how="inner")
-    print(f"Joined events: {len(j):,}")
-    print("NumArticles == distinct docs in mentions:", pct((j.NumArticles == j.docs).sum(), len(j)))
-    print("NumSources == distinct sources in mentions:", pct((j.NumSources == j.sources).sum(), len(j)))
-    print("NumMentions == mention rows:", pct((j.NumMentions == j.mention_rows).sum(), len(j)))
-    print("|AvgTone - mean(MentionDocTone)| < 0.01:", pct(((j.AvgTone - j.mean_doc_tone).abs() < 0.01).sum(), len(j)))
-    print("SOURCEURL appears among event's MentionIdentifiers:",
-          pct(ev.merge(me[["GlobalEventID", "MentionIdentifier"]], left_on=["GlobalEventID", "SOURCEURL"],
-                       right_on=["GlobalEventID", "MentionIdentifier"]).GlobalEventID.nunique(), len(j)))
-    print("Mention rows per event:", agg.mention_rows.describe().round(2).to_dict())
-
-    # Source co-coverage network (sources linked by covering the same event) -> GraphFrames candidate
-    pairs = me[["GlobalEventID", "MentionSourceName"]].drop_duplicates()
-    e = pairs.merge(pairs, on="GlobalEventID")
-    e = e[e.MentionSourceName_x < e.MentionSourceName_y]
-    print("Source co-coverage edges (distinct source pairs):", e[["MentionSourceName_x", "MentionSourceName_y"]]
-          .drop_duplicates().shape[0])
-    print("Top co-covering source pairs:\n", e.groupby(["MentionSourceName_x", "MentionSourceName_y"]).size()
-          .sort_values(ascending=False).head(8).to_string())
-
-    # Media attention by quad class using mentions (cross-table metric)
-    jm = me.merge(ev[["GlobalEventID", "QuadClass", "EventRootCode", "ActionGeo_CountryCode"]], on="GlobalEventID")
-    print("\nMentions joined to event attributes:", len(jm))
-    print("Mention-level doc tone by QuadClass:", jm.groupby(jm.QuadClass.map(QUAD)).MentionDocTone.mean().round(2).to_dict())
-
-
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--raw", default="data/raw")
@@ -282,15 +188,6 @@ def main() -> None:
     raw = Path(a.raw)
     ev = read_tsv(raw / f"{a.stamp}.export.CSV", EVENT_COLS)
     eda_events(ev)
-    # Mentions were dropped from the project scope and their raw files deleted. The Mentions
-    # sections below still run if a mentions file is present (historical analysis).
-    mentions_path = raw / f"{a.stamp}.mentions.CSV"
-    if mentions_path.exists():
-        me = read_tsv(mentions_path, MENTION_COLS)
-        eda_mentions(me)
-        eda_join(ev, me)
-    else:
-        h("MENTIONS: skipped (out of scope; no mentions file)")
 
 
 if __name__ == "__main__":

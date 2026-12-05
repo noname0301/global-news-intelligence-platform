@@ -30,13 +30,30 @@ log = logging.getLogger("serving")
 QUERY_ID_PROPERTY = "gnip.query-id"
 BATCH_ID_PROPERTY = "gnip.batch-id"
 
-# Gold Iceberg table -> (ClickHouse table, key columns whose NULL is stored as '')
-SERVING_TABLES: dict[str, tuple[str, list[str]]] = {
-    "lakehouse.gold.events_15m": ("events_15m", ["country_iso3"]),
-    "lakehouse.gold.events_hourly_sliding": ("events_hourly_sliding", ["country_iso3"]),
-    "lakehouse.gold.data_quality_15m": ("data_quality_15m", ["code"]),
-    "lakehouse.gold.daily_by_event_date_wm": ("daily_by_event_date_wm", ["country_iso3"]),
+@dataclass(frozen=True)
+class ServedTable:
+    clickhouse: str                # table in the ClickHouse `gnip` database
+    null_keys: tuple[str, ...]     # key columns whose NULL is stored as '' (sort keys aren't Nullable)
+    date_column: str               # chunks the reload job (serving_reload.py) by day
+
+
+# The one registry of Gold tables served by ClickHouse: used by the live sinks (GoldSink, G3's sink)
+# and by the recovery reload. A new served Gold table is added here and in storage/clickhouse/schema.sql.
+SERVED_TABLES: dict[str, ServedTable] = {
+    "lakehouse.gold.events_15m": ServedTable("events_15m", ("country_iso3",), "window_start"),
+    "lakehouse.gold.events_hourly_sliding": ServedTable("events_hourly_sliding", ("country_iso3",), "window_start"),
+    "lakehouse.gold.data_quality_15m": ServedTable("data_quality_15m", ("code",), "window_start"),
+    "lakehouse.gold.daily_by_event_date": ServedTable("daily_by_event_date", ("country_iso3", "event_root_code"),
+                                                      "event_date"),
+    "lakehouse.gold.top_countries_daily": ServedTable("top_countries_daily", (), "event_date"),
+    "lakehouse.gold.daily_by_event_date_wm": ServedTable("daily_by_event_date_wm", ("country_iso3",), "event_date"),
 }
+
+
+def served(gold_table: str) -> ServedTable:
+    if gold_table not in SERVED_TABLES:
+        raise ValueError(f"no ClickHouse table registered for {gold_table} (SERVED_TABLES in serving.py)")
+    return SERVED_TABLES[gold_table]
 DIM_COUNTRY_SOURCE = "lakehouse.ref.iso_countries"
 
 
@@ -87,6 +104,12 @@ def to_rows(pdf: pd.DataFrame, key_columns: list[str]) -> list[list]:
             out[c] = s.dt.tz_localize("UTC") if s.dt.tz is None else s.dt.tz_convert("UTC")
     out = out.astype(object).where(out.notna(), None)
     return [list(r) for r in out.itertuples(index=False, name=None)]
+
+
+def insert_served(cfg: ClickHouseConfig, gold_table: str, pdf: pd.DataFrame) -> None:
+    """Insert rows of a Gold table into its registered ClickHouse table."""
+    t = served(gold_table)
+    insert(cfg, t.clickhouse, pdf, list(t.null_keys))
 
 
 def insert(cfg: ClickHouseConfig, table: str, pdf: pd.DataFrame, key_columns: list[str],
@@ -147,9 +170,8 @@ class GoldSink:
     def __init__(self, table: str, serving: ClickHouseConfig | None):
         self.table = table
         self.serving = serving
-        self.ch_table, self.key_columns = SERVING_TABLES.get(table, (None, []))
-        if serving and not self.ch_table:
-            raise ValueError(f"no ClickHouse table mapped for {table}")
+        if serving:
+            served(table)   # fail at start-up, not at the first batch, if the table isn't registered
 
     def __call__(self, batch_df: DataFrame, batch_id: int) -> None:
         spark = batch_df.sparkSession
@@ -164,8 +186,7 @@ class GoldSink:
             iceberg_append_once(batch_df, self.table, query_id, batch_id)
             if self.serving:
                 pdf = batch_df.toPandas()
-                insert(self.serving, self.ch_table, pdf, self.key_columns)
-                log.info("%s batch %s: %d rows -> Iceberg + ClickHouse %s",
-                         self.table, batch_id, len(pdf), self.ch_table)
+                insert_served(self.serving, self.table, pdf)
+                log.info("%s batch %s: %d rows -> Iceberg + ClickHouse", self.table, batch_id, len(pdf))
         finally:
             batch_df.unpersist()

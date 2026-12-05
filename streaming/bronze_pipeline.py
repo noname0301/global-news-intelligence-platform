@@ -4,8 +4,8 @@
     spark-submit /opt/app/streaming/bronze_pipeline.py --available-now      # process the backlog, then exit
     spark-submit /opt/app/streaming/bronze_pipeline.py --max-offsets 50000  # cap rows per micro-batch
 
-One Spark application runs one streaming query per feed (scope: Events only), each with its own
-checkpoint on MinIO. Bronze is lossless:
+One Spark application, one streaming query (scope: Events only), checkpoint on MinIO. Bronze is
+lossless:
 - Every GDELT field is kept as a STRING exactly as in the source line (empty stays ""), so the
   original line is reproducible with concat_ws('\\t', <columns>). Typing and nulls are Silver's job.
 - Messages that cannot be parsed (bad JSON, wrong field count, feed mismatch) are kept with
@@ -25,18 +25,22 @@ import sys
 from pyspark.sql import Column, DataFrame, SparkSession, functions as F
 from pyspark.sql.streaming import StreamingQuery
 
-from streaming.common import ProgressLogger, await_queries, ensure_table, setup_logging
-from streaming.schemas.gdelt import ENVELOPE_SCHEMA, FEED_COLUMNS
+from streaming.common import (ProgressLogger, add_streaming_args, await_queries, ensure_table, setup_logging,
+                              start_iceberg_append, trigger_description)
+from streaming.schemas.gdelt import ENVELOPE_SCHEMA, EVENT_COLUMNS
 
 log = logging.getLogger("bronze")
 
-TOPICS = {"events": "gdelt.events.raw"}
+TOPIC = "gdelt.events.raw"
+FEED = "events"                    # the envelope's "feed" value (message contract v1)
 NAMESPACE = "lakehouse.bronze"
+TABLE = f"{NAMESPACE}.events"
+QUERY = "bronze_events"            # also the checkpoint folder name: keep it stable
 
 
-def to_bronze(kafka_df: DataFrame, feed: str) -> DataFrame:
+def to_bronze(kafka_df: DataFrame) -> DataFrame:
     """Turn Kafka source rows (key, value, topic, partition, offset, timestamp) into Bronze rows."""
-    columns = FEED_COLUMNS[feed]
+    columns = EVENT_COLUMNS
     value = F.col("value").cast("string")
     df = kafka_df.select(
         value.alias("_value"),
@@ -48,7 +52,7 @@ def to_bronze(kafka_df: DataFrame, feed: str) -> DataFrame:
     parse_ok: Column = (
         F.col("env.raw").isNotNull()
         & (F.size("_fields") == len(columns))
-        & (F.col("env.feed") == F.lit(feed))
+        & (F.col("env.feed") == F.lit(FEED))
     )
     df = df.withColumn("_parse_ok", F.coalesce(parse_ok, F.lit(False)))
 
@@ -71,52 +75,35 @@ def to_bronze(kafka_df: DataFrame, feed: str) -> DataFrame:
     return df.select(*gdelt, *meta)
 
 
-def start_query(spark: SparkSession, feed: str, args: argparse.Namespace) -> StreamingQuery:
-    table = f"{NAMESPACE}.{feed}"
+def start_query(spark: SparkSession, args: argparse.Namespace) -> StreamingQuery:
     source = (spark.readStream.format("kafka")
               .option("kafka.bootstrap.servers", args.bootstrap)
-              .option("subscribe", TOPICS[feed])
+              .option("subscribe", TOPIC)
               .option("startingOffsets", args.starting_offsets)  # only used when no checkpoint exists
               .option("failOnDataLoss", "true"))
     if args.max_offsets:
         source = source.option("maxOffsetsPerTrigger", args.max_offsets)
-    bronze = to_bronze(source.load(), feed)
-    ensure_table(spark, table, bronze, [F.days("_batch_ts")])  # partitioned by day of the GDELT batch
-
-    writer = (bronze.writeStream.format("iceberg").outputMode("append")
-              .queryName(f"bronze_{feed}")
-              .option("checkpointLocation", f"{args.checkpoint_root}/bronze_{feed}")
-              .option("fanout-enabled", "true"))  # no per-batch sort needed to write partitions
-    writer = writer.trigger(availableNow=True) if args.available_now \
-        else writer.trigger(processingTime=args.trigger)
-    return writer.toTable(table)
+    bronze = to_bronze(source.load())
+    ensure_table(spark, TABLE, bronze, [F.days("_batch_ts")])  # partitioned by day of the GDELT batch
+    return start_iceberg_append(QUERY, bronze, TABLE, args)
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--feeds", default="events")
     ap.add_argument("--bootstrap", default="kafka:29092")
-    ap.add_argument("--checkpoint-root", default="s3a://gnip-lakehouse/checkpoints")
-    ap.add_argument("--trigger", default="10 seconds", help="micro-batch interval in live mode")
-    ap.add_argument("--available-now", action="store_true", help="process everything available, then exit")
+    add_streaming_args(ap)
     ap.add_argument("--max-offsets", type=int, default=None, help="maxOffsetsPerTrigger (rows per micro-batch)")
     ap.add_argument("--starting-offsets", default="earliest", choices=["earliest", "latest"])
     args = ap.parse_args(argv)
     setup_logging()
-
-    feeds = [f.strip() for f in args.feeds.split(",") if f.strip()]
-    unknown = set(feeds) - set(TOPICS)
-    if unknown:
-        ap.error(f"unknown feeds: {sorted(unknown)}")
 
     spark = SparkSession.builder.appName("gnip-bronze").getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
     spark.streams.addListener(ProgressLogger())
     spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {NAMESPACE}")
 
-    queries = [start_query(spark, feed, args) for feed in feeds]
-    log.info("started %d queries (%s)", len(queries),
-             "available-now" if args.available_now else f"trigger every {args.trigger}")
+    queries = [start_query(spark, args)]
+    log.info("started %d queries (%s)", len(queries), trigger_description(args))
 
     rc = await_queries(spark, queries, args.available_now)
     spark.stop()
