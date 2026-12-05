@@ -147,6 +147,26 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 - Partitioning: `days(DATEADDED)` on Silver and Gold; `bucket(N, GlobalEventID)` on Silver events and mentions for the join. Never partition by actor or event ID directly.
 - Latency budget: each hop adds its trigger interval plus the Iceberg commit (about 10 s each). Measure end-to-end latency and report it.
 
+## Late-data scenarios (for the Silver and Gold design and the demo)
+
+`DATEADDED` advances in fixed 15-minute steps; it is when GDELT recorded the event, in effect its arrival time. Real lateness comes from the other time dimensions in the data, and controlled lateness from the replay producer.
+
+| # | Scenario | Source of lateness | Technique shown | Needs |
+|---|---|---|---|---|
+| 1 | Daily totals by event date (`Day`) with a 1-day vs 7-day watermark | **Natural:** reports about past events keep arriving (EDA: 98.3% same day, ~1% 1–7 days late, 1% a year late) | Watermark trade-off: completeness vs freshness vs state size, with measured % of rows dropped per watermark length | Multi-day data |
+| 2 | Gold upsert (`MERGE` in `foreachBatch`) of totals by event date | Natural, as #1 | Accepting arbitrarily late data without streaming state; earlier days' totals keep rising | Multi-day data |
+| 3 | Events ⋈ mentions with a time limit (e.g. mentions within 24 h of `EventTimeDate`) | **Natural:** mentions arrive in later batches, sometimes months later (0.7% in the single-batch sample, far more across days) | Stream-stream join, watermarks on both sides, join state growing and shrinking; story-longevity metrics (mentions in first 1 h / 24 h / 7 d) | Several days of data |
+| 4 | Inject a batch 2 h late (producer holds it back, then publishes it) | **Controlled** | Rows dropped by a 30-min watermark vs kept by a 3-h watermark, side by side | Live producer controls |
+| 5 | Resend a batch | **Controlled** | Deduplication within the watermark (`dropDuplicatesWithinWatermark`) | Live producer controls |
+| 6 | Publish mentions 1 h behind events | **Controlled** | Join robustness when one input stream lags the other | Producer option |
+
+**Making it visible:**
+- Spark reports the current `watermark` and `numRowsDroppedByWatermark` for each micro-batch. Show them in the Spark UI and Grafana.
+- Compare output modes: `update` revises a window as late rows arrive; `append` writes a window once, after the watermark passes it.
+- Silver flags rows whose `Day` is more than N days before `DATEADDED` (`is_late`) and keeps them in a dedicated table or path. Spark does not return the rows it drops, so this makes them inspectable.
+
+**Design implications:** Silver keeps `Day`, `DATEADDED`, `EventTimeDate` and `MentionTimeDate` as proper timestamps. Gold has two kinds of table: closed windows on `DATEADDED` (append) and upserted totals by event date (`MERGE`).
+
 ## Decisions affecting later stages
 
 - **30 GB data requirement** (from the course; not stated in `milestone_project_guidelines.md`). Measured uncompressed sizes per day (96 batches) are about 50–165 MB for English events and 45–130 MB for English mentions. All four Events/Mentions feeds together give about 170–360 MB/day. GKG would be 1.3–4 GB/day. **Plan:** Events + Mentions from both the English and translated feeds over about 4–6 months. Confirm whether "30 GB" means raw, zipped or stored Parquet size.
@@ -162,10 +182,12 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 
 - [ ] **Producer partitioner:** consider `"partitioner": "murmur2_random"` so keys map to the same partitions as Java Kafka clients do. The current default, `consistent_random` (CRC32), only matters if a Java producer is added.
 - [x] **Version set for Spark, Scala, Iceberg runtime and S3 bundle:** pinned and verified in stage 2.
-- [ ] **Iceberg catalog:** the lightweight Iceberg REST catalog is in use for development (stage 2). The architecture lists Polaris only as an example; record this choice in the report.
+- [ ] **Iceberg catalog:** the Iceberg REST reference server (`iceberg-rest-fixture`) is in use for development. It has no authentication or access control. **Plan:** switch to Apache Polaris (with Postgres) in the Kubernetes stage and use its role-based access control for the Security & Governance lesson.
+  - Spark jobs won't change, because the catalog name `lakehouse` stays the same; only the catalog settings in `spark-defaults.conf` and a bootstrap script are added.
+  - Move tables by `register_table`, or by replaying from Kafka (the Kappa way).
+  - With MinIO, either turn off Polaris's credential vending or configure MinIO's STS.
 - [ ] **NoSQL requirement:** confirm with the instructor whether ClickHouse counts. The architecture document already flags this.
 - [ ] **Data download:** GDELT has missing batches (seen while sampling). The backfill downloader must log the gaps and keep going.
-- [ ] **Git:** stage 1 work is not committed yet.
 
 ## Next step: stage 3, the Bronze streaming job
 
