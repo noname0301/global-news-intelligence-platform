@@ -75,7 +75,8 @@ services:
       # Topics are created explicitly (python -m ingestion.topics create)
       # so partitions/retention are deliberate, not defaults.
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
-      # Allow large-ish messages (GKG rows later can be tens of KB).
+      # Largest record batch the broker accepts. An Events message is < 1 KB, but the producer
+      # batches up to 1 MB (batch.size), so 2 MB leaves headroom above the 1 MB default.
       KAFKA_MESSAGE_MAX_BYTES: 2097152
 
       KAFKA_LOG_DIRS: /var/lib/kafka/data
@@ -270,7 +271,8 @@ services:
     ports:
       - "127.0.0.1:4042:4040"   # this job's Spark UI
 
-  # Gold streaming job: silver.* -> gold.* (closed windows, append). Window state in RocksDB.
+  # Gold streaming job: silver.* -> gold.*. Closed windows are appended (G1, G2, G4, G8; window
+  # state in RocksDB); totals by event date are merged (G3, MERGE).
   # Each micro-batch is written to the Gold Iceberg table and to the ClickHouse serving copy.
   spark-gold:
     <<: *spark-common
@@ -307,14 +309,15 @@ services:
     depends_on:
       spark-worker:
         condition: service_started
-      clickhouse:
-        condition: service_healthy
+      clickhouse-schema:
+        condition: service_completed_successfully
     environment:
       <<: [*lakehouse-s3-env, *clickhouse-writer-env]
 
   # ---------------------------------------------------------------------------
   # Serving: ClickHouse holds a query-optimised copy of the Gold tables for dashboards.
-  # Schema and users are created on first start (empty volume) by storage/clickhouse/init.
+  # Users are created on first start (empty volume) by storage/clickhouse/init; the schema is
+  # applied on every `up` by the clickhouse-schema service below.
   # ---------------------------------------------------------------------------
   clickhouse:
     image: clickhouse/clickhouse-server:26.8.55.16
