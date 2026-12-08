@@ -389,14 +389,14 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 
 ## Current state (2026-12-05)
 
-- `data/raw`: **10 days, 2026-01-01 → 01-10, 960 batches × 2 feeds = 1,920 files** (English + translated, 104 MB zipped, 1,524,281 events), no GDELT gaps. The translated files were added 2026-12-08 and have **not yet been run through the pipeline**: the next e2e run or demo preload will include them (about 1.5× the events, so allow more time).
+- `data/raw`: **10 days, 2026-01-01 → 01-10, 960 batches × 2 feeds = 1,920 files** (English + translated, all as GDELT's original zips, 102.8 MB, 1,524,281 events), no GDELT gaps. The first batch, unzipped by hand for the original EDA, was replaced on 2026-12-08 by its original zip (content verified byte-identical); the stale ingestion ledger was deleted at the same time. The translated files were added 2026-12-08 and have **not yet been run through the pipeline**: the next e2e run or demo preload will include them (about 1.5× the events, so allow more time).
 - Stack after the last e2e run (43/43, paced `--speed 3600`):
   - Kafka = Bronze = Silver = **979,990** events (Bronze holds 2× after the re-send test).
   - Gold G1 978,462 and G2 977,832 (hour-aligned) = Silver in closed windows; G3 979,990 by event date.
   - ClickHouse = Iceberg for all served tables; no unknown codes.
 - Dashboard: 13 charts plus a "how to read" note explaining the two time bases (publication time vs event date).
 - Reproducibility: README "Demo from scratch" (download → reset → infra → topics → ref seed → jobs → paced preload of days 1-9 → day 10 live) and the e2e test.
-- **End of day 2026-12-05: stack shut down with `docker compose down -v`.** All volumes are deleted (Kafka, MinIO, Iceberg catalog, ClickHouse, Superset); `data/raw` (960 files) is kept. `state/ingestion_ledger.jsonl` still lists every file as sent, so start with README "Demo from scratch" (step 1 deletes it), or run `scripts/e2e_test.ps1 -Yes -Speed 3600 -TimeoutSec 2400`.
+- **End of day 2026-12-05: stack shut down with `docker compose down -v`.** All volumes are deleted (Kafka, MinIO, Iceberg catalog, ClickHouse, Superset); `data/raw` is kept (now 1,920 files with the translated feed). The ingestion ledger was deleted on 2026-12-08, so nothing is marked as sent. Start with README "Demo from scratch", or run `scripts/e2e_test.ps1 -Yes -Speed 3600 -TimeoutSec 3600`.
 
 ## Code and docs cleanup (2026-12-05)
 

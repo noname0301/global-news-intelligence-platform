@@ -27,8 +27,9 @@ python -m pytest -q                         # host unit tests
 Prerequisites: Docker Desktop with about 10 GB of memory for its VM, Python 3.11+ with `.venv` (see Quick start), `.env` created from `.env.example`. `data/raw` is not in git, so download it first; the lookups in `data/lookups` are.
 
 ```powershell
-# 0. Data: ten days of GDELT Events (960 files, about 45 MB; skips files already present)
-python -m ingestion.file_downloader --start 2026-01-01T00:00 --end 2026-01-10T23:45
+# 0. Data: ten days of GDELT Events, English + translated feeds (1,920 zip files, about 103 MB;
+#    skips files already present)
+python -m ingestion.file_downloader --start 2026-01-01T00:00 --end 2026-01-10T23:45 --translation
 
 # 1. Clean slate (DELETES Kafka, MinIO, Iceberg catalog, ClickHouse and Superset volumes; data/raw is kept)
 docker compose down -v
@@ -45,6 +46,7 @@ docker compose up -d spark-bronze spark-silver spark-gold
 # 4. Preload history: days 1-9 (batches 0..863), fast but PACED (about 4 min). Unpaced would put
 #    several days into one Spark micro-batch, and the event-date watermarks (G4) would then keep
 #    reports they should drop, because a watermark only moves between micro-batches.
+#    --limit-batches counts 15-minute batches, so each batch sends its English and translated file.
 python -m ingestion.ingestion_scheduler --limit-batches 864 --speed 3600
 
 # 5. Live part of the demo: open http://localhost:8088/superset/dashboard/gnip-overview/ (refreshes every 10 s)
@@ -60,7 +62,7 @@ Repeating the live part requires either a reset (steps 1–5) or new days downlo
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1                                      # asks before deleting
-powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1 -Yes -Speed 3600 -TimeoutSec 2400   # ten days: 30-40 min
+powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1 -Yes -Speed 3600 -TimeoutSec 3600   # ten days, both feeds: ~45-60 min
 ```
 
 `-Speed` is the producer's `--speed` (`0` = unpaced); `-TimeoutSec` is the longest wait for the jobs to catch up.

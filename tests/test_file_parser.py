@@ -102,5 +102,5 @@ def test_sample_files_are_fully_valid():
         msgs = list(read_messages(sf))
         assert not any(m.dlq for m in msgs), "sample file produced DLQ records"
         counts[sf.path.name] = len(msgs)
-    assert counts.get("20260101000000.export.CSV") == 1562
+    assert counts.get("20260101000000.export.CSV.zip") == 1562
     assert EXPECTED_FIELDS == 61
