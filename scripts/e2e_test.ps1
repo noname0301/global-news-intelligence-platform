@@ -31,7 +31,8 @@
 param(
     [switch]$Yes,                 # skip the confirmation prompt for the reset
     [double]$Speed = 300,         # producer --speed (GDELT time multiplier); 0 = unpaced (fastest)
-    [int]$TimeoutSec = 300        # max wait for each layer to reach the expected counts
+    [int]$TimeoutSec = 300,       # max wait for each layer to reach the expected counts
+    [string]$RawDir = 'data/raw'  # GDELT files to stream (a subset folder gives a quick run; needs >= 2 hours)
 )
 
 $ErrorActionPreference = 'Continue'   # native tools write progress to stderr; we check exit codes instead
@@ -150,8 +151,8 @@ function Wait-Started([string]$container, [int]$previous, [int]$timeout) {
 Write-Step 'Pre-flight'
 if (-not (Test-Path $python)) { Write-Host "ABORT: $python not found (create .venv, pip install -r requirements-dev.txt)" -ForegroundColor Red; exit 2 }
 if (-not (Test-Path '.env')) { Write-Host 'ABORT: .env missing (Copy-Item .env.example .env)' -ForegroundColor Red; exit 2 }
-$expected = & $python scripts\e2e_helpers.py expected | ConvertFrom-Json
-Write-Host ("data/raw: {0} files -> expect events={1} distinct_ids={2} dlq={3}" -f $expected.files, $expected.events, $expected.distinct_ids, $expected.dlq)
+$expected = & $python scripts\e2e_helpers.py expected --source-dir $RawDir | ConvertFrom-Json
+Write-Host ("${RawDir}: {0} files -> expect events={1} distinct_ids={2} dlq={3}" -f $expected.files, $expected.events, $expected.distinct_ids, $expected.dlq)
 if ($expected.files -eq 0) { Write-Host 'ABORT: no GDELT files in data/raw' -ForegroundColor Red; exit 2 }
 
 $envVars = @{}
@@ -190,7 +191,7 @@ Test-Check 'bronze job started' (Wait-Started 'gnip-spark-bronze' 0 180) 'log sh
 Test-Check 'silver job started' (Wait-Started 'gnip-spark-silver' 0 180) 'log shows "started N queries"'
 Test-Check 'gold job started' (Wait-Started 'gnip-spark-gold' 0 240) 'log shows "started N queries"'
 
-$pace = @(); if ($Speed -gt 0) { $pace = @('--speed', $Speed) }
+$pace = @('--source-dir', $RawDir); if ($Speed -gt 0) { $pace += @('--speed', $Speed) }
 
 Write-Step "6. Produce data/raw -> Kafka ($(if ($Speed -gt 0) { "--speed $Speed" } else { 'unpaced' }))"
 Invoke-Required 'producer' { & $python -m ingestion.ingestion_scheduler @pace }
