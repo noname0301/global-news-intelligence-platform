@@ -65,7 +65,7 @@ powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1                   
 powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1 -Yes -Speed 3600 -TimeoutSec 3600   # ten days, both feeds: ~45-60 min
 ```
 
-`-Speed` is the producer's `--speed` (`0` = unpaced); `-TimeoutSec` is the longest wait for the jobs to catch up.
+`-Speed` is the producer's `--speed` (`0` = unpaced); `-TimeoutSec` is the longest wait for the jobs to catch up. For a quick check, copy the first 2 hours of `data/raw` (8 batches × 2 feeds) into a folder and pass `-RawDir <folder>`: about 10 minutes, ~10.7k events. Two hours is the minimum, because the hourly sliding-window check needs one closed hour (it closes when data reaches 01:30).
 
 ## Operating individual services
 
