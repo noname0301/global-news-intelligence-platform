@@ -1,146 +1,177 @@
-# EDA Summary: GDELT 2.0 Events + Mentions (batch `20260101000000`)
+# EDA Summary: GDELT 2.0 Events (10 days, 2026-01-01 → 01-10)
 
-> **Scope change (2026-12-05):** Mentions were dropped from the project; only the Events dataset is processed, and the mentions raw files were deleted. The Mentions findings below are kept as a historical record of the EDA, but no longer apply to the pipeline. [eda_output.txt](eda_output.txt) still contains the full original output; the Mentions analysis code was removed from `eda_gdelt.py`, so re-running it prints the Events sections only.
+Script: [eda_gdelt.py](eda_gdelt.py) · full output: [eda_output.txt](eda_output.txt) · re-run (about 1 minute, inside the Spark image, which has pandas and pyarrow):
 
-Script: [eda_gdelt.py](eda_gdelt.py), full output: [eda_output.txt](eda_output.txt).
-Scope: **one 15-minute batch** (00:00 UTC, 1 Jan 2026). Distributions are specific to that batch. It is a holiday midnight batch and is US-heavy. Use it to understand structure and data quality. Do not use it for volume planning beyond rough orders of magnitude.
+```powershell
+docker run --rm -v "${PWD}:/w:ro" -w /w gnip/spark:3.5.9-iceberg1.10.1 python3 eda/eda_gdelt.py > eda/eda_output.txt
+```
 
-## 1. File format (verified against raw data)
+**Scope:** every Events export file in `data/raw`: **960 batches (no gaps), 979,990 events, English feed only.** Mentions and GKG are out of the project's scope. An earlier version of this EDA analysed one batch of Events plus its Mentions file; it is in the git history.
 
-| | Events (`*.export.CSV`) | Mentions (`*.mentions.CSV`) |
-|---|---|---|
-| Rows | 1,562 | 2,104 |
-| Columns | 61, fixed on every row | 16, fixed on every row |
-| Delimiter / header | Tab, no header row (the `.CSV` extension is misleading) | Tab, no header row |
-| Encoding | UTF-8 (contains non-ASCII place names) | ASCII in this sample |
-| Size | ~0.64 MB | ~0.45 MB |
-| Grain | 1 row = 1 event (`GlobalEventID` unique) | 1 row = 1 mention of 1 event in 1 document |
+**Caveat:** ten days in early January (the New Year holiday, and news dominated by Venezuela and Greenland). Distributions such as top countries are period-specific. Format, quality and relationships are not.
 
-Column order: 5 date fields, Actor1 ×10, Actor2 ×10, 10 action fields, Actor1Geo ×8, Actor2Geo ×8, ActionGeo ×8, `DATEADDED`, `SOURCEURL`.
-**The schema docs do not state column positions or the column count.** The parser must hard-code this order (see `EVENT_COLS` in the script).
+## 1. Format and volume
 
-Rough volume, if this batch is representative: ~1.5k events and ~2k mentions per 15 min, so about 150k events/day, about 200k mentions/day and about 55M events/year. Historical backfill through Kafka gives you as much volume as you choose to replay.
+| | Value |
+|---|---|
+| Columns | 61 on every line (0 lines with another count) |
+| Delimiter / header | Tab, **no header** (the `.CSV` extension is misleading); UTF-8 |
+| Grain | 1 row = 1 event; `GlobalEventID` unique **across all files** |
+| Batches | 96 per day (one every 15 min); 960 present, 0 missing |
+| Events per batch | median 950 (265 – 2,968) |
+| Events per day | mean 98k; 63k (1 Jan) – 130k (7 Jan). Holiday and weekend days ~65–80k, working days ~110–130k |
+| Hour of day (UTC) | peak 00:00–01:00 (6.4k/h), trough 04:00 (3.0k/h); busiest / quietest = 2.1× |
+| Size | 61 MB zipped, **399 MB unzipped** (6.5×); **407 bytes per event** as text |
+| Projection | ~36M events/year; ~2.2 GB/year zipped, ~14.6 GB/year unzipped (English feed) |
 
-## 2. Discrepancies: schema docs vs. observed data (per AGENTS.md rule 8)
+**30 GB requirement:** 30 GB of unzipped English text is about **750 days (~2 years)** of GDELT. The translated feed (~32 MB/day, from 2025 samples) shortens that to about 14 months. Kafka, Bronze and Silver each store a copy, so plan disk on top.
 
-1. **`Geo_Type = 0` exists** (ActionGeo 4.7%, Actor1Geo 15.5%, Actor2Geo 38.3%) and means "no geographic match". The documented lookup lists only 1–5.
-2. **`Geo_FeatureID` is not always numeric and not blank for types 1/2/5.** For country and state matches it holds codes such as `UP`, `NY` or `AE`, and some IDs are negative (`-1580121`). Store it as a **string**.
-3. **`MentionSourceName` and `MentionIdentifier` are strings** (domains and URLs). The codebook says Integer.
-4. **Character offsets use `-1` as a sentinel** for "not found": Actor2 38.8%, Actor1 10.0%, Action 0.9%. This is undocumented. Also, 40 rows (1.9%) have `ActionCharOffset > MentionDocLen`. Treat offsets as approximate.
-5. **`NumMentions` / `NumArticles` ≠ Mentions row count.** `NumArticles` exceeds the number of mention rows for 87.5% of events (median ratio 4×; totals 8,924 vs 2,089). The Mentions file holds about one row per (event, document) and does not reproduce those counts. `NumSources` does equal the number of distinct mention sources for 100% of events. `NumMentions == NumArticles` for 97.6% of events, and their Spearman correlation is 1.0, so the two columns are redundant.
-6. **Actor country codes and geo country codes use different code systems.** `Actor*CountryCode` uses CAMEO alpha-3 (`USA`, `GBR`, `CHN`). `*Geo_CountryCode` uses FIPS 10-4 alpha-2 (`US`, `UK`, `CH` = China, `IS` = Israel, `AS` = Australia, `NI` = Nigeria, `UP` = Ukraine, `RS` = Russia). **FIPS is not ISO.** You need a mapping table before joining or comparing the two, and before drawing Superset maps, which expect ISO codes.
+Column order: 5 date fields, Actor1 ×10, Actor2 ×10, 10 event fields, Actor1Geo ×8, Actor2Geo ×8, ActionGeo ×8, `DATEADDED`, `SOURCEURL`. The codebook does not state positions, so the parser hard-codes them.
 
-## 3. Key data characteristics
+## 2. Discrepancies: codebook vs observed data (AGENTS.md rule 8)
 
-**Time**
-- `DATEADDED` has a single value per file (`20260101000000`) and matches the filename stamp. It is clean and ordered, which makes it a good **event-time field for streaming**.
-- `Day` (event date) is **late by up to a year**: 98.3% of events fall on the same day, 0.4% are 1 day late, 0.4% are 3–7 days late, and **1.0% (15 events) carry `Day=20250101`**. Those 15 come from articles published on 31 Dec 2025, which looks like a year-boundary date-resolution artifact.
-- In Mentions, 99.3% of rows refer to events first recorded in the same batch (`EventTimeDate == MentionTimeDate`). The other 0.7% re-mention events recorded 1 day to 1 year earlier. The oldest `EventTimeDate` is 2025-01-01, so the late-data tail is long.
-- `FractionDate` is approximate (error up to 0.011), as documented. Do not use it.
+1. **`Geo_Type = 0` exists** and means "no location": ActionGeo 2.7%, Actor1Geo 11.3%, Actor2Geo 29.5%. The codebook lists only 1–5.
+2. **`Geo_FeatureID` is a string, not a number.** 39% of ActionGeo FeatureIDs are codes (`UP`, `NY`, `AE`) for country- and state-level matches; some IDs are negative. 467 FeatureIDs have more than one `Fullname` spelling, so group by FeatureID, not by name.
+3. **Two country code systems.** `Actor*CountryCode` is CAMEO alpha-3 (`USA`, `GBR`); `*Geo_CountryCode` is **FIPS 10-4** alpha-2 (`US`, `UK`, `CH` = China, `IS` = Israel, `AS` = Australia, `RS` = Russia, `UP` = Ukraine, `GL` = Greenland). Neither is ISO; maps need a FIPS → ISO mapping.
+4. **GDELT uses codes its own lookup files lack** (section 6).
+5. **`NumMentions` ≈ `NumArticles`:** equal for 98.1% of events, Spearman 1.00. They are redundant as signals.
+
+## 3. Time fields: the two clocks
+
+- **`DATEADDED`** (publication, 15-minute steps) equals the file stamp for 100% of events and only moves forward: a clean **event-time column for streaming windows**.
+- **`Day`** (when the event happened) has only 47 distinct values in 10 days. Report lag, `date(DATEADDED) − Day`:
+
+| Lag | Share |
+|---|---|
+| same day | 97.79% |
+| 1 day | 0.25% |
+| 2 days | 0.00% |
+| 3–7 days | 0.58% |
+| 8–31 days | 0.49% |
+| 32–366 days | 0.87% |
+| > 1 year | 0.02% (oldest `Day`: 2016-01-04) |
+| future | 0 |
+
+- **GDELT rounds vague past dates.** 97.3% of reports more than 31 days late have the same day of month as their publication date: "last month" becomes exactly one month earlier, "last year" exactly one year earlier. That explains the few distinct `Day` values and the clusters at `2025-01-0x` and `2025-12-0x`.
+- `MonthYear` and `Year` always agree with `Day`. `FractionDate` is approximate (error up to 0.011); don't use it.
+
+**Consequence for the design:** windows use `DATEADDED` (G1, G2, G8, with a 30-minute watermark). Totals by `Day` either accept any lateness by updating earlier days (G3, `MERGE`) or use a watermark measured in days (G4: 1 vs 7 days). About 2% of events are reported more than a day late.
+
+## 4. Content
 
 **Actors**
-- Actor1 is present in 88.5% of events, Actor2 in 63.7%. Both are present (a dyadic event) in 52.2%. No event lacks both.
-- Actor country codes are much sparser: Actor1 56.2%, Actor2 37.0%. Only 17.9% of events have both country codes, i.e. a country dyad; 48.6% of those are same-country.
-- KnownGroup, Ethnic, Religion and Type2/Type3 codes are each under 1% populated, so they are almost useless. Type1Code is 43% populated (GOV, JUD, COP, ...).
-- The top cross-country dyads are USA→ISR, UKR→RUS, USA→CHN, CHN→USA.
+- Actor1 present 91.1%, Actor2 72.3%, both (dyadic) 63.4%. No event lacks both.
+- Actor country codes are sparser: Actor1 58.5%, Actor2 46.6%. Country dyads 27.9% of events, of which 76% are cross-border (6,628 directed country pairs).
+- Top cross-border dyads in this period: USA→VEN, VEN→USA, DNK→USA, RUS→UKR, USA→DNK, UKR→RUS, ISR→PSE.
+- Type1 is present for 33–43% (GOV, COP, CVL, BUS, JUD, MIL). KnownGroup, Ethnic, Religion and Type2/3 codes are each ≤ 2.4% populated.
 
-**Event classification**
-- 67.9% of `EventCode` values have a leading zero, so they **must be strings**. Code lengths are 3 or 4.
-- The `EventCode` ⊃ `EventBaseCode` ⊃ `EventRootCode` hierarchy is 100% consistent, across 88 / 78 / 19 distinct codes.
-- `GoldsteinScale` is fully determined by `EventCode` (no code has more than one value), and `EventRootCode` determines `QuadClass` (consistent mapping). Both can be reproduced or validated from lookup tables.
-- QuadClass split: Verbal Cooperation 55.2%, Material Conflict 17.2%, Verbal Conflict 14.9%, Material Cooperation 12.7%.
-- `IsRootEvent = 1` for 48.7% of events.
+**Event classification (CAMEO)**
+- 69.9% of `EventCode`s have a leading zero, so codes must stay **strings**. Lengths are 3 or 4.
+- The hierarchy `EventCode` ⊃ `EventBaseCode` ⊃ `EventRootCode` holds for 100% of events (231 / 140 / 20 distinct codes).
+- `GoldsteinScale` is fully determined by `EventCode`, and `EventRootCode` determines `QuadClass` (both 100% consistent), so both can be validated against the lookups.
+- QuadClass: Verbal Cooperation 58.8%, Verbal Conflict 15.3%, Material Conflict 14.9%, Material Cooperation 11.1%. **Conflict share 30.1%.**
+- Most frequent root codes: Consult (21.9%), Make public statement (15.2%), Diplomatic cooperation, Disapprove, Appeal, **Fight (6.7%)**.
+- `IsRootEvent = 1` for 53.3%.
 
-**Coverage and tone** (heavily right-skewed)
-- `NumMentions`: median 4, p99 31, max 218.
-- `NumSources`: median 1, max 13.
-- `AvgTone`: mean −2.6, range −13.8 to +10.3. Coverage is mostly negative.
-- Spearman correlation of Goldstein vs AvgTone is **0.29**. They are related but different signals, as the codebook warns.
-- Mean tone by class: Material Conflict −5.0, Verbal Conflict −3.5, Material Cooperation −3.0, Verbal Cooperation −1.6.
-- `AvgTone` ≈ mean(`MentionDocTone`) for 98% of events (within 0.01).
+**Numeric measures** (heavily right-skewed)
+- `NumArticles`: median 3, p99 14, max 375. `NumMentions` max 800. `NumSources`: median 1, p99 2, max 32.
+- `AvgTone`: mean −2.37 (article-weighted −2.27), range −36.4 to +21.9. 58.8% of events are negative (< −1.5) and 16.7% positive (> +1.5).
+- `GoldsteinScale` mean +0.25 (−10 … +10, all in range). Spearman correlation with tone: **0.34**, related but distinct signals.
+- `NumSources ≤ NumArticles ≤ NumMentions` holds for 100% of events.
+
+| QuadClass | Avg tone | Avg Goldstein | Avg articles |
+|---|---|---|---|
+| Verbal Cooperation | −1.36 | +2.38 | 4.39 |
+| Material Cooperation | −2.10 | +5.12 | 4.77 |
+| Verbal Conflict | −3.85 | −3.47 | 4.36 |
+| Material Conflict | −5.06 | −7.94 | 4.42 |
 
 **Geography**
-- `ActionGeo` is the best-populated location group (95.3%). Lat/long values are all in valid ranges.
-- Resolution: city-level matches (types 3 and 4) make up 58%, state-level 25% and country-level 13%.
-- 5 FeatureIDs have more than one spelling of `Fullname`, which confirms the codebook advice to group by FeatureID.
+- ActionGeo is the best-populated location (97.3%). Resolution: city 55.9%, country 25.1%, state 16.3%, none 2.7%. All lat/long values are in range.
+- Top action countries (FIPS): US 32.6%, VE 6.5%, IN 4.8%, UK 4.4%, CH, IS, NI, RS, CA, AS, IR, UP, **GL (Greenland)**, FR, PK.
 
 **Sources**
-- 289 distinct `SOURCEURL`s across 1,562 events, an average of 5.4 events per article. There are 120 distinct domains.
-- In Mentions, all rows have `MentionType = WEB`. There are 130 sources and 363 documents.
-- `MentionDocTranslationInfo` is 100% blank in this batch, because this is the English feed. The translingual feed is a separate GDELT file set. `Extras` is 100% blank.
-- `InRawText` is 0 for 57% of mentions. Mean confidence is 67.6 when `InRawText = 1` and 24.8 when it is 0.
+- All `SOURCEURL`s are http(s). 194k distinct articles, 5.0 events per article on average (max 277). 7,751 domains.
+- Concentrated: **273 domains cover 50% of events** and 1,294 cover 80%. Top: yahoo.com, dailymail.co.uk, timesofindia, globalsecurity.org, hindustantimes, thehindu.
 
 **Duplicates**
-- Events have no duplicate rows, even ignoring the ID.
-- Mentions have no duplicate (`GlobalEventID`, `MentionIdentifier`) pairs.
-- Duplicates will appear through **replay and backfill** (Kafka at-least-once delivery), not from the source. Deduplicate on these keys.
+- None in the source: IDs are unique across all files, no event repeats under another ID, and ID ranges of consecutive batches never overlap.
+- Duplicates come only from **replay** (at-least-once delivery, `--force`). Silver deduplicates on `GlobalEventID`.
 
-## 4. Relationships
+## 5. Relationships within the Events data
 
 ```
-                 1 : N   (100% of events have >=1 mention; mean 1.34, max 22)
-Events.GlobalEventID ───────────────> Mentions.GlobalEventID
-Events.DATEADDED  ==  Mentions.EventTimeDate         (for first-batch mentions)
-Events.SOURCEURL  ∈   Mentions.MentionIdentifier     (100% of events)
-Events.NumSources ==  count(distinct MentionSourceName)
-Events.AvgTone    ≈   avg(MentionDocTone)            (98%)
-EventCode → EventBaseCode → EventRootCode → QuadClass     (strict hierarchy)
-EventCode → GoldsteinScale                                (deterministic)
-Actor*CountryCode (CAMEO-3)  ⟷ needs mapping ⟷  *Geo_CountryCode (FIPS-2)
+EventCode → EventBaseCode → EventRootCode → QuadClass     (strict hierarchy, 100%)
+EventCode → GoldsteinScale                                (deterministic, 100%)
+DATEADDED == file stamp; GlobalEventID increases with DATEADDED
+Day ≤ date(DATEADDED); lag rounded to whole months / years for old reports
+Actor*CountryCode (CAMEO-3)  ⟷ needs mapping ⟷  *Geo_CountryCode (FIPS-2) ⟷ ISO-3 (maps)
+NumSources ≤ NumArticles ≤ NumMentions;  NumArticles ≈ NumMentions
+SOURCEURL 1 : N events (an article yields ~5 events)
 ```
 
-- **Referential integrity across batches:** 11 events (0.7%) referenced in this Mentions file are *not* in this Events file, because they are older events. A stream-stream join therefore needs either long state retention or a lookup against the Silver events table in Iceberg.
-- **Natural graphs:**
-  - Actor-country dyads: countries are vertices; a directed edge carries count, average Goldstein and average tone.
-  - Source co-coverage: sources are linked when they cover the same event. This batch already has 187 edges and shows clear syndication clusters, for example `katv.com`–`keprtv.com`–`nebraska.tv`.
+**Natural graph:** countries are vertices, and a directed edge Actor1Country → Actor2Country carries a count, average Goldstein and average tone (6,628 edges in 10 days). This is the planned G5 table and the GraphFrames input.
 
-## 5. Metrics for the Gold layer and dashboards
+## 6. Lookup coverage: codes in the data that GDELT's lookup files lack
 
-| Metric | Definition | Grain / use |
+| Lookup | Unknown codes in 10 days | Handling |
 |---|---|---|
-| Event volume | count(events) | 15-min, hour or day × ActionGeo country × root code. Trend charts |
-| Conflict share | (Q3 + Q4) / all | country × day. Conflict monitor |
-| Material conflict share | Q4 / all | country × day. Escalation alert |
-| Stability index | Σ(Goldstein · NumArticles) / Σ NumArticles | country × day, rolling 7-day |
-| Weighted tone | Σ(AvgTone · NumArticles) / Σ NumArticles, plus % negative | country, dyad, topic |
-| Media attention | Σ NumArticles, distinct sources, distinct domains | event or country. Top stories |
-| Prominence | % IsRootEvent; % mentions with SentenceID ≤ 3 | event importance |
-| Dyad relationship score | avg Goldstein and count per (Actor1Country → Actor2Country) | geopolitical relations, graph |
-| Mention delay / story longevity | MentionTimeDate − EventTimeDate; % of re-mentions of events older than 1 day | late data, story lifetime |
-| Extraction quality | avg Confidence, % InRawText | data-quality dashboard, filters |
-| Geo precision | % ActionGeo type ≥ 3; % Geo_Type = 0 | data-quality dashboard |
-| Source diversity / syndication | sources per event; co-coverage degree, PageRank | media network |
-| Volume anomaly | z-score of hourly volume vs. rolling mean | per country. Alerting |
+| CAMEO event codes (310) | `106` (88 events) | Supplement "Demand withdrawal", Goldstein −5.0 |
+| CAMEO actor countries (261) | `SSD` South Sudan (669) | Supplement |
+| CAMEO actor types (39) | none | — |
+| FIPS countries (274) | `RB` Serbia (466), `OC` oceans (92), `YI` Yugoslavia (15) | Supplements → SRB, none, SCG |
 
-## 6. How the data maps to the Spark requirements
+All are handled in [streaming/reference/lookups.py](../streaming/reference/lookups.py) and documented in [data/lookups/SOURCES.md](../data/lookups/SOURCES.md). Silver flags any new unknown code (`unknown_*`), and the e2e test fails on it.
 
-| Requirement | Concrete use on this data |
+## 7. What Silver's rules catch (share of all events)
+
+| Rule / derived column | Share |
 |---|---|
-| **Window functions** | `rank()` of top-N countries or root codes per day; `lag()` for day-over-day volume change; rolling 7-day average tone and stability; `percent_rank` of attention |
-| **Pivot / unpivot** | Pivot country × QuadClass counts. **Unpivot** the three geo groups (Actor1Geo, Actor2Geo, ActionGeo) into a long `event_location` table, and Actor1/Actor2 into a long `event_actor` table |
-| **Custom aggregation** | Article-weighted tone and Goldstein, and a conflict index, as a `pandas_udf` (grouped aggregate) or Aggregator |
-| **UDFs** | FIPS→ISO and CAMEO→ISO conversion, domain extraction from URL, mention-delay bucketing, translation-info parser (`srclc:`), offset sanitising (`-1` → null) |
-| **Broadcast joins** | Small lookup tables: CAMEO event codes (~300 rows), CAMEO root, QuadClass, actor type, FIPS↔ISO countries (~250 rows) |
-| **Sort-merge joins** | Events ⋈ Mentions on `GlobalEventID`. Both are large and Mentions is the bigger side |
-| **Multiple-join optimisation** | Events ⋈ Mentions ⋈ 3–4 broadcast dimensions; show the effect of join order and AQE in `explain()` |
-| **Partition pruning / bucketing** | Iceberg `days(dateadded_ts)` partition for both tables, plus `bucket(N, GlobalEventID)` on both so the join needs no shuffle. Do **not** partition by actor or event ID |
-| **Caching** | Cache the broadcast dimensions and the Silver events slice reused by several Gold aggregates |
-| **Streaming windows and watermarks** | Use `DATEADDED` / `MentionTimeDate` as event time: 15-min tumbling and 1-hour sliding windows, watermark around 30–60 min. **Do not watermark on `Day`**, which can be up to a year late. Aggregate by `Day` in Iceberg with `MERGE`/upsert instead |
-| **State and deduplication** | `dropDuplicatesWithinWatermark` on `GlobalEventID` (events) and (`GlobalEventID`, `MentionIdentifier`) (mentions), for replay safety. Stream-stream join of events and mentions with a time-range condition; the 0.7% of mentions about older events go to an Iceberg lookup |
-| **Exactly-once** | Kafka offsets + checkpoint + Iceberg's idempotent commit give exactly-once into Iceberg. ClickHouse needs `ReplacingMergeTree` or deterministic keys (at-least-once + dedup) |
-| **MLlib** | Classifier predicting QuadClass or negative tone from actor type, country, root code and source; KMeans clustering of countries by event-mix profile; anomaly detection on volume |
-| **GraphFrames** | Country dyad graph (PageRank, communities, conflict edges); source co-coverage graph (connected components show syndication networks) |
-| **Statistics / time series** | Correlations (Goldstein vs tone 0.29, sources vs tone −0.13); volume seasonality across 96 batches per day; z-score anomalies |
+| `is_late` (report lag > 1 day) | 1.97% |
+| `event_date_far_past` (lag > 365 days) | 0.02% |
+| `event_date_future` | 0% |
+| No action location (`ActionGeo_Type` 0 / blank) | 2.71% |
+| Not dyadic (one actor missing) | 36.6% |
+| Negative tone (< −1.5) | 58.8% |
+| Conflict (QuadClass 3–4) | 30.1% |
+| Structural rejects (DLQ) / hard-rule quarantine | 0 / 0 |
 
-## 7. Silver-layer validation rules derived from the EDA
+## 8. Metrics for Gold and the dashboards
 
-- 61 or 16 fields per line, otherwise send the record to the DLQ.
-- `GlobalEventID` is a non-null integer.
-- `DATEADDED` / `*TimeDate` parse as `yyyyMMddHHmmss` UTC.
-- `Day` parses as `yyyyMMdd`. Flag rows where `Day` is more than 30 days before `DATEADDED`, but keep them.
-- CAMEO codes stay strings matching `^\d{2,4}$`, and `EventCode` starts with `EventRootCode`.
-- `QuadClass ∈ {1..4}`, `Goldstein ∈ [-10, 10]`, `AvgTone ∈ [-100, 100]`, `NumSources ≤ NumArticles ≤ NumMentions`.
-- `Geo_Type ∈ {0..5}`; `0` → null geo. Lat ∈ [-90, 90], Long ∈ [-180, 180].
-- `Confidence ∈ [10, 100]` in steps of 10, `InRawText ∈ {0, 1}`, `-1` offsets → null.
-- Empty string → null for all optional fields. Never infer missing actors or locations.
-- Keep `DATEADDED`, `Day`, the Kafka ingest timestamp and the Spark processing timestamp as four distinct columns.
+| Metric | Definition | Where |
+|---|---|---|
+| Event volume | count(events) | G1 (15 min), G2 (1 h sliding), G3 (event date) |
+| Conflict share | (Q3 + Q4) / all | G1, G2, G3 |
+| Material conflict share | Q4 / all | G1, G3 |
+| Article-weighted tone | Σ(AvgTone · NumArticles) / Σ NumArticles | G1, G2, G3 (UDAF) |
+| Stability index | Σ(Goldstein · NumArticles) / Σ NumArticles | G1, G2 |
+| Late reports / completeness | lag > 1 day; G4 kept ÷ G3 all | G3, G4 |
+| Data quality | valid / flagged / quarantined per batch | G8 |
+| Dyad relationship | count, avg Goldstein, avg tone per Actor1Country → Actor2Country | G5 (planned), GraphFrames |
+| Source attention | events, tone, conflict share per domain | G7 (planned) |
+| Volume anomaly | 15-min count vs rolling baseline per country | G6 (planned) |
+
+## 9. How the data maps to the Spark requirements
+
+| Requirement | Use on this data |
+|---|---|
+| Window functions | `rank` / `row_number` of top countries per event date (G3); `lag` and rolling 7-day averages (analytics) |
+| Pivot / unpivot | Pivot country × QuadClass (conditional sums in streaming, `pivot` in analytics); **unpivot** the three geo groups into `silver.event_locations` |
+| Custom aggregation | Article-weighted tone as a pandas UDAF (G3) |
+| UDFs | Domain from `SOURCEURL` (pandas UDF, tldextract) |
+| Broadcast joins | 12 small lookup tables joined in Silver (≤ 650 rows each) |
+| Sort-merge joins | Large-to-large joins in analytics (e.g. events × events by dyad over time) |
+| Partitioning / bucketing | Silver `days(dateadded_ts)` + `bucket(16, global_event_id)`; Gold by day / month |
+| Streaming | Watermarks on `DATEADDED` (30 min) and on `Day` (1 vs 7 days); deduplication state; append and `MERGE` outputs |
+| MLlib / GraphFrames / statistics | Clustering countries by event mix; dyad graph (PageRank, communities); hourly volume seasonality (2.1× daily cycle) and anomalies |
+
+## 10. Validation rules derived from the EDA (implemented in Silver)
+
+- 61 fields per line, `GlobalEventID` numeric, `DATEADDED` a 14-digit timestamp; otherwise the line goes to the DLQ (ingestion).
+- `Day` parses as `yyyyMMdd`; `DATEADDED` parses as UTC. Unparseable → quarantine.
+- CAMEO codes stay strings (`^\d{2,4}$`), and `EventCode` starts with `EventRootCode`.
+- `QuadClass ∈ {1..4}`, `Goldstein ∈ [−10, 10]`, `AvgTone ∈ [−100, 100]`, `NumSources ≤ NumArticles ≤ NumMentions`.
+- `Geo_Type ∈ {0..5}`, where `0` means no location; Lat ∈ [−90, 90], Long ∈ [−180, 180]; FeatureID kept as a string.
+- Every code must exist in its lookup (with the supplements), otherwise it gets an `unknown_*` flag.
+- Empty string → null for optional fields; missing actors and locations are never inferred.
+- `DATEADDED`, `Day`, the Kafka timestamp and the processing time are kept as separate columns.

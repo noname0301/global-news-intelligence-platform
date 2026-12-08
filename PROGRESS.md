@@ -24,24 +24,18 @@ Approach: build the whole pipeline end to end on Docker Compose with the sample 
 
 ---
 
-## 0. EDA (done)
+## 0. EDA (done; redone 2026-12-08 on the full dataset, Events only)
 
-- **Files:** [eda/eda_gdelt.py](eda/eda_gdelt.py), [eda/eda_output.txt](eda/eda_output.txt), [eda/EDA_SUMMARY.md](eda/EDA_SUMMARY.md)
-- **Sample:** one 15-minute batch (`20260101000000`): 1,562 events (61 columns) and 2,104 mentions (16 columns). The files are tab-separated with no header row, despite the `.CSV` extension.
+- **Files:** [eda/eda_gdelt.py](eda/eda_gdelt.py), [eda/eda_output.txt](eda/eda_output.txt), [eda/EDA_SUMMARY.md](eda/EDA_SUMMARY.md). The script runs in about 1 minute inside the Spark image (pandas + pyarrow).
+- **Data:** all 960 batches in `data/raw` (2026-01-01 → 01-10, no gaps), 979,990 events, English feed. The first EDA (one batch, Events + Mentions) is in the git history; Mentions are out of scope.
 - **Main findings:**
-  - Events relate to mentions 1:N on `GlobalEventID`; every event in the batch has at least one mention.
-  - `DATEADDED` is clean, with a single value per file, so it is the event-time field for streaming.
-  - `Day` can be up to a year late. Don't set streaming watermarks on it.
-  - 0.7% of mentions refer to older events that aren't in the same batch.
-  - Actor country codes are CAMEO 3-letter codes; geographic country codes are FIPS 10-4 2-letter codes. FIPS is not ISO, so a mapping table is needed.
-  - `EventCode` must stay a string: 68% of values have a leading zero.
-- **Differences from the schema documents:**
-  - `Geo_Type = 0` exists.
-  - `Geo_FeatureID` is not always numeric.
-  - `MentionSourceName` and `MentionIdentifier` are strings, not integers.
-  - Character offsets use `-1` to mean "not found".
-  - `NumArticles` is about 4× the number of mention rows per event.
-- The summary also lists candidate Gold metrics and maps each Spark requirement to a concrete use.
+  - Clean source: 61 fields on every line, `GlobalEventID` unique across all files, no duplicate content, `DATEADDED` = file stamp. Duplicates come only from replay.
+  - Volume: ~98k events/day (63k-130k; holidays and weekends lower), 2.1× daily cycle. 407 bytes per event unzipped: **30 GB of unzipped English text ≈ 2 years** of GDELT.
+  - `DATEADDED` is the streaming event time. `Day` is late for ~2% of events (up to 10 years), and GDELT rounds vague past dates to exactly one month or one year earlier (97% of reports > 31 days late).
+  - Actor countries are CAMEO alpha-3; geo countries are FIPS 10-4 (not ISO). `EventCode` must stay a string (70% leading zeros). Goldstein and QuadClass are fully determined by the codes.
+  - Codes missing from GDELT's lookup files: `106`, `SSD`, `RB`, `OC`, `YI`, all handled as supplements.
+- **Differences from the codebook:** `Geo_Type = 0` exists (no location; 2.7% of action locations); `Geo_FeatureID` is a string (39% non-numeric); `NumMentions` ≈ `NumArticles` (98% equal).
+- The summary also maps the findings to Gold metrics, the Spark requirements and the Silver validation rules.
 
 ## 1. Ingestion → Kafka (done)
 
