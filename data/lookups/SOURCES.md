@@ -8,7 +8,7 @@ These files are kept **exactly as obtained**. The pipeline reads the GDELT `.txt
 |---|---|---|
 | `CAMEO.eventcodes.txt`, `CAMEO.goldsteinscale.txt`, `CAMEO.country.txt`, `CAMEO.type.txt`, `CAMEO.knowngroup.txt`, `CAMEO.ethnic.txt`, `CAMEO.religion.txt` | GDELT's published CAMEO lookup files (gdeltproject.org), added by the project owner on 2026-12-05 | tab-separated, header row |
 | `FIPS.country.txt` | GDELT FIPS 10-4 country list, added by the project owner on 2026-12-05 | tab-separated, **no header** |
-| `CAMEO.quadclass.txt` | **Project-made** from the codebook's QuadClass definition (`data/schema/event_table.md`). Not published by GDELT. | tab-separated, header row |
+| `CAMEO.quadclass.txt` | **Project-made** from the codebook's QuadClass definition (`data/schema/events_data_dictionary.md`). Not published by GDELT. | tab-separated, header row |
 | `CAMEO.codebook.json` | **Unofficial** machine-readable CAMEO codebook v0.2.0 (extracted 2026-04-20): GDELT's six CAMEO lookup files copied verbatim, plus tables scripted out of the CAMEO manual 1.1b3 PDF (role-code descriptions, region codes, IGO / special actor codes, KEDS actor codes, religious classification, regional dictionaries). Licence **CC BY-NC-SA 3.0** (derivative of the CAMEO manual by Schrodt, Gerner, Yılmaz): attribution, non-commercial, share-alike. Added by the project owner 2026-12-08 (a YAML copy with identical content was dropped). | JSON |
 | `GEONAMES.countryInfo.txt` | GeoNames, https://download.geonames.org/export/dump/countryInfo.txt, downloaded 2026-12-05. Licence: CC BY 4.0 (attribution: GeoNames, geonames.org). Used for FIPS → ISO2/ISO3/continent. | tab-separated, `#` comment lines, header `#ISO…` |
 

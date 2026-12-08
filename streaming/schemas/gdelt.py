@@ -1,7 +1,7 @@
 """GDELT 2.0 Events source schema: column names in file order, and the Kafka envelope schema.
 
 Single source of truth for every Spark job. Column order follows the codebook in
-data/schema/event_table.md and was verified against data/raw (61 fields).
+data/schema/events_data_dictionary.md and was verified against data/raw (61 fields).
 Scope: Events only.
 """
 from __future__ import annotations

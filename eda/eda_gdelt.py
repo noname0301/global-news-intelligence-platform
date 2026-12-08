@@ -6,7 +6,7 @@ Usage (from the project root; needs pandas + pyarrow, e.g. inside the Spark imag
     docker run --rm -v "$PWD:/w:ro" -w /w gnip/spark:3.5.9-iceberg1.10.1 python3 eda/eda_gdelt.py
 
 Reads the raw files read-only and prints a text report. Column order follows the GDELT 2.0 Event
-codebook (data/schema/event_table.md). Sections:
+codebook (data/schema/events_data_dictionary.md). Sections:
   1 inventory and format   2 keys and duplicates   3 volume   4 time fields and lateness
   5 actors   6 event classification   7 numeric measures   8 geography   9 sources
   10 lookup coverage (codes GDELT uses that the lookup files lack)   11 what Silver's rules would flag
