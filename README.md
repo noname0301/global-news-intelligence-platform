@@ -78,14 +78,14 @@ powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1 -Yes -Speed 3600 -
 | Re-seed the reference tables after changing `data/lookups` (then restart Silver) | `docker compose run --rm spark-ref-seed` |
 | Query the lakehouse with Spark SQL | `docker exec gnip-spark-master /opt/spark/bin/spark-sql --conf spark.cores.max=1 -e "SELECT count(*) FROM lakehouse.silver.events"` |
 | Query ClickHouse | `docker exec gnip-clickhouse clickhouse client --user gnip_admin --password <CLICKHOUSE_ADMIN_PASSWORD> -q "SELECT ..."` |
-| Re-import the dashboard after editing `superset/build_bundle.py` (overwrites UI-only changes) | `docker compose run --rm superset-init` |
+| Re-import the dashboard after editing `superset/build_bundle.py` (overwrites UI-only changes) | `docker compose restart superset` |
 | Recovery: copy Gold Iceberg → ClickHouse (e.g. after losing its volume; safe to re-run) | `docker compose run --rm spark-serving-reload` |
 | Spark ↔ Iceberg ↔ MinIO ↔ Kafka connectivity check | `docker exec gnip-spark-master /opt/spark/bin/spark-submit /opt/app/streaming/jobs/smoke_test.py --cleanup` |
 | Spark transformation tests (inside the Spark image) | `docker compose run --rm --no-deps spark-master python3 -m pytest -q /opt/app/tests/streaming` |
 
 `--speed` follows GDELT's own timeline (busy batches stream faster, missing batches become gaps); `--rate` gives a flat throughput for stress tests. Records are sent one at a time, and the event timestamps are never modified.
 
-How the pieces connect: the Gold job writes every micro-batch to its Gold Iceberg table **and** to ClickHouse, retry-safe on both sides ([streaming/serving.py](streaming/serving.py)). Superset reads ClickHouse with a read-only user; its connection, datasets, charts and dashboard are imported at start-up from [superset/build_bundle.py](superset/build_bundle.py). The ClickHouse schema ([storage/clickhouse/schema.sql](storage/clickhouse/schema.sql)) is applied on every `up` by the one-shot `clickhouse-schema` service.
+How the pieces connect: the Gold job writes every micro-batch to its Gold Iceberg table **and** to ClickHouse, retry-safe on both sides ([streaming/serving.py](streaming/serving.py)). Superset reads ClickHouse with a read-only user; its connection, datasets, charts and dashboard are imported at start-up from [superset/build_bundle.py](superset/build_bundle.py). The ClickHouse schema ([storage/clickhouse/schema.sql](storage/clickhouse/schema.sql)) and the ClickHouse users are applied on every `up` by the one-shot `clickhouse-init` service ([storage/clickhouse/init.sh](storage/clickhouse/init.sh)).
 
 ## UIs (localhost only)
 

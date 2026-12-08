@@ -11,7 +11,7 @@ x-lakehouse-s3-env: &lakehouse-s3-env
   AWS_REGION: ${S3_REGION:?set in .env}
   AWS_DEFAULT_REGION: ${S3_REGION:?set in .env}
 
-# ClickHouse connection of the Gold job (least-privilege writer, created by storage/clickhouse/init).
+# ClickHouse connection of the Gold job (least-privilege writer, created by clickhouse-init).
 x-clickhouse-writer-env: &clickhouse-writer-env
   CLICKHOUSE_HOST: clickhouse
   CLICKHOUSE_PORT: "8123"
@@ -75,9 +75,6 @@ services:
       # Topics are created explicitly (python -m ingestion.topics create)
       # so partitions/retention are deliberate, not defaults.
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
-      # Largest record batch the broker accepts. An Events message is < 1 KB, but the producer
-      # batches up to 1 MB (batch.size), so 2 MB leaves headroom above the 1 MB default.
-      KAFKA_MESSAGE_MAX_BYTES: 2097152
 
       KAFKA_LOG_DIRS: /var/lib/kafka/data
     volumes:
@@ -172,8 +169,6 @@ services:
               "--host", "spark-master", "--port", "7077", "--webui-port", "8080"]
     depends_on:
       iceberg-rest:
-        condition: service_healthy
-      kafka:
         condition: service_healthy
     environment:
       <<: *lakehouse-s3-env
@@ -289,7 +284,7 @@ services:
         condition: service_started
       iceberg-rest:
         condition: service_healthy
-      clickhouse-schema:
+      clickhouse-init:
         condition: service_completed_successfully
     environment:
       <<: [*lakehouse-s3-env, *clickhouse-writer-env]
@@ -309,15 +304,14 @@ services:
     depends_on:
       spark-worker:
         condition: service_started
-      clickhouse-schema:
+      clickhouse-init:
         condition: service_completed_successfully
     environment:
       <<: [*lakehouse-s3-env, *clickhouse-writer-env]
 
   # ---------------------------------------------------------------------------
   # Serving: ClickHouse holds a query-optimised copy of the Gold tables for dashboards.
-  # Users are created on first start (empty volume) by storage/clickhouse/init; the schema is
-  # applied on every `up` by the clickhouse-schema service below.
+  # Users, grants and schema are applied on every `up` by the clickhouse-init service below.
   # ---------------------------------------------------------------------------
   clickhouse:
     image: clickhouse/clickhouse-server:26.8.55.16
@@ -326,13 +320,10 @@ services:
       CLICKHOUSE_USER: ${CLICKHOUSE_ADMIN_USER:?set in .env}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?set in .env}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"   # admin may create users (SQL-driven access control)
-      CLICKHOUSE_WRITER_PASSWORD: ${CLICKHOUSE_WRITER_PASSWORD:?set in .env}
-      CLICKHOUSE_SUPERSET_PASSWORD: ${CLICKHOUSE_SUPERSET_PASSWORD:?set in .env}
     ports:
       - "127.0.0.1:8123:8123"   # HTTP interface (queries, /play web console)
     volumes:
       - clickhouse-data:/var/lib/clickhouse
-      - ./storage/clickhouse/init:/docker-entrypoint-initdb.d:ro
     ulimits:
       nofile: {soft: 262144, hard: 262144}
     healthcheck:
@@ -342,26 +333,28 @@ services:
       retries: 12
       start_period: 20s
 
-  # One-shot, on every `up`: apply storage/clickhouse/schema.sql (idempotent), so schema changes
-  # reach an existing volume. Users are created once by storage/clickhouse/init.
-  clickhouse-schema:
+  # One-shot, on every `up`: users, grants and schema (storage/clickhouse/init.sh, idempotent),
+  # so a new or an existing volume always matches the current setup.
+  clickhouse-init:
     image: clickhouse/clickhouse-server:26.8.55.16
-    container_name: gnip-clickhouse-schema
+    container_name: gnip-clickhouse-init
     restart: "no"
     depends_on:
       clickhouse:
         condition: service_healthy
-    entrypoint: ["bash", "-c", "clickhouse client --host clickhouse --user \"$$CH_USER\" --password \"$$CH_PASSWORD\" --multiquery --queries-file /schema.sql && echo schema applied"]
+    entrypoint: ["bash", "/init/init.sh"]
     environment:
       CH_USER: ${CLICKHOUSE_ADMIN_USER:?set in .env}
       CH_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?set in .env}
+      CLICKHOUSE_WRITER_PASSWORD: ${CLICKHOUSE_WRITER_PASSWORD:?set in .env}
+      CLICKHOUSE_SUPERSET_PASSWORD: ${CLICKHOUSE_SUPERSET_PASSWORD:?set in .env}
     volumes:
-      - ./storage/clickhouse/schema.sql:/schema.sql:ro
+      - ./storage/clickhouse:/init:ro
 
   # ---------------------------------------------------------------------------
   # Visualization: Apache Superset (UI http://127.0.0.1:8088) on ClickHouse.
-  # superset-db holds Superset's own metadata; superset-init migrates it and imports the
-  # dashboard bundle built from superset/build_bundle.py.
+  # superset-db holds Superset's own metadata. Every start of `superset` first runs
+  # superset/bootstrap.sh (migrate, admin user, import of superset/build_bundle.py), then the UI.
   # ---------------------------------------------------------------------------
   superset-db:
     image: postgres:17.12-alpine
@@ -378,26 +371,24 @@ services:
       timeout: 5s
       retries: 12
 
-  superset-init:
-    <<: *superset-common
-    container_name: gnip-superset-init
-    restart: "no"
-    command: ["bash", "/app/gnip/bootstrap.sh"]
-    depends_on:
-      superset-db:
-        condition: service_healthy
-      clickhouse-schema:
-        condition: service_completed_successfully
-
   superset:
     <<: *superset-common
     container_name: gnip-superset
     restart: unless-stopped
+    command: ["bash", "-c", "bash /app/gnip/bootstrap.sh && exec /app/docker/entrypoints/run-server.sh"]
     depends_on:
-      superset-init:
+      superset-db:
+        condition: service_healthy
+      clickhouse-init:
         condition: service_completed_successfully
     ports:
       - "127.0.0.1:8088:8088"
+    healthcheck:                 # the image's check, with time for the bootstrap before the UI starts
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8088/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 180s
 
 volumes:
   kafka-data:

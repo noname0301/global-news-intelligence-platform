@@ -1,5 +1,5 @@
 -- Serving copy of the Gold tables (Gold Iceberg tables are the system of record).
--- Applied on every `docker compose up` by the one-shot clickhouse-schema service, so it must stay
+-- Applied on every `docker compose up` by the one-shot clickhouse-init service (init.sh), so it must stay
 -- idempotent: CREATE TABLE IF NOT EXISTS, CREATE OR REPLACE VIEW. Changing an existing table's
 -- columns needs an ALTER statement here (or a reset + replay).
 --

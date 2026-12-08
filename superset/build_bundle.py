@@ -32,7 +32,7 @@ DB_NAME = "GNIP ClickHouse"
 DB_UUID = uid("database:clickhouse")
 
 # ---------------------------------------------------------------------------
-# Datasets (ClickHouse views from storage/clickhouse/init/02-schema.sql)
+# Datasets (ClickHouse views from storage/clickhouse/schema.sql)
 # ---------------------------------------------------------------------------
 
 def col(name: str, type_: str, dttm: bool = False, label: str | None = None) -> dict:

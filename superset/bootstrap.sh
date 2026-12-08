@@ -1,5 +1,5 @@
 #!/bin/bash
-# One-shot Superset setup (compose service superset-init). Idempotent: safe to run again.
+# Superset setup, run by the `superset` service before the web server on every start. Idempotent.
 #   1. migrate the metadata database   2. admin user   3. roles/permissions
 #   4. import the GNIP bundle (ClickHouse connection, datasets, charts, dashboard), overwriting
 set -euo pipefail

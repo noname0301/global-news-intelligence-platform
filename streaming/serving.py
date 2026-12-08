@@ -9,7 +9,7 @@ Retry safety (Spark may run a micro-batch again after a failure, with the same b
   The query id comes from the checkpoint, so it is stable across restarts; a new checkpoint gets a
   new id, so batch ids restarting at 0 are not confused with old ones.
 - ClickHouse: ReplacingMergeTree keyed on the Gold grain; a second copy of a row replaces the first
-  (storage/clickhouse/init/02-schema.sql).
+  (storage/clickhouse/schema.sql).
 Write order is Iceberg, then ClickHouse. If ClickHouse is down, the batch fails and is retried
 when the job restarts, so the serving copy never misses a committed batch. Together these give
 effectively-once results in both stores, not exactly-once delivery.

@@ -415,6 +415,13 @@ Redundancy review, then fixes:
   - **Docs:** transformation plan §8, §10 and §11 are marked historical. Late-data numbers now live only in 5d (5c keeps how to read them).
   - **EDA:** the Mentions analysis code was removed from `eda_gdelt.py` (its results remain in `eda_output.txt`); the script runs and prints the Events sections.
 
+## Compose simplification (2026-12-08)
+
+- **ClickHouse setup in one place:** the one-shot `clickhouse-init` ([storage/clickhouse/init.sh](storage/clickhouse/init.sh)) creates the database, users and grants, and applies `schema.sql` on every `up`. `ALTER USER` re-applies passwords from `.env`. It replaces `clickhouse-schema` plus the first-start-only `storage/clickhouse/init/01-users.sh`.
+- **Superset in one service:** `superset` runs `bootstrap.sh` (migrate, admin, import of the bundle) and then the web server on every start (was `superset-init` + `superset`). Re-import after editing the bundle: `docker compose restart superset`.
+- `spark-master` no longer waits for Kafka (only Bronze needs it); `KAFKA_MESSAGE_MAX_BYTES` removed (the 1 MB default fits Events messages and the producer's batches).
+- Verified on fresh volumes: up in 38 s; 12 ClickHouse tables/views; writer `SELECT, INSERT`, superset `SELECT` only (insert rejected); `clickhouse-init` and a Superset restart both re-run cleanly (still 13 charts, 1 dashboard). Stale references to `storage/clickhouse/init/02-schema.sql` in `serving.py` and `build_bundle.py` fixed.
+
 ## Next step: stage 5, Gold part 2b
 
 1. G5 `dyads_daily`, G7 `sources_daily`.
