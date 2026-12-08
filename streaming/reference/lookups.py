@@ -25,6 +25,9 @@ from pathlib import Path
 
 LABEL_OVERRIDES: dict[tuple[str, str], str] = {
     ("CAMEO.eventcodes.txt", "044"): "Meet at a 'third' location",   # corrupted text in source
+    # Line 156 of the source fused two entries ("...engagement106:[-5.0] Demand withdrawal"): the
+    # 1056 label is cut back here, and 106 is restored by EVENT_CODE_SUPPLEMENT below.
+    ("CAMEO.eventcodes.txt", "1056"): "Demand de-escalation of military engagement",
     ("CAMEO.ethnic.txt", "wel"): "Welsh",                          # "Welsch" typo duplicate
     ("CAMEO.knowngroup.txt", "WTO"): "World Trade Organization",    # name-variant duplicate
 }
@@ -49,9 +52,10 @@ CAMEO_LEGACY_ISO3 = {"ROM": "ROU", "TMP": "TLS", "IMY": "IMN", "MTN": "MNE"}
 # Codes that GDELT emits but the CAMEO lookup files lack: added as extra rows.
 # SSD: South Sudan (independent 2011; CAMEO.country.txt predates it). 78 events on 2026-01-01.
 CAMEO_COUNTRY_SUPPLEMENT = {"SSD": "South Sudan"}
-# 106: "Demand withdrawal" (CAMEO codebook, between 105 and 107); missing from both
-# CAMEO.eventcodes.txt and CAMEO.goldsteinscale.txt. Goldstein -5.0 = the value GDELT itself
-# records for this code (and for siblings 105, 107). Seen in batch 20260101 (1 event).
+# 106: "Demand withdrawal", Goldstein -5.0. Not a separate line in CAMEO.eventcodes.txt or
+# CAMEO.goldsteinscale.txt: the source fused it into the 1056 line ("...engagement106:[-5.0]
+# Demand withdrawal"), which gives both the label and the score. GDELT's events carry the same
+# score. 124 events in 2026-01-01..10 (both feeds).
 EVENT_CODE_SUPPLEMENT = {"106": ("Demand withdrawal", -5.0)}
 
 # FIPS codes that GDELT emits but FIPS.country.txt lacks: added as extra rows (name, ISO2).

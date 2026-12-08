@@ -32,6 +32,8 @@ def test_event_codes(tables):
     assert len(ec) == 311                                                  # 310 from the file + 106
     assert (ec["106"]["label"], ec["106"]["goldstein_scale"], ec["106"]["quad_class"]) == ("Demand withdrawal", -5.0, 3)
     assert ec["044"]["label"] == "Meet at a 'third' location"             # corrupted text fixed
+    assert ec["1056"]["label"] == "Demand de-escalation of military engagement"   # fused line split
+    assert all("[" not in r["label"] and not any(ch.isdigit() for ch in r["label"]) for r in ec.values())
     assert ec["0841"]["level"] == "full" and ec["0841"]["root_code"] == "08" and ec["0841"]["base_code"] == "084"
     assert ec["19"]["level"] == "root" and ec["19"]["base_code"] is None
     assert ec["0841"]["quad_class"] == 2 and ec["14"]["quad_class"] == 3 and ec["09"]["quad_class"] == 2
