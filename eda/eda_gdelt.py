@@ -10,6 +10,7 @@ codebook (data/schema/event_table.md). Sections:
   1 inventory and format   2 keys and duplicates   3 volume   4 time fields and lateness
   5 actors   6 event classification   7 numeric measures   8 geography   9 sources
   10 lookup coverage (codes GDELT uses that the lookup files lack)   11 what Silver's rules would flag
+  12 English vs translated feed (when both are present)
 Earlier versions analysed a single batch, including the Mentions file; Mentions are out of scope.
 """
 from __future__ import annotations
@@ -158,10 +159,12 @@ def volume(ev: pd.DataFrame, inv: pd.DataFrame) -> None:
     days = pd.Series(per_day.index, index=per_day.index)
     wd = per_day.groupby(pd.to_datetime(days).dt.day_name()).mean().round(0).astype(int)
     print("Mean events per day by weekday (few days per weekday; indicative only):", wd.sort_values().to_dict())
-    per_file_zip, per_file_raw = inv.bytes.mean(), inv.bytes_unzipped.mean()
-    print(f"Projection (English feed): ~{per_day.mean() * 365 / 1e6:.0f}M events/year; "
-          f"~{per_file_zip * 96 * 365 / 1e9:.1f} GB/year zipped, ~{per_file_raw * 96 * 365 / 1e9:.1f} GB/year unzipped; "
-          f"30 GB of unzipped text ~ {30e9 / (per_file_raw * 96):.0f} days")
+    n_days = t.dt.date.nunique()
+    for label, part in [*inv.groupby("source_set"), ("all feeds", inv)]:
+        zipped, raw_b = part.bytes.sum() / n_days, part.bytes_unzipped.sum() / n_days
+        print(f"Projection ({label}): ~{part.rows.sum() / n_days * 365 / 1e6:.0f}M events/year; "
+              f"~{zipped * 365 / 1e9:.1f} GB/year zipped, ~{raw_b * 365 / 1e9:.1f} GB/year unzipped; "
+              f"30 GB of unzipped text ~ {30e9 / raw_b:.0f} days")
 
 
 def time_fields(ev: pd.DataFrame) -> None:
@@ -295,12 +298,13 @@ def lookup_coverage(ev: pd.DataFrame, lookups: Path) -> None:
         "Geo country (FIPS)": (lookup_codes(lookups / "FIPS.country.txt", False), [f"{g}_CountryCode" for g in GEOS]),
     }
     for name, (known, cols) in checks.items():
-        counts: Counter = Counter()
-        for c in cols:
-            v = ev[c].dropna()
-            counts.update(v[~v.isin(known)].astype(str).tolist())
-        print(f"{name}: {len(known)} codes in lookup; unknown in data: "
-              + (", ".join(f"{k} ({v})" for k, v in counts.most_common(10)) or "none"))
+        for source_set, part in ev.groupby("_source_set"):
+            counts: Counter = Counter()
+            for c in cols:
+                v = part[c].dropna()
+                counts.update(v[~v.isin(known)].astype(str).tolist())
+            print(f"{name} [{source_set}]: {len(known)} codes in lookup; unknown in data: "
+                  + (", ".join(f"{k} ({v})" for k, v in counts.most_common(10)) or "none"))
 
 
 def silver_flags(ev: pd.DataFrame, m: pd.DataFrame) -> None:
@@ -322,6 +326,49 @@ def silver_flags(ev: pd.DataFrame, m: pd.DataFrame) -> None:
         print(f"{k:45s} {pct(int(v.sum()), n)}")
 
 
+def feeds(ev: pd.DataFrame, m: pd.DataFrame) -> None:
+    h("12. ENGLISH vs TRANSLATED FEED")
+    sets = ev["_source_set"]
+    if sets.nunique() < 2:
+        print("Only one feed present:", sets.unique().tolist())
+        return
+    eng, tra = ev[sets == "english"], ev[sets == "translingual"]
+    ids_e, ids_t = set(num(eng.GlobalEventID)), set(num(tra.GlobalEventID))
+    print(f"Events: english {len(eng):,} | translingual {len(tra):,} ({100 * len(tra) / len(ev):.1f}% of all)")
+    print("GlobalEventID shared between the feeds:", len(ids_e & ids_t),
+          "(must be 0: Silver deduplicates on GlobalEventID)")
+    print(f"ID ranges: english {min(ids_e):,.0f}..{max(ids_e):,.0f} | translingual {min(ids_t):,.0f}..{max(ids_t):,.0f}")
+    urls = set(eng.SOURCEURL.dropna()) & set(tra.SOURCEURL.dropna())
+    print("SOURCEURLs appearing in both feeds:", len(urls))
+    day = pd.to_datetime(ev.Day, format="%Y%m%d", errors="coerce", utc=True)
+    added = pd.to_datetime(ev.DATEADDED, format="%Y%m%d%H%M%S", errors="coerce", utc=True)
+    lag = (added.dt.normalize() - day).dt.days
+    rows = []
+    for label, mask in (("english", sets == "english"), ("translingual", sets == "translingual")):
+        q = num(ev.QuadClass[mask])
+        at = num(ev.ActionGeo_Type[mask])
+        rows.append({"feed": label, "events": int(mask.sum()),
+                     "same_day_pct": round(100 * (lag[mask] == 0).mean(), 2),
+                     "late_gt_1d_pct": round(100 * (lag[mask] > 1).mean(), 2),
+                     "conflict_pct": round(100 * q.isin([3, 4]).mean(), 1),
+                     "avg_tone": round(float(m.AvgTone[mask].mean()), 2),
+                     "avg_goldstein": round(float(m.GoldsteinScale[mask].mean()), 2),
+                     "avg_articles": round(float(m.NumArticles[mask].mean()), 2),
+                     "no_location_pct": round(100 * ((at == 0) | at.isna()).mean(), 2),
+                     "dyadic_pct": round(100 * (ev.Actor1Code[mask].notna() & ev.Actor2Code[mask].notna()).mean(), 1)})
+    print(pd.DataFrame(rows).set_index("feed").to_string())
+    for label, part in (("english", eng), ("translingual", tra)):
+        top = part.ActionGeo_CountryCode.value_counts(normalize=True).head(10).mul(100).round(1)
+        print(f"Top ActionGeo countries ({label}, %):", top.to_dict())
+    share = (ev.assign(t=sets == "translingual").dropna(subset=["ActionGeo_CountryCode"])
+             .groupby("ActionGeo_CountryCode").agg(events=("t", "size"), translated=("t", "mean")))
+    big = share[share.events >= 2000].sort_values("translated", ascending=False)
+    print("Share of events from the translated feed, countries with >= 2,000 events (highest first):" + chr(10),
+          big.head(12).assign(translated=lambda d: (100 * d.translated).round(1)).to_string())
+    dom = tra.SOURCEURL.map(lambda u: urlparse(u).netloc.removeprefix("www.") if isinstance(u, str) else None)
+    print("Translated feed: distinct domains", f"{dom.nunique():,}", "| top:", dom.value_counts().head(8).to_dict())
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--raw", type=Path, default=Path("data/raw"))
@@ -339,6 +386,7 @@ def main() -> None:
     sources(ev)
     lookup_coverage(ev, a.lookups)
     silver_flags(ev, m)
+    feeds(ev, m)
 
 
 if __name__ == "__main__":

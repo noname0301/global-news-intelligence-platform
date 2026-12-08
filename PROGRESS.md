@@ -27,10 +27,11 @@ Approach: build the whole pipeline end to end on Docker Compose with the sample 
 ## 0. EDA (done; redone 2026-12-08 on the full dataset, Events only)
 
 - **Files:** [eda/eda_gdelt.py](eda/eda_gdelt.py), [eda/eda_output.txt](eda/eda_output.txt), [eda/EDA_SUMMARY.md](eda/EDA_SUMMARY.md). The script runs in about 1 minute inside the Spark image (pandas + pyarrow).
-- **Data:** all 960 batches in `data/raw` (2026-01-01 → 01-10, no gaps), 979,990 events, English feed. The first EDA (one batch, Events + Mentions) is in the git history; Mentions are out of scope.
+- **Data:** all of `data/raw`: 960 batches × **English + translated** feeds (2026-01-01 → 01-10, no gaps), 1,524,281 events (35.7% translated). The first EDA (one batch, Events + Mentions) is in the git history; Mentions are out of scope.
 - **Main findings:**
   - Clean source: 61 fields on every line, `GlobalEventID` unique across all files, no duplicate content, `DATEADDED` = file stamp. Duplicates come only from replay.
-  - Volume: ~98k events/day (63k-130k; holidays and weekends lower), 2.1× daily cycle. 407 bytes per event unzipped: **30 GB of unzipped English text ≈ 2 years** of GDELT.
+  - Volume: ~152k events/day with both feeds (98k English + 54k translated), 2.1× daily cycle. ~400 bytes per event unzipped: **30 GB of unzipped text ≈ 16 months** of GDELT (both feeds; ~2 years English only).
+  - The two feeds share **no `GlobalEventID`** and no article, so deduplication on the ID is safe for both. The translated feed supplies 75-91% of events for countries such as Brazil, Argentina, Indonesia and Sweden.
   - `DATEADDED` is the streaming event time. `Day` is late for ~2% of events (up to 10 years), and GDELT rounds vague past dates to exactly one month or one year earlier (97% of reports > 31 days late).
   - Actor countries are CAMEO alpha-3; geo countries are FIPS 10-4 (not ISO). `EventCode` must stay a string (70% leading zeros). Goldstein and QuadClass are fully determined by the codes.
   - Codes missing from GDELT's lookup files: `106`, `SSD`, `RB`, `OC`, `YI`, all handled as supplements.
@@ -388,7 +389,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 
 ## Current state (2026-12-05)
 
-- `data/raw`: **10 days, 2026-01-01 → 01-10, 960 batches** (English events only, about 45 MB zipped), no GDELT gaps.
+- `data/raw`: **10 days, 2026-01-01 → 01-10, 960 batches × 2 feeds = 1,920 files** (English + translated, 104 MB zipped, 1,524,281 events), no GDELT gaps. The translated files were added 2026-12-08 and have **not yet been run through the pipeline**: the next e2e run or demo preload will include them (about 1.5× the events, so allow more time).
 - Stack after the last e2e run (43/43, paced `--speed 3600`):
   - Kafka = Bronze = Silver = **979,990** events (Bronze holds 2× after the re-send test).
   - Gold G1 978,462 and G2 977,832 (hour-aligned) = Silver in closed windows; G3 979,990 by event date.

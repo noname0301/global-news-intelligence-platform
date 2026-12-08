@@ -1,277 +1,313 @@
 
 ==============================================================================
-1. INVENTORY AND FORMAT: 960 files, 979,990 events x 61 columns
+1. INVENTORY AND FORMAT: 1920 files, 1,524,281 events x 61 columns
 ==============================================================================
-Files by source set: {'english': 960}
+Files by source set: {'english': 960, 'translingual': 960}
 Batch range: 2026-01-01 00:00 .. 2026-01-10 23:45 UTC | expected 960 batches, present 960, missing 0
 Lines with a field count other than 61: 0
-Rows per batch: {'count': 960.0, 'mean': 1021.0, 'std': 402.0, 'min': 265.0, '25%': 714.0, '50%': 950.0, '75%': 1280.0, 'max': 2968.0}
-Size: 61.3 MB zipped, 398.7 MB unzipped (ratio 6.5x); 407 bytes per event as tab-separated text
+Rows per batch: {'count': 1920.0, 'mean': 794.0, 'std': 394.0, 'min': 131.0, '25%': 510.0, '50%': 716.0, '75%': 983.0, 'max': 2968.0}
+Size: 103.3 MB zipped, 606.9 MB unzipped (ratio 5.9x); 398 bytes per event as tab-separated text
 
 Null % and distinct values per column:
                         null_pct  distinct
-GlobalEventID               0.0    979990
+GlobalEventID               0.0   1524281
 Day                         0.0        47
 MonthYear                   0.0         4
 Year                        0.0         3
 FractionDate                0.0        47
-Actor1Code                  8.9      3643
-Actor1Name                  8.9      4438
-Actor1CountryCode          41.5       215
-Actor1KnownGroupCode       98.9        37
-Actor1EthnicCode           99.4       191
-Actor1Religion1Code        98.8        13
-Actor1Religion2Code        99.7        13
-Actor1Type1Code            57.4        32
-Actor1Type2Code            97.6        24
-Actor1Type3Code           100.0        17
-Actor2Code                 27.7      3343
-Actor2Name                 27.7      3998
-Actor2CountryCode          53.4       215
-Actor2KnownGroupCode       99.0        35
-Actor2EthnicCode           99.6       180
-Actor2Religion1Code        99.0        13
-Actor2Religion2Code        99.8        14
-Actor2Type1Code            67.0        31
-Actor2Type2Code            98.3        24
-Actor2Type3Code           100.0        17
+Actor1Code                  9.4      4508
+Actor1Name                  9.4      4901
+Actor1CountryCode          44.2       215
+Actor1KnownGroupCode       99.1        38
+Actor1EthnicCode           99.5       223
+Actor1Religion1Code        98.9        14
+Actor1Religion2Code        99.8        14
+Actor1Type1Code            56.2        32
+Actor1Type2Code            97.8        25
+Actor1Type3Code           100.0        19
+Actor2Code                 31.0      4018
+Actor2Name                 31.0      4410
+Actor2CountryCode          56.1       215
+Actor2KnownGroupCode       99.2        37
+Actor2EthnicCode           99.6       209
+Actor2Religion1Code        99.2        13
+Actor2Religion2Code        99.8        15
+Actor2Type1Code            68.5        31
+Actor2Type2Code            98.5        25
+Actor2Type3Code           100.0        18
 IsRootEvent                 0.0         2
-EventCode                   0.0       231
+EventCode                   0.0       234
 EventBaseCode               0.0       140
 EventRootCode               0.0        20
 QuadClass                   0.0         4
 GoldsteinScale              0.0        42
-NumMentions                 0.0       120
+NumMentions                 0.0       126
 NumSources                  0.0        19
-NumArticles                 0.0       115
-AvgTone                     0.0     75923
+NumArticles                 0.0       125
+AvgTone                     0.0    108634
 Actor1Geo_Type              0.0         6
-Actor1Geo_Fullname         11.3     24541
-Actor1Geo_CountryCode      11.3       246
-Actor1Geo_ADM1Code         11.3      2778
-Actor1Geo_ADM2Code         49.0      7065
-Actor1Geo_Lat              11.3     19235
-Actor1Geo_Long             11.3     20550
-Actor1Geo_FeatureID        11.3     24058
+Actor1Geo_Fullname         12.2     32631
+Actor1Geo_CountryCode      12.1       250
+Actor1Geo_ADM1Code         12.1      3322
+Actor1Geo_ADM2Code         51.5      9040
+Actor1Geo_Lat              12.2     24437
+Actor1Geo_Long             12.2     26553
+Actor1Geo_FeatureID        12.1     31844
 Actor2Geo_Type              0.0         6
-Actor2Geo_Fullname         29.5     20923
-Actor2Geo_CountryCode      29.5       248
-Actor2Geo_ADM1Code         29.5      2675
-Actor2Geo_ADM2Code         64.4      5538
-Actor2Geo_Lat              29.5     16699
-Actor2Geo_Long             29.5     17801
-Actor2Geo_FeatureID        29.5     20517
+Actor2Geo_Fullname         33.0     26788
+Actor2Geo_CountryCode      32.9       249
+Actor2Geo_ADM1Code         32.9      3158
+Actor2Geo_ADM2Code         66.3      7097
+Actor2Geo_Lat              33.0     20579
+Actor2Geo_Long             33.0     22323
+Actor2Geo_FeatureID        32.9     26165
 ActionGeo_Type              0.0         6
-ActionGeo_Fullname          2.7     25422
-ActionGeo_CountryCode       2.7       249
-ActionGeo_ADM1Code          2.7      2818
-ActionGeo_ADM2Code         50.5      6102
-ActionGeo_Lat               2.7     19839
-ActionGeo_Long              2.7     21196
-ActionGeo_FeatureID         2.7     24910
+ActionGeo_Fullname          3.1     33943
+ActionGeo_CountryCode       3.1       250
+ActionGeo_ADM1Code          3.1      3361
+ActionGeo_ADM2Code         50.6      8152
+ActionGeo_Lat               3.1     25286
+ActionGeo_Long              3.1     27488
+ActionGeo_FeatureID         3.1     33113
 DATEADDED                   0.0       960
-SOURCEURL                   0.0    194392
+SOURCEURL                   0.0    429939
 
 ==============================================================================
 2. KEYS AND DUPLICATES
 ==============================================================================
-GlobalEventID numeric: 979,990 (100.00%) | unique across all files: True | range 1,281,735,146..1,283,259,219
-ID ranges of consecutive batches overlapping (IDs not strictly increasing by batch): 0
+GlobalEventID numeric: 1,524,281 (100.00%) | unique across all files: True | range 1,281,735,146..1,283,260,915
+ID ranges of consecutive batches overlapping (IDs not strictly increasing by batch): 845
 Same content under different IDs (excl. ID and DATEADDED): 0 (0.00%)
-DATEADDED == file stamp: 979,990 (100.00%)
-Distinct SOURCEURL: 194,392 | events per URL: {'count': 194392.0, 'mean': 5.04, 'std': 6.84, 'min': 1.0, '25%': 1.0, '50%': 3.0, '75%': 6.0, 'max': 277.0}
+DATEADDED == file stamp: 1,524,281 (100.00%)
+Distinct SOURCEURL: 429,939 | events per URL: {'count': 429939.0, 'mean': 3.55, 'std': 5.14, 'min': 1.0, '25%': 1.0, '50%': 2.0, '75%': 4.0, 'max': 389.0}
 
 ==============================================================================
 3. VOLUME (by DATEADDED, UTC)
 ==============================================================================
 Events per day:
  _file_stamp
-2026-01-01     63029
-2026-01-02     73887
-2026-01-03     70613
-2026-01-04     73331
-2026-01-05    112019
-2026-01-06    124325
-2026-01-07    130139
-2026-01-08    127488
-2026-01-09    124656
-2026-01-10     80503
-Per day: mean 97,999 | min 63,029 | max 130,139
-Mean events per hour of day (UTC): {0: 6415, 1: 5030, 2: 4234, 3: 3624, 4: 2996, 5: 3298, 6: 3452, 7: 3242, 8: 3399, 9: 3300, 10: 3702, 11: 4129, 12: 3994, 13: 4321, 14: 4537, 15: 4624, 16: 4672, 17: 4678, 18: 4491, 19: 4579, 20: 4248, 21: 3816, 22: 3732, 23: 3488}
-Busiest / quietest hour ratio: 2.14
-Mean events per day by weekday (few days per weekday; indicative only): {'Sunday': 73331, 'Saturday': 75558, 'Thursday': 95258, 'Friday': 99272, 'Monday': 112019, 'Tuesday': 124325, 'Wednesday': 130139}
-Projection (English feed): ~36M events/year; ~2.2 GB/year zipped, ~14.6 GB/year unzipped; 30 GB of unzipped text ~ 753 days
+2026-01-01     97438
+2026-01-02    116151
+2026-01-03    120914
+2026-01-04    120187
+2026-01-05    174730
+2026-01-06    185933
+2026-01-07    197179
+2026-01-08    193693
+2026-01-09    189960
+2026-01-10    128096
+Per day: mean 152,428 | min 97,438 | max 197,179
+Mean events per hour of day (UTC): {0: 8737, 1: 6731, 2: 5630, 3: 4831, 4: 4230, 5: 4894, 6: 5291, 7: 5486, 8: 5911, 9: 6008, 10: 6516, 11: 7031, 12: 7112, 13: 7489, 14: 7505, 15: 7437, 16: 7479, 17: 7465, 18: 7079, 19: 6998, 20: 6442, 21: 5774, 22: 5480, 23: 4872}
+Busiest / quietest hour ratio: 2.07
+Mean events per day by weekday (few days per weekday; indicative only): {'Sunday': 120187, 'Saturday': 124505, 'Thursday': 145566, 'Friday': 153056, 'Monday': 174730, 'Tuesday': 185933, 'Wednesday': 197179}
+Projection (english): ~36M events/year; ~2.2 GB/year zipped, ~14.6 GB/year unzipped; 30 GB of unzipped text ~ 753 days
+Projection (translingual): ~20M events/year; ~1.5 GB/year zipped, ~7.6 GB/year unzipped; 30 GB of unzipped text ~ 1440 days
+Projection (all feeds): ~56M events/year; ~3.8 GB/year zipped, ~22.2 GB/year unzipped; 30 GB of unzipped text ~ 494 days
 
 ==============================================================================
 4. TIME FIELDS (Day = event date, DATEADDED = GDELT publication, UTC)
 ==============================================================================
 Day unparseable: 0 | DATEADDED unparseable: 0
 Report lag (date(DATEADDED) - Day):
- future (<0)           0  (0.0%)
-same day       958314  (97.79%)
-1 day             2413  (0.25%)
-2 days                0  (0.0%)
-3-7 days          5727  (0.58%)
-8-31 days         4800  (0.49%)
-32-366 days       8496  (0.87%)
-> 1 year           240  (0.02%)
+ future (<0)            0  (0.0%)
+same day       1496462  (98.17%)
+1 day              4302  (0.28%)
+2 days                 0  (0.0%)
+3-7 days           7056  (0.46%)
+8-31 days          5366  (0.35%)
+32-366 days       10853  (0.71%)
+> 1 year            242  (0.02%)
 Distinct Day values: 47 | min 20160104 | max 20260110
 Most common Day values among reports > 1 day late:
  Day
-20250106    1312
-20250107    1258
-20250108    1258
-20250109    1208
-20260102    1143
-20250105    1070
-20260101    1003
-20251231     884
-20251208     868
-20251207     812
-20260103     734
-20250110     672
-Reports > 31 days late whose Day has the same day-of-month as DATEADDED: 97.3% (GDELT rounds vague past dates to 'one month / one year earlier')
-MonthYear == Day[:6]: 979,990 (100.00%) | Year == Day[:4]: 979,990 (100.00%)
+20250108    1581
+20250106    1574
+20250107    1515
+20250109    1495
+20260102    1421
+20250105    1369
+20260101    1361
+20251231    1236
+20251208     921
+20250110     906
+20260103     856
+20251207     855
+Reports > 31 days late whose Day has the same day-of-month as DATEADDED: 97.8% (GDELT rounds vague past dates to 'one month / one year earlier')
+MonthYear == Day[:6]: 1,524,281 (100.00%) | Year == Day[:4]: 1,524,281 (100.00%)
 FractionDate vs Year + day_of_year/365, max abs diff: 0.011
 
 ==============================================================================
 5. ACTORS (Actor*CountryCode = CAMEO alpha-3)
 ==============================================================================
-Actor1 present: 892,970 (91.12%) | Actor2: 708,250 (72.27%) | both (dyadic): 621,230 (63.39%) | neither: 0 (0.00%)
-Actor1CountryCode     present       573,609 (58.53%) | Actor2CountryCode present 457,087 (46.64%)
-Actor1Type1Code       present       417,628 (42.62%) | Actor2Type1Code present 323,387 (33.00%)
-Actor1KnownGroupCode  present         10,300 (1.05%) | Actor2KnownGroupCode present 9,340 (0.95%)
-Actor1EthnicCode      present          5,399 (0.55%) | Actor2EthnicCode present 4,102 (0.42%)
-Actor1Religion1Code   present         11,577 (1.18%) | Actor2Religion1Code present 9,615 (0.98%)
-Actor1Type2Code       present         23,425 (2.39%) | Actor2Type2Code present 16,820 (1.72%)
-Actor1Type3Code       present            417 (0.04%) | Actor2Type3Code present 231 (0.02%)
-Top Actor1CountryCode: {'USA': 182683, 'VEN': 34784, 'GBR': 25386, 'CHN': 19155, 'RUS': 16938, 'DNK': 16146, 'ISR': 14942, 'CAN': 12838, 'IND': 12327, 'FRA': 11277, 'NGA': 11199, 'UKR': 10889}
-Top Actor1Type1Code: {'GOV': 140816, 'COP': 35441, 'CVL': 28722, 'BUS': 27284, 'JUD': 25093, 'MIL': 23784, 'EDU': 22798, 'LEG': 21837, 'MED': 19851, 'OPP': 10026}
-Country dyads: 272,954 (27.85%); cross-border: 208,096 (76.24%); distinct directed pairs: 6,628
+Actor1 present: 1,381,245 (90.62%) | Actor2: 1,051,502 (68.98%) | both (dyadic): 908,466 (59.60%) | neither: 0 (0.00%)
+Actor1CountryCode     present       850,523 (55.80%) | Actor2CountryCode present 668,754 (43.87%)
+Actor1Type1Code       present       667,731 (43.81%) | Actor2Type1Code present 480,657 (31.53%)
+Actor1KnownGroupCode  present         13,603 (0.89%) | Actor2KnownGroupCode present 11,562 (0.76%)
+Actor1EthnicCode      present          8,239 (0.54%) | Actor2EthnicCode present 5,834 (0.38%)
+Actor1Religion1Code   present         16,329 (1.07%) | Actor2Religion1Code present 12,708 (0.83%)
+Actor1Type2Code       present         33,630 (2.21%) | Actor2Type2Code present 23,080 (1.51%)
+Actor1Type3Code       present            533 (0.03%) | Actor2Type3Code present 308 (0.02%)
+Top Actor1CountryCode: {'USA': 211198, 'VEN': 56849, 'RUS': 42183, 'GBR': 30024, 'UKR': 30009, 'CHN': 26898, 'DNK': 24263, 'ISR': 22972, 'FRA': 20589, 'EUR': 17554, 'IRN': 16049, 'IND': 14724}
+Top Actor1Type1Code: {'GOV': 233121, 'COP': 52189, 'CVL': 50388, 'MIL': 46173, 'BUS': 45520, 'JUD': 34487, 'LEG': 32013, 'MED': 31252, 'EDU': 30362, 'OPP': 15877}
+Country dyads: 394,707 (25.89%); cross-border: 307,401 (77.88%); distinct directed pairs: 7,764
 Top cross-border dyads:
  Actor1CountryCode  Actor2CountryCode
-USA                VEN                  10504
-VEN                USA                   8401
-DNK                USA                   3275
-RUS                UKR                   3244
-USA                DNK                   3087
-UKR                RUS                   2770
-CHN                USA                   2033
-RUS                USA                   2022
-ISR                PSE                   2021
-GBR                USA                   1814
-PSE                ISR                   1754
-USA                RUS                   1695
+USA                VEN                  14600
+VEN                USA                  11427
+RUS                UKR                   8534
+UKR                RUS                   6513
+DNK                USA                   4514
+USA                DNK                   4354
+RUS                USA                   3538
+ISR                PSE                   2925
+USA                RUS                   2805
+RUS                VEN                   2763
+CHN                USA                   2723
+PSE                ISR                   2714
 
 ==============================================================================
 6. EVENT CLASSIFICATION (CAMEO)
 ==============================================================================
-EventCode with leading zero: 684,590 (69.86%) | lengths: {3: 945320, 4: 34670}
+EventCode with leading zero: 1,065,470 (69.90%) | lengths: {3: 1470412, 4: 53869}
 Hierarchy violations (Code !startswith Base !startswith Root): 0
-Distinct EventCode / Base / Root: 231 140 20
+Distinct EventCode / Base / Root: 234 140 20
 EventRootCode:
  EventRootCode
-04 Consult                             214163
-01 Make public statement               148543
-05 Engage in diplomatic cooperation     84586
-11 Disapprove                           74832
-02 Appeal                               71655
-19 Fight                                65596
-03 Express intent to cooperate          57045
-17 Coerce                               48900
-08 Yield                                35995
-07 Provide aid                          30653
-12 Reject                               26607
-13 Threaten                             23582
-06 Engage in material cooperation       21804
-09 Investigate                          20146
-18 Assault                              16796
-10 Demand                               13342
-14 Protest                              11176
-16 Reduce relations                      8773
-15 Exhibit force posture                 5495
-20 Use unconventional mass violence       301
+04 Consult                             337381
+01 Make public statement               212817
+05 Engage in diplomatic cooperation    138545
+02 Appeal                              113894
+11 Disapprove                          112355
+19 Fight                               105050
+03 Express intent to cooperate          90350
+17 Coerce                               68416
+08 Yield                                57265
+07 Provide aid                          48101
+12 Reject                               45321
+13 Threaten                             37494
+09 Investigate                          35754
+06 Engage in material cooperation       31363
+18 Assault                              28794
+10 Demand                               20353
+14 Protest                              17805
+16 Reduce relations                     13901
+15 Exhibit force posture                 8849
+20 Use unconventional mass violence       473
 QuadClass:
  QuadClass
-Verbal Cooperation      575992  (58.8%)
-Verbal Conflict         149539  (15.3%)
-Material Conflict       145861  (14.9%)
-Material Cooperation    108598  (11.1%)
-IsRootEvent = 1: 522,504 (53.32%)
-EventCodes with > 1 distinct Goldstein value: 0 of 231
+Verbal Cooperation      892987  (58.6%)
+Verbal Conflict         233328  (15.3%)
+Material Conflict       225483  (14.8%)
+Material Cooperation    172483  (11.3%)
+IsRootEvent = 1: 915,854 (60.08%)
+EventCodes with > 1 distinct Goldstein value: 0 of 234
 Root code -> QuadClass mapping consistent: True
 
 ==============================================================================
 7. NUMERIC MEASURES
 ==============================================================================
-       GoldsteinScale  NumMentions  NumSources  NumArticles   AvgTone
-count        979990.0     979990.0    979990.0     979990.0  979990.0
-mean             0.25         4.54        1.05         4.43     -2.37
-std              4.74         4.38        0.43         4.01      4.11
-min             -10.0          1.0         1.0          1.0    -36.36
-25%              -2.0          2.0         1.0          2.0      -5.0
-50%               1.0          3.0         1.0          3.0     -2.39
-75%               3.4          6.0         1.0          6.0      0.31
-90%               6.4         10.0         1.0         10.0      2.78
-99%               8.0         18.0         2.0         14.0      7.34
-max              10.0        800.0        32.0        375.0     21.88
+       GoldsteinScale  NumMentions  NumSources  NumArticles    AvgTone
+count       1524281.0    1524281.0   1524281.0    1524281.0  1524281.0
+mean             0.26         5.59        1.04         5.46      -2.22
+std               4.8         4.81        0.36         4.45       3.99
+min             -10.0          1.0         1.0          1.0     -36.36
+25%              -2.0          2.0         1.0          2.0      -4.72
+50%               1.0          4.0         1.0          4.0       -2.2
+75%               3.4         10.0         1.0         10.0       0.36
+90%               7.0         10.0         1.0         10.0       2.73
+99%               8.0         20.0         2.0         18.0       7.17
+max              10.0        800.0        32.0        375.0      28.85
 
 Spearman correlations:
                  GoldsteinScale  NumMentions  NumSources  NumArticles  AvgTone
-GoldsteinScale            1.00         0.01       -0.01         0.01     0.34
-NumMentions               0.01         1.00        0.15         1.00     0.04
-NumSources               -0.01         0.15        1.00         0.15    -0.02
-NumArticles               0.01         1.00        0.15         1.00     0.04
-AvgTone                   0.34         0.04       -0.02         0.04     1.00
+GoldsteinScale            1.00         0.01       -0.01         0.01     0.33
+NumMentions               0.01         1.00        0.13         0.99     0.05
+NumSources               -0.01         0.13        1.00         0.13    -0.02
+NumArticles               0.01         0.99        0.13         1.00     0.05
+AvgTone                   0.33         0.05       -0.02         0.05     1.00
 
-NumSources <= NumArticles <= NumMentions: 979,990 (100.00%)
-NumMentions == NumArticles: 961,602 (98.12%)
+NumSources <= NumArticles <= NumMentions: 1,524,281 (100.00%)
+NumMentions == NumArticles: 1,495,803 (98.13%)
 Goldstein outside [-10, 10]: 0 | AvgTone outside [-100, 100]: 0
-AvgTone < -1.5 (negative): 58.8% | > +1.5 (positive): 16.7% | in between: 24.5%
+AvgTone < -1.5 (negative): 57.3% | > +1.5 (positive): 16.5% | in between: 26.2%
 By QuadClass:
                        events  avg_tone  avg_goldstein  avg_articles
 q                                                                  
-Material Conflict     145861     -5.06          -7.94          4.42
-Material Cooperation  108598      -2.1           5.12          4.77
-Verbal Conflict       149539     -3.85          -3.47          4.36
-Verbal Cooperation    575992     -1.36           2.38          4.39
-Article-weighted tone: -2.27 (unweighted -2.37)
+Material Conflict     225483     -4.77          -8.06          5.44
+Material Cooperation  172483     -1.96           4.96          5.81
+Verbal Conflict       233328     -3.66          -3.54          5.39
+Verbal Cooperation    892987     -1.26           2.45          5.42
+Article-weighted tone: -2.13 (unweighted -2.22)
 
 ==============================================================================
 8. GEOGRAPHY (*Geo_CountryCode = FIPS 10-4, not ISO)
 ==============================================================================
-Actor1Geo_Type: {'0': 110748, '1': 230532, '2': 123834, '3': 145892, '4': 347889, '5': 21095} | CountryCode present: 869,329 (88.71%)
-Actor2Geo_Type: {'0': 289128, '1': 193937, '2': 93061, '3': 108960, '4': 279665, '5': 15239} | CountryCode present: 690,927 (70.50%)
-ActionGeo_Type: {'0': 26603, '1': 246092, '2': 135643, '3': 165547, '4': 382516, '5': 23589} | CountryCode present: 953,499 (97.30%)
-ActionGeo resolution: country 246,092 (25.11%) | state 159,232 (16.25%) | city 548,063 (55.93%) | none (0 / blank) 26,603 (2.71%)
+Actor1Geo_Type: {'0': 185136, '1': 447762, '2': 134614, '3': 164837, '4': 565371, '5': 26561} | CountryCode present: 1,339,276 (87.86%)
+Actor2Geo_Type: {'0': 502237, '1': 350159, '2': 100612, '3': 124085, '4': 428676, '5': 18512} | CountryCode present: 1,022,133 (67.06%)
+ActionGeo_Type: {'0': 46940, '1': 486802, '2': 147315, '3': 186307, '4': 627065, '5': 29852} | CountryCode present: 1,477,508 (96.93%)
+ActionGeo resolution: country 486,802 (31.94%) | state 177,167 (11.62%) | city 813,372 (53.36%) | none (0 / blank) 46,940 (3.08%)
 ActionGeo Lat/Long out of range: 0
-Top ActionGeo_CountryCode: {'US': 319244, 'VE': 63620, 'IN': 47406, 'UK': 43274, 'CH': 27402, 'IS': 27369, 'NI': 26372, 'RS': 22261, 'CA': 21165, 'AS': 18369, 'IR': 17623, 'UP': 16844, 'GL': 14299, 'FR': 14278, 'PK': 12419}
-Distinct ActionGeo_CountryCode: 249 | distinct FeatureID: 24,910
-FeatureIDs with > 1 Fullname spelling: 467
-Non-numeric FeatureID: 381,847 (38.96%) e.g. ['UP', 'AE', 'VE', 'NY', 'AO', 'BR', 'MN', 'ID']
+Top ActionGeo_CountryCode: {'US': 368943, 'VE': 111030, 'IN': 57515, 'RS': 55964, 'UP': 52252, 'UK': 51251, 'IS': 43387, 'CH': 39210, 'FR': 29995, 'IR': 28523, 'NI': 26947, 'CA': 23549, 'SP': 23107, 'GL': 21006, 'IT': 20686}
+Distinct ActionGeo_CountryCode: 250 | distinct FeatureID: 33,113
+FeatureIDs with > 1 Fullname spelling: 757
+Non-numeric FeatureID: 634,284 (41.61%) e.g. ['UP', 'AE', 'VE', 'NY', 'AO', 'BR', 'MN', 'ID']
 
 ==============================================================================
 9. SOURCES
 ==============================================================================
-Non-http SOURCEURL: 0 | distinct domains: 7,751
-Top domains: {'yahoo.com': 19938, 'dailymail.co.uk': 11909, 'timesofindia.indiatimes.com': 7558, 'globalsecurity.org': 6411, 'hindustantimes.com': 6337, 'thehindu.com': 6281, 'el-balad.com': 6244, 'economictimes.indiatimes.com': 5883, 'punchng.com': 5495, 'nypost.com': 5320, 'moneycontrol.com': 5216, 'indianexpress.com': 4992}
-Domains covering 50% / 80% of events: 273 / 1294
+Non-http SOURCEURL: 0 | distinct domains: 13,302
+Top domains: {'yahoo.com': 19938, 'dailymail.co.uk': 11909, 'zazoom.it': 8630, 'timesofindia.indiatimes.com': 7558, 'globalsecurity.org': 6411, 'hindustantimes.com': 6337, 'thehindu.com': 6282, 'el-balad.com': 6244, 'dw.com': 6002, 'economictimes.indiatimes.com': 5883, 'punchng.com': 5495, 'nypost.com': 5320}
+Domains covering 50% / 80% of events: 577 / 2411
 
 ==============================================================================
 10. LOOKUP COVERAGE (codes in the data that the lookup files lack)
 ==============================================================================
-EventCode: 310 codes in lookup; unknown in data: 106 (88)
-Actor country (CAMEO): 261 codes in lookup; unknown in data: SSD (669)
-Actor type (CAMEO): 39 codes in lookup; unknown in data: none
-Geo country (FIPS): 274 codes in lookup; unknown in data: RB (466), OC (92), YI (15)
+EventCode [english]: 310 codes in lookup; unknown in data: 106 (88)
+EventCode [translingual]: 310 codes in lookup; unknown in data: 106 (36)
+Actor country (CAMEO) [english]: 261 codes in lookup; unknown in data: SSD (669)
+Actor country (CAMEO) [translingual]: 261 codes in lookup; unknown in data: SSD (111)
+Actor type (CAMEO) [english]: 39 codes in lookup; unknown in data: none
+Actor type (CAMEO) [translingual]: 39 codes in lookup; unknown in data: none
+Geo country (FIPS) [english]: 274 codes in lookup; unknown in data: RB (466), OC (92), YI (15)
+Geo country (FIPS) [translingual]: 274 codes in lookup; unknown in data: RB (3509), YI (101), OC (9)
 
 ==============================================================================
 11. WHAT SILVER'S RULES WOULD FLAG (share of events)
 ==============================================================================
-is_late (report lag > 1 day)                  19,263 (1.97%)
-event_date_far_past (lag > 365 days)          240 (0.02%)
+is_late (report lag > 1 day)                  23,517 (1.54%)
+event_date_far_past (lag > 365 days)          242 (0.02%)
 event_date_future                             0 (0.00%)
-no action location (ActionGeo_Type 0/blank)   26,603 (2.71%)
-not dyadic (Actor1 or Actor2 missing)         358,760 (36.61%)
-tone_category negative (< -1.5)               576,348 (58.81%)
-conflict (QuadClass 3-4)                      295,400 (30.14%)
+no action location (ActionGeo_Type 0/blank)   46,940 (3.08%)
+not dyadic (Actor1 or Actor2 missing)         615,815 (40.40%)
+tone_category negative (< -1.5)               873,224 (57.29%)
+conflict (QuadClass 3-4)                      458,811 (30.10%)
+
+==============================================================================
+12. ENGLISH vs TRANSLATED FEED
+==============================================================================
+Events: english 979,990 | translingual 544,291 (35.7% of all)
+GlobalEventID shared between the feeds: 0 (must be 0: Silver deduplicates on GlobalEventID)
+ID ranges: english 1,281,735,146..1,283,259,219 | translingual 1,281,736,956..1,283,260,915
+SOURCEURLs appearing in both feeds: 0
+              events  same_day_pct  late_gt_1d_pct  conflict_pct  avg_tone  avg_goldstein  avg_articles  no_location_pct  dyadic_pct
+feed                                                                                                                                
+english       979990         97.79            1.97          30.1     -2.37           0.25          4.43             2.71        63.4
+translingual  544291         98.87            0.78          30.0     -1.96           0.27          7.32             3.74        52.8
+Top ActionGeo countries (english, %): {'US': 33.5, 'VE': 6.7, 'IN': 5.0, 'UK': 4.5, 'CH': 2.9, 'IS': 2.9, 'NI': 2.8, 'RS': 2.3, 'CA': 2.2, 'AS': 1.9}
+Top ActionGeo countries (translingual, %): {'US': 9.5, 'VE': 9.0, 'UP': 6.8, 'RS': 6.4, 'SP': 3.1, 'IS': 3.1, 'FR': 3.0, 'IT': 2.9, 'MX': 2.8, 'CH': 2.3}
+Share of events from the translated feed, countries with >= 2,000 events (highest first):
+                        events  translated
+ActionGeo_CountryCode                    
+MK                       2122        91.4
+RI                       2176        91.4
+SW                      10964        90.3
+HR                       2383        89.3
+RO                       5110        84.1
+AR                       8250        83.9
+BR                      14589        79.1
+EZ                       2860        77.7
+PE                       3382        75.3
+LH                       2034        74.2
+BU                       2477        73.8
+ID                      11954        72.8
+Translated feed: distinct domains 5,777 | top: {'zazoom.it': 8630, 'inewsgr.com': 4961, 'dostor.org': 4382, 'news.mail.ru': 3001, 'tass.ru': 2904, 'dw.com': 2814, '24tv.ua': 2731, 'haberler.com': 2625}
