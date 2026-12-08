@@ -19,20 +19,6 @@ x-clickhouse-writer-env: &clickhouse-writer-env
   CLICKHOUSE_PASSWORD: ${CLICKHOUSE_WRITER_PASSWORD:?set in .env}
   CLICKHOUSE_DATABASE: gnip
 
-x-superset-common: &superset-common
-  image: gnip/superset:6.1.0
-  build:
-    context: ./deployment/docker/superset
-  environment:
-    SUPERSET_CONFIG_PATH: /app/gnip/superset_config.py
-    SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:?set in .env}
-    SUPERSET_DB_PASSWORD: ${SUPERSET_DB_PASSWORD:?set in .env}
-    SUPERSET_ADMIN_USER: ${SUPERSET_ADMIN_USER:?set in .env}
-    SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD:?set in .env}
-    CLICKHOUSE_SUPERSET_PASSWORD: ${CLICKHOUSE_SUPERSET_PASSWORD:?set in .env}
-  volumes:
-    - ./superset:/app/gnip:ro
-
 x-spark-common: &spark-common
   image: gnip/spark:3.5.9-iceberg1.10.1
   build:
@@ -372,8 +358,19 @@ services:
       retries: 12
 
   superset:
-    <<: *superset-common
+    image: gnip/superset:6.1.0
+    build:
+      context: ./deployment/docker/superset
     container_name: gnip-superset
+    environment:
+      SUPERSET_CONFIG_PATH: /app/gnip/superset_config.py
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:?set in .env}
+      SUPERSET_DB_PASSWORD: ${SUPERSET_DB_PASSWORD:?set in .env}
+      SUPERSET_ADMIN_USER: ${SUPERSET_ADMIN_USER:?set in .env}
+      SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD:?set in .env}
+      CLICKHOUSE_SUPERSET_PASSWORD: ${CLICKHOUSE_SUPERSET_PASSWORD:?set in .env}
+    volumes:
+      - ./superset:/app/gnip:ro   # config, bootstrap and the dashboard bundle
     restart: unless-stopped
     command: ["bash", "-c", "bash /app/gnip/bootstrap.sh && exec /app/docker/entrypoints/run-server.sh"]
     depends_on:
