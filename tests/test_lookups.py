@@ -19,7 +19,7 @@ def by(rows, key):
 
 
 def test_every_table_has_unique_keys(tables):
-    keys = {"quad_classes": "quad_class", "eventroot_quadclass": "root_code", "fips_countries": "fips",
+    keys = {"quad_classes": "quad_class", "fips_countries": "fips",
             "iso_countries": "iso3"}
     for name, rows in tables.items():
         key = keys.get(name, "code")
@@ -45,21 +45,18 @@ def test_quad_classes_and_root_mapping(tables):
     qc = by(tables["quad_classes"], "quad_class")
     assert qc[1]["label"] == "Verbal Cooperation" and qc[4]["is_conflict"] and qc[2]["is_material"]
     assert not qc[1]["is_conflict"] and not qc[3]["is_material"]
-    root = by(tables["eventroot_quadclass"], "root_code")
-    assert len(root) == 20 and root["05"]["quad_class"] == 1 and root["15"]["quad_class"] == 4
+    # Root -> QuadClass lives on the root rows of cameo_event_codes (Silver's quad_root_mismatch check).
+    roots = [r for r in tables["cameo_event_codes"] if r["level"] == "root"]
+    assert len(roots) == 20
+    ec = by(tables["cameo_event_codes"], "code")
+    assert ec["05"]["quad_class"] == 1 and ec["15"]["quad_class"] == 4
 
 
-def test_duplicates_resolved(tables):
+def test_duplicates_resolved_and_only_used_tables_seeded(tables):
     types = by(tables["cameo_actor_types"], "code")
     assert types["UIS"]["label"] == "Unidentified State Actor" and not types["UIS"]["is_ambiguous"]
-    groups = by(tables["cameo_known_groups"], "code")
-    assert groups["WTO"]["label"] == "World Trade Organization" and not groups["WTO"]["is_ambiguous"]
-    assert groups["CEM"]["is_ambiguous"] and " / " in groups["CEM"]["label"]
-    ethnic = by(tables["cameo_ethnic"], "code")
-    assert ethnic["bod"]["label"] == "Bodo / Tibetan" and ethnic["bod"]["is_ambiguous"]
-    assert ethnic["wel"]["label"] == "Welsh" and not ethnic["wel"]["is_ambiguous"]
-    assert ethnic["srr"]["label"] == "Serer" and not ethnic["srr"]["is_ambiguous"]
-    assert ethnic["por"]["label"] == "Portuguese"                          # trailing space trimmed
+    assert set(tables) == {"cameo_event_codes", "quad_classes", "cameo_countries", "cameo_actor_types",
+                           "fips_countries", "iso_countries"}
 
 
 def test_cameo_countries_classified(tables):

@@ -177,8 +177,7 @@ $refSql = 'SELECT (SELECT count(*) FROM lakehouse.ref.cameo_event_codes), ' +
           '(SELECT count(*) - count(DISTINCT code) FROM lakehouse.ref.cameo_event_codes) + ' +
           '(SELECT count(*) - count(DISTINCT code) FROM lakehouse.ref.cameo_countries) + ' +
           '(SELECT count(*) - count(DISTINCT code) FROM lakehouse.ref.cameo_actor_types) + ' +
-          '(SELECT count(*) - count(DISTINCT fips) FROM lakehouse.ref.fips_countries) + ' +
-          '(SELECT count(*) - count(DISTINCT root_code) FROM lakehouse.ref.eventroot_quadclass)'
+          '(SELECT count(*) - count(DISTINCT fips) FROM lakehouse.ref.fips_countries)'
 $ref = Invoke-SparkSql $refSql 2
 Test-Check 'ref tables seeded' ($ref -and $ref[0] -gt 0) "cameo_event_codes rows=$(if ($ref) { $ref[0] })"
 Test-Check 'ref keys unique' ($ref -and $ref[1] -eq 0) "duplicate keys=$(if ($ref) { $ref[1] })"

@@ -53,7 +53,6 @@ from pyspark.sql.types import StringType
 
 from streaming.common import (ProgressLogger, add_streaming_args, await_queries, ensure_table, setup_logging,
                               start_iceberg_append, trigger_description, wait_for_tables)
-from streaming.schemas.gdelt import EVENT_COLUMNS
 
 log = logging.getLogger("silver")
 
@@ -69,18 +68,12 @@ BRONZE_TABLE = "lakehouse.bronze.events"
 NAMESPACE = "lakehouse.silver"
 REF_NAMESPACE = "lakehouse.ref"
 # The lookup tables Silver joins against (written by streaming/ref_seed.py).
-REF_TABLES = ["cameo_event_codes", "quad_classes", "eventroot_quadclass", "cameo_countries",
-              "cameo_actor_types", "fips_countries"]
+REF_TABLES = ["cameo_event_codes", "quad_classes", "cameo_countries", "cameo_actor_types", "fips_countries"]
 
 # Silver column prefix -> GDELT column prefix, for the three location groups of an event:
 # where actor 1 is, where actor 2 is, and where the action happened.
 GEO_GROUPS = {"actor1_geo": "Actor1Geo", "actor2_geo": "Actor2Geo", "action_geo": "ActionGeo"}
-# Every metadata column Bronze adds. The quarantine table keeps all of them, so a rejected row
-# can be traced and re-read exactly as it arrived.
-BRONZE_METADATA = ["_parse_ok", "_raw_unparsed", "_envelope_version", "_source_set", "_source_file",
-                   "_line_no", "_batch_ts", "_kafka_topic", "_kafka_partition",
-                   "_kafka_offset", "_kafka_timestamp", "_bronze_ingested_at"]
-# The subset carried into silver.events: enough to find the source file and line, the Kafka
+# The subset of Bronze's metadata columns carried into silver.events: enough to find the source file and line, the Kafka
 # message, and when each stage handled the row (send time, Bronze time, Silver time).
 LINEAGE = ["_source_set", "_source_file", "_line_no", "_kafka_partition", "_kafka_offset",
            "_batch_ts", "_kafka_timestamp", "_bronze_ingested_at"]
@@ -166,11 +159,11 @@ def hard_reasons(bronze: DataFrame) -> DataFrame:
 
 def quarantine(bronze: DataFrame) -> DataFrame:
     """Rows failing any hard rule: every Bronze column unchanged, plus reasons."""
-    # The rejected row is stored exactly as Bronze had it (strings, metadata), not the typed form:
-    # the point is to see what arrived. Note: quarantine is not deduplicated, so a bad line that
-    # is sent twice appears twice.
+    # The rejected row is stored exactly as Bronze had it (all 61 strings and every metadata
+    # column, taken from Bronze's own schema), not the typed form: the point is to see what
+    # arrived. Note: quarantine is not deduplicated, so a bad line sent twice appears twice.
     return (hard_reasons(bronze).filter(F.size("_reasons") > 0)
-            .select(*EVENT_COLUMNS, *BRONZE_METADATA, F.col("_reasons").alias("reasons"),
+            .select(*bronze.columns, F.col("_reasons").alias("reasons"),
                     F.current_timestamp().alias("_quarantined_at")))
 
 
@@ -194,7 +187,7 @@ def typed(valid_bronze: DataFrame) -> DataFrame:
         F.to_timestamp(_s("DATEADDED"), "yyyyMMddHHmmss").alias("dateadded_ts"),
     ]
     # MonthYear, Year and FractionDate are not carried over: they are derivable from event_date.
-    for n in (1, 2):   # the same 10 fields for Actor1 and Actor2
+    for n in (1, 2):   # the same 4 fields for Actor1 and Actor2
         a = f"Actor{n}"
         cols += [
             _s(f"{a}Code").alias(f"actor{n}_code"),
@@ -202,13 +195,10 @@ def typed(valid_bronze: DataFrame) -> DataFrame:
             # Uppercased so it matches the CAMEO country lookup keys in enrich().
             F.upper(_s(f"{a}CountryCode")).alias(f"actor{n}_country_code"),
             _s(f"{a}Type1Code").alias(f"actor{n}_type1_code"),
-            _s(f"{a}Type2Code").alias(f"actor{n}_type2_code"),
-            _s(f"{a}Type3Code").alias(f"actor{n}_type3_code"),
-            _s(f"{a}KnownGroupCode").alias(f"actor{n}_known_group_code"),
-            _s(f"{a}EthnicCode").alias(f"actor{n}_ethnic_code"),        # case-sensitive codes: kept as is
-            _s(f"{a}Religion1Code").alias(f"actor{n}_religion1_code"),
-            _s(f"{a}Religion2Code").alias(f"actor{n}_religion2_code"),
         ]
+    # Not carried over (still in Bronze): Type2Code, Type3Code, KnownGroupCode, EthnicCode,
+    # Religion1Code, Religion2Code. Each is filled for at most ~2% of events (Type3: 0.03%) and
+    # nothing downstream uses them.
     cols += [
         # "1" -> true, "0" -> false, anything else -> null.
         F.when(_s("IsRootEvent") == "1", True).when(_s("IsRootEvent") == "0", False).alias("is_root_event"),
@@ -273,10 +263,10 @@ def enrich(df: DataFrame, refs: dict[str, DataFrame]) -> DataFrame:
     # Full code: its label, and the lookup's Goldstein score (kept to check the row's score later).
     df = _lookup(df, ec, "event_code", "code", {"label": "event_label", "goldstein_scale": "_ref_goldstein"})
     df = _lookup(df, ec, "event_base_code", "code", {"label": "event_base_label"})
-    df = _lookup(df, ec, "event_root_code", "code", {"label": "event_root_label"})
+    # Root code: its label, and the QuadClass the root implies (e.g. root 19 "Fight" -> 4),
+    # compared with the row's quad_class in finalize().
+    df = _lookup(df, ec, "event_root_code", "code", {"label": "event_root_label", "quad_class": "_expected_quad"})
     df = _lookup(df, refs["quad_classes"], "quad_class", "quad_class", {"label": "quad_class_label"})
-    # The QuadClass the root code implies (e.g. root 19 "Fight" -> 4). Compared in finalize().
-    df = _lookup(df, refs["eventroot_quadclass"], "event_root_code", "root_code", {"quad_class": "_expected_quad"})
     for n in (1, 2):
         # CAMEO actor country: label, kind (country / region / territory / city) and ISO3 code.
         df = _lookup(df, refs["cameo_countries"], f"actor{n}_country_code", "code",
@@ -380,8 +370,7 @@ def finalize(df: DataFrame) -> DataFrame:
     # helper columns (_ref_goldstein, _expected_quad, _<group>_out_of_range).
     actor = lambda n: [f"actor{n}_{c}" for c in (
         "code", "name", "country_code", "country_label", "country_kind", "country_iso3",
-        "type1_code", "type1_label", "type2_code", "type3_code",
-        "known_group_code", "ethnic_code", "religion1_code", "religion2_code")]
+        "type1_code", "type1_label")]
     geo = lambda g: [f"{g}_{c}" for c in (
         "type", "fullname", "country_fips", "country_name", "country_iso3",
         "adm1_code", "adm2_code", "lat", "lon", "feature_id")]
@@ -403,14 +392,14 @@ def finalize(df: DataFrame) -> DataFrame:
 # Assembled pipelines
 # ---------------------------------------------------------------------------
 
-def silver_events(bronze: DataFrame, refs: dict[str, DataFrame], dedup_watermark: str = DEDUP_WATERMARK) -> DataFrame:
+def silver_events(bronze: DataFrame, refs: dict[str, DataFrame]) -> DataFrame:
     """Steps 2-8: valid rows only, typed, deduplicated within the watermark, enriched, finalized."""
     valid = hard_reasons(bronze).filter(F.size("_reasons") == 0)
     rows = typed(valid)
     # Deduplication runs after typing (it needs dateadded_ts as a timestamp) and before the
     # joins (so duplicates are not enriched for nothing).
     if rows.isStreaming:
-        # State keeps each ID for `dedup_watermark` of event time, then forgets it (bounded state).
+        # State keeps each ID for DEDUP_WATERMARK of event time, then forgets it (bounded state).
         # How it works per micro-batch:
         #   - watermark = latest dateadded_ts seen so far - 1 day (updated after each micro-batch)
         #   - the first row with a given global_event_id is kept and its ID stored in the state
@@ -419,7 +408,7 @@ def silver_events(bronze: DataFrame, refs: dict[str, DataFrame], dedup_watermark
         #     the whole dataset; rows older than the watermark are dropped as late
         # Result: a file re-sent within 1 day of GDELT time is deduplicated by the state; one
         # re-sent later is dropped as late. Either way silver.events gets each event once.
-        deduped = (rows.withWatermark("dateadded_ts", dedup_watermark)
+        deduped = (rows.withWatermark("dateadded_ts", DEDUP_WATERMARK)
                    .dropDuplicatesWithinWatermark(["global_event_id"]))
     else:
         # Spark 3.5 rejects dropDuplicatesWithinWatermark on batch DataFrames (tests, ad-hoc runs).
@@ -458,7 +447,6 @@ def main(argv: list[str] | None = None) -> int:
     add_streaming_args(ap)   # --trigger, --available-now, --checkpoint-root (common.py)
     ap.add_argument("--max-rows", type=int, default=None,
                     help="cap Bronze rows per micro-batch (Iceberg streaming-max-rows-per-micro-batch)")
-    ap.add_argument("--dedup-watermark", default=DEDUP_WATERMARK)
     args = ap.parse_args(argv)
     setup_logging()
 
@@ -486,7 +474,7 @@ def main(argv: list[str] | None = None) -> int:
     queries = [
         # Partitioning: by day of dateadded_ts (queries filter on time) and 16 hash buckets of the
         # event ID (spreads a day's rows over files; lookups by ID read one bucket).
-        start_query("silver_events", silver_events(bronze_stream(), refs, args.dedup_watermark),
+        start_query("silver_events", silver_events(bronze_stream(), refs),
                     f"{NAMESPACE}.events", [F.days("dateadded_ts"), F.bucket(BUCKETS, "global_event_id")],
                     args, spark),
         # Quarantine is partitioned by _batch_ts: a quarantined row may have no readable DATEADDED.

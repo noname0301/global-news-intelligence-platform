@@ -7,8 +7,9 @@ Iceberg as lakehouse.ref.<table>.
 Findings that drive the fixes (checked against the files and the sample events):
 - Files are tab-separated with CRLF line endings. CAMEO files have a header row; FIPS.country.txt
   does not; GEONAMES.countryInfo.txt has '#' comment lines and a '#ISO…' header.
-- Duplicate codes: some identical (UIS, srr), some typo variants (wel, WTO), some genuinely
-  ambiguous (CEM, bod, moh, mon). Ambiguous codes get a merged label "A / B" and is_ambiguous.
+- Duplicate codes: some identical (UIS); genuinely ambiguous ones would get a merged label
+  "A / B" and is_ambiguous. (The known-group, ethnic and religion files, where most duplicates
+  were, are no longer seeded: Silver does not keep those columns.)
 - Event code 044 has corrupted text ("Meet at a Ã’hirdÃ“location").
 - CAMEO "country" codes include regions, territories and a city, and some old codes (ROM, TMP).
 - FIPS 10-4 codes need GeoNames to map to ISO; a few FIPS-only territories are mapped explicitly.
@@ -28,8 +29,6 @@ LABEL_OVERRIDES: dict[tuple[str, str], str] = {
     # Line 156 of the source fused two entries ("...engagement106:[-5.0] Demand withdrawal"): the
     # 1056 label is cut back here, and 106 is restored by EVENT_CODE_SUPPLEMENT below.
     ("CAMEO.eventcodes.txt", "1056"): "Demand de-escalation of military engagement",
-    ("CAMEO.ethnic.txt", "wel"): "Welsh",                          # "Welsch" typo duplicate
-    ("CAMEO.knowngroup.txt", "WTO"): "World Trade Organization",    # name-variant duplicate
 }
 
 # QuadClass by CAMEO root code. Verified against the data: every event's QuadClass matches.
@@ -176,10 +175,6 @@ def quad_classes(lookup_dir: Path) -> list[dict]:
     return rows
 
 
-def eventroot_quadclass() -> list[dict]:
-    return [{"root_code": k, "quad_class": v} for k, v in sorted(ROOT_QUADCLASS.items())]
-
-
 def cameo_countries(lookup_dir: Path) -> list[dict]:
     iso3_known = {g["iso3"] for g in geonames(lookup_dir)}
     source = code_labels(lookup_dir / "CAMEO.country.txt")
@@ -257,12 +252,8 @@ def build_all(lookup_dir: Path) -> dict[str, list[dict]]:
     return {
         "cameo_event_codes": cameo_event_codes(lookup_dir),
         "quad_classes": quad_classes(lookup_dir),
-        "eventroot_quadclass": eventroot_quadclass(),
         "cameo_countries": cameo_countries(lookup_dir),
         "cameo_actor_types": simple_codes(lookup_dir, "CAMEO.type.txt", "cameo_actor_types"),
-        "cameo_known_groups": simple_codes(lookup_dir, "CAMEO.knowngroup.txt", "cameo_known_groups"),
-        "cameo_ethnic": simple_codes(lookup_dir, "CAMEO.ethnic.txt", "cameo_ethnic"),
-        "cameo_religions": simple_codes(lookup_dir, "CAMEO.religion.txt", "cameo_religions"),
         "fips_countries": fips_countries(lookup_dir),
         "iso_countries": iso_countries(lookup_dir),
     }

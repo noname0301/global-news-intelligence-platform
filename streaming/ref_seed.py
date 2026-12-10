@@ -38,12 +38,8 @@ SCHEMAS = {
     "cameo_event_codes": _schema(("code", S), ("level", S), ("label", S), ("is_ambiguous", B),
                                  ("goldstein_scale", D), ("root_code", S), ("base_code", S), ("quad_class", I)),
     "quad_classes": _schema(("quad_class", I), ("label", S), ("is_conflict", B), ("is_material", B)),
-    "eventroot_quadclass": _schema(("root_code", S), ("quad_class", I)),
     "cameo_countries": _schema(("code", S), ("label", S), ("is_ambiguous", B), ("kind", S), ("iso3", S)),
     "cameo_actor_types": _CODE_LABEL,
-    "cameo_known_groups": _CODE_LABEL,
-    "cameo_ethnic": _CODE_LABEL,
-    "cameo_religions": _CODE_LABEL,
     "fips_countries": _schema(("fips", S), ("name", S), ("iso2", S), ("iso3", S), ("continent", S)),
     "iso_countries": _schema(("iso3", S), ("iso2", S), ("name", S), ("continent", S), ("continent_name", S)),
 }

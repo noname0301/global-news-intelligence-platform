@@ -59,6 +59,8 @@ Kafka ──▶ BRONZE ──────────▶ SILVER ─────�
 | `CAMEO.knowngroup.txt` | 117 | yes | 100% | `CEM` = two different organisations; `WTO` twice |
 | `CAMEO.ethnic.txt` | 646 | yes | 100% | `bod`, `moh`, `mon` each mean two groups; `srr` exact duplicate; `wel` typo duplicate; mixed case |
 | `CAMEO.religion.txt` | 31 | yes | 100% | none |
+
+The known-group, ethnic and religion files are kept in `data/lookups` but **not seeded** since 2026-12-10: Silver no longer keeps those columns (each ≤ 2.2% populated, unused).
 | `FIPS.country.txt` | 274 | **no** | 100% of all `*Geo_CountryCode` (82 codes) | no ISO column (see D1) |
 
 All files are tab-separated with CRLF line endings.
@@ -68,12 +70,12 @@ All files are tab-separated with CRLF line endings.
 1. Read each file with an explicit schema and a per-file header setting; trim; strip `\r`.
 2. Fix:
    - drop exact duplicates;
-   - explicit corrections (`wel` → `Welsh`, `WTO` → `World Trade Organization`, `044` → `Meet at a 'third' location`);
+   - explicit corrections (`044` → `Meet at a 'third' location`, the fused `1056`/`106` line);
    - merge codes with genuinely different meanings into one label (`"Bodo / Tibetan"`) with `is_ambiguous = true`.
 3. Derive:
    - `cameo_countries.kind` (country / region / territory / city) and `iso3` (null for non-countries; `ROM` → `ROU`, `TMP` → `TLS`);
    - `cameo_event_codes.level`;
-   - `eventroot_quadclass` (01–05→1, 06–09→2, 10–14→3, 15–20→4, verified against the data).
+   - `cameo_event_codes.quad_class` from the root code (01–05→1, 06–09→2, 10–14→3, 15–20→4, verified against the data). A separate `eventroot_quadclass` table was dropped on 2026-12-10: the root rows of `cameo_event_codes` carry the same mapping.
 4. **Assert, failing the job on any violation:** keys unique, codes match their pattern, Goldstein ∈ [-10, 10].
 5. Overwrite `ref.*`. Iceberg keeps the previous snapshot, so a bad seed can be rolled back.
 
@@ -81,10 +83,8 @@ All files are tab-separated with CRLF line endings.
 |---|---|---|
 | `ref.cameo_event_codes` | `code` | `level`, `label`, `goldstein_scale`, `root_code`, `quad_class` |
 | `ref.quad_classes` | `quad_class` | `label`, `is_conflict`, `is_material` |
-| `ref.eventroot_quadclass` | `root_code` | `quad_class` |
 | `ref.cameo_countries` | `code` | `label`, `kind`, `iso3` |
 | `ref.cameo_actor_types` | `code` | `label` |
-| `ref.cameo_known_groups`, `ref.cameo_ethnic`, `ref.cameo_religions` | `code` | `label`, `is_ambiguous` |
 | `ref.fips_countries` | `fips` | `name`, plus `iso2`/`iso3`/`continent` if D1 is approved |
 
 ---
@@ -123,7 +123,7 @@ Dropped from Bronze: `MonthYear` and `Year` (derivable) and `FractionDate` (appr
 | Group | Columns |
 |---|---|
 | Identity and time | `global_event_id` BIGINT · `event_date` DATE · `dateadded_ts` TIMESTAMP UTC (**event-time column**) · `report_lag_days` INT · `is_late` BOOLEAN (lag > D3) |
-| Actor 1 and actor 2 (prefix `actor1_` / `actor2_`) | `code` · `name` · `country_code` · `country_label` · `country_kind` · `country_iso3` · `type1_code` · `type1_label` · `type2_code` · `type3_code` · `known_group_code` · `ethnic_code` · `religion1_code` · `religion2_code` |
+| Actor 1 and actor 2 (prefix `actor1_` / `actor2_`) | `code` · `name` · `country_code` · `country_label` · `country_kind` · `country_iso3` · `type1_code` · `type1_label` |
 | Event | `is_root_event` BOOLEAN · `event_code` · `event_label` · `event_base_code` · `event_base_label` · `event_root_code` · `event_root_label` · `quad_class` INT · `quad_class_label` · `goldstein_scale` DOUBLE · `num_mentions` · `num_sources` · `num_articles` INT · `avg_tone` DOUBLE |
 | Derived | `is_conflict` (quad 3–4) · `is_material` (quad 2, 4) · `is_dyadic` · `is_cross_border` · `tone_category` (D5) |
 | Locations: `actor1_geo_`, `actor2_geo_`, `action_geo_` | `type` INT · `fullname` · `country_fips` · `country_name` · `country_iso3` (D1) · `adm1_code` · `adm2_code` · `lat` · `lon` DOUBLE · `feature_id` |
@@ -131,7 +131,7 @@ Dropped from Bronze: `MonthYear` and `Year` (derivable) and `FractionDate` (appr
 | Quality | `dq_flags` ARRAY<STRING> |
 | Lineage | `_source_set` · `_source_file` · `_line_no` · `_kafka_partition` · `_kafka_offset` · `_batch_ts` · `_kafka_timestamp` · `_bronze_ingested_at` · `_silver_processed_at` |
 
-Known group, ethnic and religion codes are kept **without labels** (under 1% populated). `num_mentions`, `num_sources` and `num_articles` are the Events table's own coverage counts for the first 15 minutes; they don't need the Mentions dataset.
+Type2/Type3, known group, ethnic and religion codes are **not carried into Silver** (each ≤ 2.2% populated, unused; removed 2026-12-10). They remain in Bronze. `num_mentions`, `num_sources` and `num_articles` are the Events table's own coverage counts for the first 15 minutes; they don't need the Mentions dataset.
 
 **Partitioning:** `days(dateadded_ts)` and `bucket(16, global_event_id)`.
 
@@ -155,7 +155,7 @@ Known group, ethnic and religion codes are kept **without labels** (under 1% pop
 |---|---|
 | `unknown_event_code` / `unknown_actor_country` / `unknown_actor_type` / `unknown_geo_country` | code not in `ref.*`; the label stays null |
 | `goldstein_mismatch` | `goldstein_scale` ≠ lookup value for `event_code` |
-| `quad_root_mismatch` | `quad_class` ≠ `ref.eventroot_quadclass` for `event_root_code` |
+| `quad_root_mismatch` | `quad_class` ≠ the `quad_class` of the `event_root_code` row in `ref.cameo_event_codes` |
 | `coverage_inconsistent` | not (`num_sources` ≤ `num_articles` ≤ `num_mentions`) |
 | `event_date_future` | `event_date` > date(`dateadded_ts`) |
 | `event_date_far_past` | `report_lag_days` > 365 |

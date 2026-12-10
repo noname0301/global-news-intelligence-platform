@@ -429,6 +429,11 @@ Redundancy review, then fixes:
   - The unpivot requirement and the A6 join study now use `stack(3, …)` on `silver.events` at query time (transformation plan §4.4, A6).
   - Removed with it: `event_locations()`, its test, and the e2e location checks (wait condition, consistency, restart and re-send checks, catalog and checkpoint lists).
 - **`ingest_ts` removed from the message envelope** (envelope v2) and from Bronze/Silver. It was the simulator's file-read time, set once per file before pacing, so it said nothing beyond `_kafka_timestamp` (per-message send time, Kafka `CreateTime`). Silver's lineage carries `_kafka_timestamp` instead. Clocks: `Day` and `DATEADDED` are GDELT time; `_kafka_timestamp`, `_bronze_ingested_at`, `_silver_processed_at` are wall-clock times of the replay run.
+- **Further cleanup (2026-12-10, later):**
+  - `quad_root_mismatch` takes the expected QuadClass from the existing `event_root_code` join on `ref.cameo_event_codes` (its root rows carry `quad_class`), so the `eventroot_quadclass` join and table are gone: 11 broadcast joins instead of 12.
+  - The quarantine table takes its columns from Bronze's schema instead of a hand-written `BRONZE_METADATA` list, so a Bronze schema change can no longer break it. The quarantine schema itself is unchanged.
+  - `--dedup-watermark` removed (nothing passed it); deduplication uses the approved constant `DEDUP_WATERMARK` (D2).
+  - 12 actor columns dropped from `silver.events` (`actor{1,2}_type2_code`, `_type3_code`, `_known_group_code`, `_ethnic_code`, `_religion1_code`, `_religion2_code`): each ≤ 2.2% populated, no labels, unused. They stay in Bronze. `silver.events` now has 83 columns. Their ref tables (`cameo_known_groups`, `cameo_ethnic`, `cameo_religions`) are no longer seeded: `lakehouse.ref` has 6 tables (was 10).
 - Verified on the first 2 hours of `data/raw` (16 files, 10,659 events): host tests 35 passed, Spark tests 45 passed, e2e 41/41 checks passed (43 before; the 2 location checks were removed). Gold is identical to the run before the removal (G1 7,215, G2 6,263, G3 10,659 events). The §4.4 unpivot query on `silver.events` returns 25,379 rows, the same as the old table.
 
 ## Next step: stage 5, Gold part 2b
