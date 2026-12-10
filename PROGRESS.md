@@ -263,7 +263,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
   - Spark jobs won't change, because the catalog name `lakehouse` stays the same; only the catalog settings in `spark-defaults.conf` and a bootstrap script are added.
   - Move tables by `register_table`, or by replaying from Kafka (the Kappa way).
   - With MinIO, either turn off Polaris's credential vending or configure MinIO's STS.
-- [ ] **NoSQL requirement:** confirm with the instructor whether ClickHouse counts. The architecture document already flags this.
+- [x] **NoSQL requirement:** the instructor accepted ClickHouse as the serving-layer database (confirmed 2026-12-10). The architecture document's open question (its last section) is answered.
 - [x] **Data download:** GDELT has missing batches (seen while sampling). `ingestion/file_downloader.py` logs a 404 as a gap and keeps going (no gaps in 2026-01-01..10).
 
 ## 5. Gold, part 1: G1 + G8 (done)
