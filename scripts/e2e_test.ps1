@@ -15,7 +15,7 @@
   7. Kafka counts = counts expected from data/raw (computed with the producer's parser).
   8. Bronze = expected rows, all parsed.
   9. Silver + quarantine = distinct event IDs, Silver IDs unique, no unknown codes.
-     Gold = Silver in closed windows; G1-live (update mode) = all Silver events, closed windows = G1. ClickHouse (FINAL) = Gold Iceberg (row counts and sums); Superset reads it.
+     Gold = Silver in closed windows; G1-live (update mode) = all Silver events, closed windows = G1. ClickHouse (FINAL) = Gold Iceberg (row counts and sums); Superset reads it, and every dashboard chart's query returns data.
  10. Catalog lists the tables; MinIO holds Parquet files, checkpoint commits and state files.
  11. Restart Bronze, Silver and Gold: Bronze, Silver, Gold and ClickHouse counts don't change (checkpoints).
  12. Producer re-run: the ledger skips every file.
@@ -327,6 +327,28 @@ try {
     $res = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8088/api/v1/sqllab/execute/' -Headers $h2 -WebSession $ss -ContentType 'application/json' -Body $sqlBody
     $n = [long]$res.data[0].n
     Test-Check 'superset reads clickhouse' ($n -eq $c.g1) "SQL Lab sum(events) via the read-only user = $n (gold $($c.g1))"
+    # Run every dashboard chart's own query (its metrics, columns and filters) through the chart-data
+    # API, as the dashboard would. Catches charts that reference a missing column or use SQL that
+    # Superset rejects (e.g. a sub-query in a filter), which the chart count above cannot see.
+    $broken = @()
+    foreach ($ch_ in @($charts.result)) {
+        $fd = $ch_.form_data
+        $where = @($fd.adhoc_filters | Where-Object { $_.clause -eq 'WHERE' } | ForEach-Object { "($($_.sqlExpression))" }) -join ' AND '
+        $having = @($fd.adhoc_filters | Where-Object { $_.clause -eq 'HAVING' } | ForEach-Object { "($($_.sqlExpression))" }) -join ' AND '
+        if ($fd.query_mode -eq 'raw') { $cols = @($fd.all_columns); $mets = @() }
+        else {
+            $cols = @($fd.x_axis, $fd.entity) + @($fd.groupby)
+            $mets = @($fd.metrics) + @($fd.metric)
+        }
+        $q = @{ datasource = @{ id = [int](($fd.datasource -split '__')[0]); type = 'table' }
+                result_format = 'json'; result_type = 'full'
+                queries = @(@{ columns = @($cols | Where-Object { $_ }); metrics = @($mets | Where-Object { $_ })
+                               row_limit = 10; orderby = @(); extras = @{ where = $where; having = $having } }) } | ConvertTo-Json -Depth 8
+        try { $null = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8088/api/v1/chart/data' -Headers $h2 -WebSession $ss -ContentType 'application/json' -Body $q }
+        catch { $broken += "$($ch_.slice_name): $($_.ErrorDetails.Message)" }
+    }
+    Test-Check 'superset charts return data' ($broken.Count -eq 0 -and @($charts.result).Count -gt 0) `
+        "$(@($charts.result).Count - $broken.Count) of $(@($charts.result).Count) charts OK$(if ($broken) { '; failing: ' + ($broken -join ' | ') })"
 } catch { Test-Check 'superset' $false $_.Exception.Message }
 
 Write-Step '10. Catalog and MinIO'
