@@ -121,11 +121,11 @@ This is the same set the previous version of this project used successfully. `ka
 
 **Bronze table** `lakehouse.bronze.events`:
 - GDELT columns keep the source names and are all **STRING**, unchanged; empty stays `""`. The original line can be rebuilt exactly with `concat_ws('\t', …)` (tested).
-- Metadata columns: `_parse_ok`, `_raw_unparsed`, `_envelope_version`, `_source_set`, `_source_file`, `_line_no`, `_batch_ts`, `_kafka_topic`, `_kafka_partition`, `_kafka_offset`, `_kafka_timestamp`, `_bronze_ingested_at`.
+- Metadata columns: `_parse_ok`, `_raw_unparsed`, `_envelope_version`, `_source_set`, `_source_file`, `_line_no`, `_batch_ts`, `_kafka_partition`, `_kafka_offset`, `_kafka_timestamp`, `_bronze_ingested_at`.
 - A message that can't be parsed (bad JSON, wrong field count, feed mismatch) is **kept** with `_parse_ok = false` and the whole Kafka value in `_raw_unparsed`.
 - Partitioned by `days(_batch_ts)`. Iceberg format v2, zstd Parquet, old metadata files cleaned up automatically (keeps 50).
 
-**Controls** (command-line options): `--trigger "10 seconds"` (live), `--available-now` (process the backlog, then exit; for backfills), `--max-offsets N` (cap per micro-batch), `--starting-offsets` (first run only). Start and stop it with `docker compose up -d spark-bronze` / `docker compose stop spark-bronze`. While it's stopped, Kafka holds the backlog.
+**Controls** (command-line options): `--trigger "10 seconds"` (live), `--available-now` (process the backlog, then exit; for backfills), `--max-offsets N` (cap per micro-batch). A first run (no checkpoint) always starts from the earliest Kafka offset; `--starting-offsets` and `_kafka_topic` were removed 2026-12-10. Start and stop it with `docker compose up -d spark-bronze` / `docker compose stop spark-bronze`. While it's stopped, Kafka holds the backlog.
 
 **Verified:**
 - First run: exactly **1,562** events, all with `_parse_ok`. `EventCode` leading zeros kept. (Mentions, 2,104 rows, were also verified before the scope change.)

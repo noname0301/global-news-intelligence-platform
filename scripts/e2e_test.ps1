@@ -133,7 +133,7 @@ function Wait-Counts([scriptblock]$done, [int]$timeout) {
 
 function Get-StartedCount([string]$container) {
     $logs = (docker logs $container 2>&1 | Out-String)
-    return ([regex]::Matches($logs, 'started \d+ queries')).Count
+    return ([regex]::Matches($logs, 'started \d+ quer(y|ies)')).Count
 }
 
 function Wait-Started([string]$container, [int]$previous, [int]$timeout) {

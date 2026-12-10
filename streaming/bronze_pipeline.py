@@ -45,7 +45,7 @@ def to_bronze(kafka_df: DataFrame) -> DataFrame:
     df = kafka_df.select(
         value.alias("_value"),
         F.from_json(value, ENVELOPE_SCHEMA).alias("env"),
-        "topic", "partition", "offset", "timestamp",
+        "partition", "offset", "timestamp",   # topic not kept: Bronze reads exactly one topic
     )
     # limit -1 keeps trailing empty fields (e.g. the always-empty Extras column).
     df = df.withColumn("_fields", F.split(F.col("env.raw"), "\t", -1))
@@ -65,7 +65,6 @@ def to_bronze(kafka_df: DataFrame) -> DataFrame:
         F.col("env.source_file").alias("_source_file"),
         F.col("env.line_no").alias("_line_no"),
         F.to_timestamp("env.batch_ts", "yyyyMMddHHmmss").alias("_batch_ts"),  # GDELT 15-min batch (UTC)
-        F.col("topic").alias("_kafka_topic"),
         F.col("partition").alias("_kafka_partition"),
         F.col("offset").alias("_kafka_offset"),
         F.col("timestamp").alias("_kafka_timestamp"),                         # producer send time
@@ -78,7 +77,9 @@ def start_query(spark: SparkSession, args: argparse.Namespace) -> StreamingQuery
     source = (spark.readStream.format("kafka")
               .option("kafka.bootstrap.servers", args.bootstrap)
               .option("subscribe", TOPIC)
-              .option("startingOffsets", args.starting_offsets)  # only used when no checkpoint exists
+              # First run only (no checkpoint yet): start from the oldest message, so everything
+              # already in Kafka is processed. Kappa replay depends on this; "latest" would skip it.
+              .option("startingOffsets", "earliest")
               .option("failOnDataLoss", "true"))
     if args.max_offsets:
         source = source.option("maxOffsetsPerTrigger", args.max_offsets)
@@ -92,7 +93,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--bootstrap", default="kafka:29092")
     add_streaming_args(ap)
     ap.add_argument("--max-offsets", type=int, default=None, help="maxOffsetsPerTrigger (rows per micro-batch)")
-    ap.add_argument("--starting-offsets", default="earliest", choices=["earliest", "latest"])
     args = ap.parse_args(argv)
     setup_logging()
 
@@ -101,10 +101,10 @@ def main(argv: list[str] | None = None) -> int:
     spark.streams.addListener(ProgressLogger())
     spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {NAMESPACE}")
 
-    queries = [start_query(spark, args)]
-    log.info("started %d queries (%s)", len(queries), trigger_description(args))
+    query = start_query(spark, args)
+    log.info("started 1 query (%s)", trigger_description(args))
 
-    rc = await_queries(spark, queries, args.available_now)
+    rc = await_queries(spark, [query], args.available_now)
     spark.stop()
     return rc
 
