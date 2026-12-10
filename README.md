@@ -63,9 +63,14 @@ Repeating the live part requires either a reset (steps 1–5) or new days downlo
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1                                      # asks before deleting
 powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1 -Yes -Speed 3600 -TimeoutSec 3600   # ten days, both feeds: ~45-60 min
+powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1 -Yes -Quick -RawDir <2-hour folder>  # development loop: ~2.5 min
 ```
 
-`-Speed` is the producer's `--speed` (`0` = unpaced); `-TimeoutSec` is the longest wait for the jobs to catch up. For a quick check, copy the first 2 hours of `data/raw` (8 batches × 2 feeds) into a folder and pass `-RawDir <folder>`: about 10 minutes, ~10.7k events. Two hours is the minimum, because the hourly sliding-window check needs one closed hour (it closes when data reaches 01:30).
+`-Speed` is the producer's `--speed` (`0` = unpaced); `-TimeoutSec` is the longest wait for each layer to catch up. For a quick check, copy the first 2 hours of `data/raw` (8 batches × 2 feeds) into a folder and pass `-RawDir <folder>`: ~10.7k events, about **4.5 minutes** for the full test (45 checks). Two hours is the minimum, because the hourly sliding-window check needs one closed hour (it closes when data reaches 01:30).
+
+**`-Quick`** skips steps 11–13 (restart from checkpoints, ledger re-run, full re-send) and sends unpaced unless `-Speed` is given: 37 checks in about **2.5 minutes** on the 2-hour folder. Use it while developing and run the full test before committing. Each step prints its duration and the summary lists them, so a slow step is easy to spot. While waiting, the script reads Bronze/Silver progress from the jobs' progress log lines and Gold progress from ClickHouse; `spark-sql` (a new JVM, ~15 s per call) only confirms the final counts.
+
+For transformation changes, the Spark unit tests are faster still: one file takes seconds, e.g. `docker compose run --rm --no-deps spark-master python3 -m pytest -q /opt/app/tests/streaming/test_gold.py`.
 
 ## Operating individual services
 
