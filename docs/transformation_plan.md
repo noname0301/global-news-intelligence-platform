@@ -236,18 +236,20 @@ Rolling 7-day versions are computed when queried, in ClickHouse or the analytics
 
 ## 6. Batch analytics (downstream, `analytics.*`)
 
-These read Silver and Gold, never feed the main dashboards' event counts (Kappa rule 6), and run on demand.
+These read Silver and Gold, never feed the main dashboards' event counts (Kappa rule 6), and run on demand. **Reduced on 2026-12-10 to what the requirements still need** (§7): everything else is already covered by the streaming layers.
 
 | Job | Technique (course requirement) | Input | Output |
 |---|---|---|---|
-| A1 Country profiles | **`pivot`** (country × root code), **window functions** (`rank`, `lag`, rolling 7-day), cache/persist | G1, G3 | `analytics.country_profiles` |
-| A2 Conflict classifier | **MLlib** pipeline (indexers, encoder, assembler, LogisticRegression / RandomForest) predicting `is_conflict` from actor types, countries, source (`registered_domain`, the Silver UDF) and tone; metrics | `silver.events` | `analytics.model_metrics` + saved model |
-| A3 Country clusters | **MLlib KMeans** on the A1 profile vectors | A1 | `analytics.country_clusters` |
-| A4 Country relations graph | **GraphFrames**: PageRank, connected components, conflict-weighted edges | G5 | `analytics.country_graph_*` |
-| A5 Actor network | **GraphFrames** on `actor1_name` → `actor2_name` edges: most central actors, communities | `silver.events` | `analytics.actor_graph_*` |
-| A6 Join and plan study | **Sort-merge vs broadcast vs bucketed join** of `silver.events` ⋈ its location unpivot (§4.4, written by A6 as a scratch table with bucket(16, global_event_id)), **partition pruning**, `explain()`, timings | Silver | report material |
-| A7 Statistics / time series | correlations, z-score anomalies, seasonality | G2, A1 | `analytics.anomalies` |
-| A8 Table maintenance | Iceberg `rewrite_data_files`, `expire_snapshots`, `remove_orphan_files` | all tables | — |
+| A6 Join, pivot and plan study | **`pivot`** (country × CAMEO root code) and **unpivot** (`stack` of the 3 location groups, §4.4, written as a scratch table with `bucket(16, global_event_id)`); **sort-merge vs broadcast vs bucketed join** of `silver.events` ⋈ that unpivot; **partition pruning**; **cache/persist**; `explain()` plans and timings | Silver, G3 | report material |
+| A2 Conflict classifier | **MLlib** pipeline (indexers, encoder, assembler, LogisticRegression / RandomForest) predicting `is_conflict` from actor types, countries, source (`registered_domain`, the Silver UDF; top-N + "other") and tone; metrics. Event code and QuadClass are **not** features (they define `is_conflict`) | `silver.events` | `analytics.model_metrics` + saved model |
+| A4 Country relations graph | **GraphFrames**: PageRank, connected components, conflict-weighted edges (needs the GraphFrames package in the Spark image) | G5 | `analytics.country_graph_*` |
+| A7 Statistics / time series | correlations (e.g. tone vs Goldstein), per-country **z-score anomalies**, **`lag` and rolling 7-day windows**, seasonality | G2, G3 | `analytics.anomalies` |
+
+G1 is in update mode: analytics read only its **final** windows (`window_end` ≤ newest window − 30 min), or the event-date tables.
+
+**Dropped 2026-12-10:** A1 Country profiles (its `pivot` moved to A6, its `lag` / rolling windows to A7), A3 Country clusters (MLlib already covered by A2), A5 Actor network (GraphFrames already covered by A4; actor names are noisy), A8 Table maintenance (not a course requirement; see the note below).
+
+**Known limitation, no maintenance job:** every micro-batch commits an Iceberg snapshot (wall-clock driven), and the MERGE tables (G1, G5, G3) leave the files they replace on disk until snapshots expire; Iceberg never expires them by itself. Fine for the short, regularly reset runs of this project. For the 30 GB backfill, use few large micro-batches (unpaced or high `--speed`). If disk runs low, expire by hand from `spark-sql`: `CALL lakehouse.system.expire_snapshots(table => '<ns.table>', older_than => TIMESTAMP '<...>', retain_last => 100)`, never past what Silver / Gold have already read (they read Bronze / Silver by snapshot). Report material for the Data Storage and Fault Tolerance lessons.
 
 ---
 
@@ -255,18 +257,18 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 
 | Requirement (guidelines) | Where |
 |---|---|
-| Window functions, advanced aggregations | G1, G2 (time windows); G3 `foreachBatch` (`rank`, `row_number`, windowed share); A1 (`lag`, rolling, planned) |
-| Pivot / unpivot | A1 (`pivot`); G1 (conditional sums); A6 (`stack` unpivot, §4.4) |
-| Custom aggregation functions | Weighted-tone pandas UDAF `weighted_mean` (implemented in G3; A1 planned) |
+| Window functions, advanced aggregations | G1, G2 (time windows); G3 `foreachBatch` (`rank`, `row_number`, windowed share); A7 (`lag`, rolling 7-day, planned) |
+| Pivot / unpivot | A6 (`pivot` and `stack` unpivot, §4.4, planned); G1 (conditional sums, the streaming stand-in for pivot) |
+| Custom aggregation functions | Weighted-tone pandas UDAF `weighted_mean` (implemented in G3) |
 | Multi-stage transformations, chaining, UDFs | Silver §4.1; `registered_domain` pandas UDF |
 | Broadcast joins | Silver ⋈ `ref.*` (11 broadcast joins on 5 tables) |
 | Sort-merge joins, multi-join optimisation | A6; Silver's broadcast chain (`explain()`) |
 | Partition pruning, bucketing | `days(...)` partitions; `bucket(16, global_event_id)`; A6 |
-| Caching / persistence, execution plans | A1, A6 |
+| Caching / persistence, execution plans | Silver (cached ref tables), Gold sinks (`persist`), A6 (`explain()`, cache comparison) |
 | Structured Streaming, output modes | every Silver and Gold query; **append** (G2, G4, G8), **update** (G1, G5, upserted by `MERGE`); G3 runs in append mode with a `MERGE` inside `foreachBatch` |
 | Watermarks, late data | Silver deduplication; G1, G2, G4–G8; late-data scenarios 1, 2, 4, 5 |
 | State management, exactly-once | deduplication state, window state, `applyInPandasWithState` (G6); checkpoints with the Iceberg sink; idempotent `MERGE` (G3) |
-| MLlib, GraphFrames, statistics, time series | A2, A3, A4, A5, A7 |
+| MLlib, GraphFrames, statistics, time series | A2, A4, A7 |
 
 ---
 
@@ -277,7 +279,7 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 | Change | Why |
 |---|---|
 | Spark image: add `pandas`, `pyarrow` (pinned, checked against PySpark 3.5) | `pandas_udf`, `applyInPandasWithState`, UDAF |
-| Spark image: add GraphFrames for Spark 3.5 / Scala 2.12 | A4, A5 |
+| Spark image: add GraphFrames for Spark 3.5 / Scala 2.12 | A4 |
 | RocksDB state store for Silver and Gold | bounded memory for state |
 | Mount `./data/lookups` into the Spark containers (read-only) | ref seed job |
 | `SPARK_WORKER_CORES` 2 → **6** (or a second worker) | Bronze 1 + Silver 2 + Gold 2 + ad-hoc 1 |
@@ -337,4 +339,4 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
    - G3 (`MERGE`), G4;
    - G5 (built 2026-12-10; G7 dropped);
    - G6 (stateful alerts).
-5. **Analytics A1–A8**, after the backfill provides meaningful volume.
+5. **Analytics A6, A2, A4, A7**, after the backfill provides meaningful volume.

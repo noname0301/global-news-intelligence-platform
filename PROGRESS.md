@@ -15,7 +15,7 @@ Last updated: 2026-12-10
 | 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ✅ Done |
 | 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1 (update mode), G2, G3, G4, G5, G8 → ClickHouse → Superset done; G6 optional, G7 dropped |
 | 6 | GDELT download / backfill mode (30 GB) | 🟡 Downloader done (10 days fetched, English + translated, 1,920 files); full backfill todo |
-| 7 | Advanced Spark (windows, pivots, UDFs, joins, MLlib, GraphFrames) | ⬜ Todo |
+| 7 | Advanced Spark: analytics jobs A6 (pivot/unpivot, joins, plans), A2 (MLlib), A4 (GraphFrames), A7 (statistics) | ⬜ Todo (A1, A3, A5, A8 dropped 2026-12-10) |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
 | 9 | Monitoring (Prometheus + Grafana), tests, performance | ⬜ Todo |
 | 10 | Demo replay, live producer controls, reprocessing demo (Kappa rule 4) and report | ⬜ Todo |
