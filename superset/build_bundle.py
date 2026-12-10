@@ -92,7 +92,7 @@ DATASETS = {
                        "running counts (status 'provisional'); closed windows equal G1 ('final').",
         "columns": [col("window_start", TS, True, "Window start (UTC)"), col("window_end", TS, True),
                     col("country_iso3", STR, label="Country (ISO3)"), col("country_name", STR, label="Country"),
-                    col("status", STR, label="Window status"),
+                    col("status", STR, label="Window status"), col("in_latest_6h", "Bool", label="In the latest 6 hours"),
                     col("events", INT), col("conflict_events", INT), col("articles", "Nullable(Int64)"),
                     col("weighted_tone", FLOAT), col("tone_x_articles", FLOAT)],
         "metrics": [metric("live_events", "SUM(events)", "Events", ",d"),
@@ -204,11 +204,10 @@ CHARTS = [
         "timeseries_limit_metric": "total_events", "order_desc": True, "row_limit": 1000, "page_length": 25,
         "time_range": "No filter", "table_timestamp_format": "smart_date", "show_cell_bars": True,
         "color_pn": True, "include_search": True, "server_pagination": False}},
-    # Latest 6 hours of GDELT time (data is replayed, so "now" is the newest window, not the clock).
+    # Latest 6 hours of GDELT time; the view computes in_latest_6h (no sub-queries in chart filters).
     timeseries("Live: events per 15 minutes, latest 6 hours (open windows still filling)", "live",
                "echarts_timeseries_bar", ["live_events"], groupby=["status"], stack=True,
-               filters=[sql_filter("window_start >= (SELECT max(window_start) FROM gnip.events_15m_live)"
-                                   " - INTERVAL 6 HOUR")]),
+               filters=[sql_filter("in_latest_6h")]),
     timeseries("Events per 15 minutes by QuadClass", "events", "echarts_area",
                ["total_verbal_coop", "total_material_coop", "total_verbal_conflict", "total_material_conflict"], stack=True),
     # hourly: at 15 minutes small continents swing between 0% and 100%

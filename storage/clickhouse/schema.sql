@@ -113,11 +113,14 @@ ORDER BY (window_start, country_iso3);
 -- status: 'final' once Gold's watermark (latest event time - 30 min) has passed the window's end,
 -- the same rule that makes G1 write the window; 'provisional' while it can still change.
 -- Approximate by one micro-batch: Spark applies a new watermark from the next batch on.
+-- in_latest_6h: the newest 6 hours of GDELT time (data is replayed, so "now" is the newest window,
+-- not the clock). Computed here because Superset rejects sub-queries in a chart's SQL filter.
 CREATE OR REPLACE VIEW gnip.v_events_15m_live AS
 SELECT
     v.*,
     if(v.window_end <= (SELECT max(window_start) FROM gnip.events_15m_live) - INTERVAL 30 MINUTE,
-       'final', 'provisional') AS status
+       'final', 'provisional') AS status,
+    v.window_start >= (SELECT max(window_start) FROM gnip.events_15m_live) - INTERVAL 6 HOUR AS in_latest_6h
 FROM
 (
     SELECT
