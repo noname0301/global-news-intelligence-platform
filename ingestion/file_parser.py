@@ -19,7 +19,6 @@ import io
 import re
 import zipfile
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -108,16 +107,15 @@ def validate_line(line: str) -> tuple[list[str] | None, str | None]:
     return fields, None
 
 
-def read_messages(sf: SourceFile, ingest_ts: datetime | None = None) -> Iterator[Message]:
-    """Yield one Message per non-empty line: a raw-topic message, or a DLQ message."""
-    ingest_iso = (ingest_ts or datetime.now(timezone.utc)).isoformat(timespec="milliseconds")
+def read_messages(sf: SourceFile) -> Iterator[Message]:
+    """Yield one Message per non-empty line: a raw-topic message, or a DLQ message.
+    No send time in the envelope: Kafka stamps each message when it is produced (_kafka_timestamp)."""
     base = {
         "v": ENVELOPE_VERSION,
         "feed": FEED,
         "source_set": sf.source_set,
         "source_file": sf.path.name,
         "batch_ts": sf.batch_ts,
-        "ingest_ts": ingest_iso,
     }
     for line_no, raw in enumerate(_raw_lines(sf), start=1):
         raw = raw.rstrip(b"\r\n")  # only the line terminator; tabs are significant

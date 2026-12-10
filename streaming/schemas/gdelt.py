@@ -33,7 +33,6 @@ ENVELOPE_SCHEMA = StructType([
     StructField("source_set", StringType()),
     StructField("source_file", StringType()),
     StructField("batch_ts", StringType()),
-    StructField("ingest_ts", StringType()),
     StructField("line_no", IntegerType()),
     StructField("raw", StringType()),
 ])

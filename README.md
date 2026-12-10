@@ -102,5 +102,5 @@ How the pieces connect: the Gold job writes every micro-batch to its Gold Iceber
 - **Topics:**
   - `gdelt.events.raw` is keyed by `GlobalEventID`, so all copies of an event land in the same partition, in order. Retention is unlimited in dev, so the whole history can be replayed.
   - `gdelt.dlq` receives lines that fail structural checks (field count, `GlobalEventID`, 14-digit timestamps, UTF-8), with an `error` field.
-- **Message value:** JSON envelope `{v, feed, source_set, source_file, batch_ts, ingest_ts, line_no, raw}`, where `raw` is the original tab-delimited line, unchanged. Spark parses it with the explicit schema.
+- **Message value:** JSON envelope `{v, feed, source_set, source_file, batch_ts, line_no, raw}` (envelope v2), where `raw` is the original tab-delimited line, unchanged. Spark parses it with the explicit schema.
 - **Delivery:** at-least-once. Producer idempotence prevents duplicates from the producer's own retries. `state/ingestion_ledger.jsonl` records files Kafka has fully acknowledged, so a restart resumes without re-sending them. Re-sends (`--force`, or a crash before the ledger write) create duplicates. Spark deduplicates on `GlobalEventID` (Silver).

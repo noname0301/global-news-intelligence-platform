@@ -40,9 +40,9 @@ def line(**overrides) -> str:
 
 
 def bronze(spark, *lines, raw_values=(), batch_ts="20260101000000"):
-    values = [json.dumps({"v": 1, "feed": "events", "source_set": "english",
+    values = [json.dumps({"v": 2, "feed": "events", "source_set": "english",
                           "source_file": f"{batch_ts}.export.CSV", "batch_ts": batch_ts,
-                          "ingest_ts": "2026-12-05T03:10:54.792+00:00", "line_no": i + 1, "raw": ln}).encode()
+                          "line_no": i + 1, "raw": ln}).encode()
               for i, ln in enumerate(lines)] + list(raw_values)
     rows = [(b"k", bytearray(v), "gdelt.events.raw", 0, i, datetime(2026, 12, 5, 3, 10, 55))
             for i, v in enumerate(values)]

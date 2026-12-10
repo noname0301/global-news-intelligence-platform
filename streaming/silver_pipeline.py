@@ -47,10 +47,10 @@ REF_TABLES = ["cameo_event_codes", "quad_classes", "eventroot_quadclass", "cameo
 
 GEO_GROUPS = {"actor1_geo": "Actor1Geo", "actor2_geo": "Actor2Geo", "action_geo": "ActionGeo"}
 BRONZE_METADATA = ["_parse_ok", "_raw_unparsed", "_envelope_version", "_source_set", "_source_file",
-                   "_line_no", "_batch_ts", "_ingest_ts", "_kafka_topic", "_kafka_partition",
+                   "_line_no", "_batch_ts", "_kafka_topic", "_kafka_partition",
                    "_kafka_offset", "_kafka_timestamp", "_bronze_ingested_at"]
 LINEAGE = ["_source_set", "_source_file", "_line_no", "_kafka_partition", "_kafka_offset",
-           "_batch_ts", "_ingest_ts", "_bronze_ingested_at"]
+           "_batch_ts", "_kafka_timestamp", "_bronze_ingested_at"]
 
 
 # ---------------------------------------------------------------------------

@@ -38,7 +38,7 @@ Kafka ──▶ BRONZE ──────────▶ SILVER ─────�
 ## 2. Bronze (done, for reference)
 
 - One row per Kafka message. The 61 GDELT columns are kept as **strings**, unchanged.
-- Metadata columns: `_parse_ok`, `_raw_unparsed`, `_source_file`, `_line_no`, `_batch_ts`, `_ingest_ts`, `_kafka_*`, `_bronze_ingested_at`.
+- Metadata columns: `_parse_ok`, `_raw_unparsed`, `_source_file`, `_line_no`, `_batch_ts`, `_kafka_*`, `_bronze_ingested_at`.
 - Partitioned by `days(_batch_ts)`.
 
 ---
@@ -130,7 +130,7 @@ Dropped from Bronze: `MonthYear` and `Year` (derivable) and `FractionDate` (appr
 | Locations: `actor1_geo_`, `actor2_geo_`, `action_geo_` | `type` INT · `fullname` · `country_fips` · `country_name` · `country_iso3` (D1) · `adm1_code` · `adm2_code` · `lat` · `lon` DOUBLE · `feature_id` |
 | Source | `source_url` · `source_domain` · `registered_domain` (**custom pandas UDF**: `news.bbc.co.uk` → `bbc.co.uk`) |
 | Quality | `dq_flags` ARRAY<STRING> |
-| Lineage | `_source_set` · `_source_file` · `_line_no` · `_kafka_partition` · `_kafka_offset` · `_batch_ts` · `_ingest_ts` · `_bronze_ingested_at` · `_silver_processed_at` |
+| Lineage | `_source_set` · `_source_file` · `_line_no` · `_kafka_partition` · `_kafka_offset` · `_batch_ts` · `_kafka_timestamp` · `_bronze_ingested_at` · `_silver_processed_at` |
 
 Known group, ethnic and religion codes are kept **without labels** (under 1% populated). `num_mentions`, `num_sources` and `num_articles` are the Events table's own coverage counts for the first 15 minutes; they don't need the Mentions dataset.
 

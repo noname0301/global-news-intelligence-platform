@@ -32,7 +32,7 @@ from streaming.schemas.gdelt import ENVELOPE_SCHEMA, EVENT_COLUMNS
 log = logging.getLogger("bronze")
 
 TOPIC = "gdelt.events.raw"
-FEED = "events"                    # the envelope's "feed" value (message contract v1)
+FEED = "events"                    # the envelope's "feed" value (message contract)
 NAMESPACE = "lakehouse.bronze"
 TABLE = f"{NAMESPACE}.events"
 QUERY = "bronze_events"            # also the checkpoint folder name: keep it stable
@@ -65,11 +65,10 @@ def to_bronze(kafka_df: DataFrame) -> DataFrame:
         F.col("env.source_file").alias("_source_file"),
         F.col("env.line_no").alias("_line_no"),
         F.to_timestamp("env.batch_ts", "yyyyMMddHHmmss").alias("_batch_ts"),  # GDELT 15-min batch (UTC)
-        F.col("env.ingest_ts").cast("timestamp").alias("_ingest_ts"),          # producer read time
         F.col("topic").alias("_kafka_topic"),
         F.col("partition").alias("_kafka_partition"),
         F.col("offset").alias("_kafka_offset"),
-        F.col("timestamp").alias("_kafka_timestamp"),
+        F.col("timestamp").alias("_kafka_timestamp"),                         # producer send time
         F.current_timestamp().alias("_bronze_ingested_at"),                    # Spark processing time
     ]
     return df.select(*gdelt, *meta)

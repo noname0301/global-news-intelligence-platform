@@ -30,9 +30,8 @@ def event_line(**overrides) -> str:
 
 
 def envelope(raw, feed="events", **extra) -> bytes:
-    env = {"v": 1, "feed": feed, "source_set": "english", "source_file": "20260101000000.export.CSV",
-           "batch_ts": "20260101000000", "ingest_ts": "2026-12-05T03:10:54.792+00:00", "line_no": 7,
-           "raw": raw, **extra}
+    env = {"v": 2, "feed": feed, "source_set": "english", "source_file": "20260101000000.export.CSV",
+           "batch_ts": "20260101000000", "line_no": 7, "raw": raw, **extra}
     return json.dumps(env).encode()
 
 
@@ -50,7 +49,8 @@ def test_valid_event_is_parsed_losslessly(spark):
     assert row.Actor1Code == ""               # empty stays "", not null (Silver decides)
     assert row.DATEADDED == "20260101000000" and row.SOURCEURL == "https://example.com/a"
     assert row._batch_ts == datetime(2026, 1, 1, 0, 0, 0)
-    assert row._ingest_ts == datetime(2026, 12, 5, 3, 10, 54, 792000)
+    assert row._kafka_timestamp == datetime(2026, 12, 5, 3, 10, 55)
+    assert "_ingest_ts" not in row.asDict()
     assert (row._source_file, row._line_no, row._kafka_partition, row._kafka_offset) == \
         ("20260101000000.export.CSV", 7, 3, 0)
     assert row._bronze_ingested_at is not None

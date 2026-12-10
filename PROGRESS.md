@@ -59,7 +59,7 @@ Approach: build the whole pipeline end to end on Docker Compose with the sample 
 
 | Topic | Decision |
 |---|---|
-| Message value | JSON envelope `{v, feed, source_set, source_file, batch_ts, ingest_ts, line_no, raw}`. `raw` is the original line, unchanged. Spark parses it with the explicit schema. |
+| Message value | JSON envelope `{v, feed, source_set, source_file, batch_ts, line_no, raw}` (envelope v2; v1 also had `ingest_ts`, removed 2026-12-10 because Kafka's own timestamp records the send time). `raw` is the original line, unchanged. Spark parses it with the explicit schema. |
 | Message key | `GlobalEventID` in both raw topics, so all records for an event stay in order within one partition. |
 | Validation in ingestion | Structural only: field count, `GlobalEventID`, 14-digit timestamps, UTF-8. Content checks belong to Silver. |
 | DLQ | `gdelt.dlq`, 1 partition, 14-day retention. Rejected lines carry an `error` field. |
@@ -121,7 +121,7 @@ This is the same set the previous version of this project used successfully. `ka
 
 **Bronze table** `lakehouse.bronze.events`:
 - GDELT columns keep the source names and are all **STRING**, unchanged; empty stays `""`. The original line can be rebuilt exactly with `concat_ws('\t', …)` (tested).
-- Metadata columns: `_parse_ok`, `_raw_unparsed`, `_envelope_version`, `_source_set`, `_source_file`, `_line_no`, `_batch_ts`, `_ingest_ts`, `_kafka_topic`, `_kafka_partition`, `_kafka_offset`, `_kafka_timestamp`, `_bronze_ingested_at`.
+- Metadata columns: `_parse_ok`, `_raw_unparsed`, `_envelope_version`, `_source_set`, `_source_file`, `_line_no`, `_batch_ts`, `_kafka_topic`, `_kafka_partition`, `_kafka_offset`, `_kafka_timestamp`, `_bronze_ingested_at`.
 - A message that can't be parsed (bad JSON, wrong field count, feed mismatch) is **kept** with `_parse_ok = false` and the whole Kafka value in `_raw_unparsed`.
 - Partitioned by `days(_batch_ts)`. Iceberg format v2, zstd Parquet, old metadata files cleaned up automatically (keeps 50).
 
@@ -212,7 +212,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 
 | Layer | Reads (as a stream) | Does | Writes | Write mode |
 |---|---|---|---|---|
-| **Bronze** | Kafka `gdelt.*.raw` | Parse `raw` with the explicit 61-column schema; keep the envelope fields (`source_file`, `line_no`, `batch_ts`, `ingest_ts`) and add Kafka metadata (topic, partition, offset) and processing time. No cleaning. | `bronze.events` | **Append only** |
+| **Bronze** | Kafka `gdelt.*.raw` | Parse `raw` with the explicit 61-column schema; keep the envelope fields (`source_file`, `line_no`, `batch_ts`) and add Kafka metadata (topic, partition, offset, timestamp) and processing time. No cleaning. | `bronze.events` | **Append only** |
 | **Silver** | Bronze Iceberg tables | Types, empty → null, validation rules (failures → `silver.*_quarantine`), deduplication with `dropDuplicatesWithinWatermark` (`GlobalEventID`), broadcast lookups (CAMEO, QuadClass, FIPS → ISO), derived columns | `silver.events`, `silver.event_locations`, `silver.events_quarantine` | **Append only**: deduplicate *before* writing, never `MERGE` (an Iceberg streaming read rejects changes other than appends) |
 | **Gold** | Silver Iceberg tables (several Gold jobs may read the same Silver stream) | Windowed aggregates on `DATEADDED` (15 minutes or longer), daily totals by event date (`Day`), metrics (conflict share, stability index, weighted tone, …) | `gold.*` | Append for closed windows; **`MERGE` (upsert) allowed** for totals that late data can change. **No Gold table is the streaming source of another job.** Exception by design: G3 reads its own bookkeeping table `gold.daily_by_event_date_log` in batch, inside its `foreachBatch`. That log is G3's internal state (like a state store), written and read only by G3. |
 | **ClickHouse** | Gold | Serving copy for dashboards | Tables keyed by (time, dimensions…) | `ReplacingMergeTree` / deterministic keys, so retries and upserts don't double-count |
@@ -220,7 +220,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 **Rules:**
 - Gold never reads Bronze. Cleaning and deduplication happen once, in Silver.
 - Each streaming job has its own durable checkpoint (persistent volume / MinIO), which is never deleted between runs except for a deliberate reprocessing or demo reset.
-- Timestamps kept as separate columns from Bronze onward: `DATEADDED` (event time), `Day` (event date), `ingest_ts` (producer), processing time (Spark).
+- Timestamps kept as separate columns from Bronze onward: `DATEADDED` (event time), `Day` (event date), `_kafka_timestamp` (producer send time), processing time (Spark). Only `Day` and `DATEADDED` are GDELT time; the system times are wall-clock times of the replay run.
 - Partitioning: `days(DATEADDED)` on Silver and Gold; `bucket(N, GlobalEventID)` on Silver events. Never partition by actor or event ID directly.
 - Latency budget: each hop adds its trigger interval plus the Iceberg commit (about 10 s each). Measure end-to-end latency and report it.
 

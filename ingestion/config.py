@@ -11,8 +11,8 @@ TOPIC_EVENTS = os.environ.get("TOPIC_EVENTS", "gdelt.events.raw")
 TOPIC_DLQ = os.environ.get("TOPIC_DLQ", "gdelt.dlq")
 
 # Scope: GDELT Events only (Mentions and GKG are out of scope). Each message's envelope still says
-# "feed": "events" (message contract v1), and Bronze checks it.
+# "feed": "events" (message contract), and Bronze checks it.
 FEED = "events"
 
-# Envelope version: bump when the message layout changes.
-ENVELOPE_VERSION = 1
+# Envelope version: bump when the message layout changes. v2: ingest_ts removed.
+ENVELOPE_VERSION = 2
