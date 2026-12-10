@@ -237,3 +237,38 @@ SELECT s.window_start, s.window_end, s.country_iso3,
        s.weighted_tone, s.stability_index
 FROM gnip.events_hourly_sliding AS s FINAL
 LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c ON c.iso3 = s.country_iso3;
+
+-- G5: country -> country relations per publication day (directed, cross-border, ISO3 both sides).
+-- Update mode: today's pairs are re-sent as they grow; the newest version wins. Edge list for the
+-- country relations graph (A4, GraphFrames).
+CREATE TABLE IF NOT EXISTS gnip.dyads_daily
+(
+    window_start             DateTime('UTC'),
+    window_end               DateTime('UTC'),
+    actor1_iso3              LowCardinality(String),
+    actor2_iso3              LowCardinality(String),
+    events                   Int64,
+    conflict_events          Int64,
+    material_conflict_events Int64,
+    articles                 Nullable(Int64),
+    weighted_tone            Nullable(Float64),
+    stability_index          Nullable(Float64),
+    _gold_processed_at       DateTime64(3, 'UTC')
+)
+ENGINE = ReplacingMergeTree(_gold_processed_at)
+PARTITION BY toYYYYMM(window_start)
+ORDER BY (window_start, actor1_iso3, actor2_iso3);
+
+CREATE OR REPLACE VIEW gnip.v_dyads_daily AS
+SELECT
+    d.window_start, d.window_end, d.actor1_iso3, d.actor2_iso3,
+    if(c1.name = '', d.actor1_iso3, c1.name) AS actor1_country,
+    if(c2.name = '', d.actor2_iso3, c2.name) AS actor2_country,
+    concat(if(c1.name = '', d.actor1_iso3, c1.name), ' → ', if(c2.name = '', d.actor2_iso3, c2.name)) AS pair,
+    d.events, d.conflict_events, d.material_conflict_events, d.articles,
+    -- additive helpers, so weighted means re-aggregate correctly over any range
+    d.weighted_tone * d.articles   AS tone_x_articles,
+    d.stability_index * d.articles AS goldstein_x_articles
+FROM gnip.dyads_daily AS d FINAL
+LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c1 ON c1.iso3 = d.actor1_iso3
+LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c2 ON c2.iso3 = d.actor2_iso3;

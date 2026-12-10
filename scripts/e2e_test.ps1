@@ -15,7 +15,7 @@
   7. Kafka counts = counts expected from data/raw (computed with the producer's parser).
   8. Bronze = expected rows, all parsed.
   9. Silver + quarantine = distinct event IDs, Silver IDs unique, no unknown codes.
-     Gold = Silver in closed windows; G1-live (update mode) = all Silver events, closed windows = G1. ClickHouse (FINAL) = Gold Iceberg (row counts and sums); Superset reads it, and every dashboard chart's query returns data.
+     Gold = Silver in closed windows; G1-live (update mode) = all Silver events, closed windows = G1; G5 = Silver cross-border events. ClickHouse (FINAL) = Gold Iceberg (row counts and sums); Superset reads it, and every dashboard chart's query returns data.
  10. Catalog lists the tables; MinIO holds Parquet files, checkpoint commits and state files.
  11. Restart Bronze, Silver and Gold: Bronze, Silver, Gold and ClickHouse counts don't change (checkpoints).
  12. Producer re-run: the ledger skips every file.
@@ -94,7 +94,8 @@ function Get-Counts {
     # gold G1 events, G1 per-quad sum, G8 valid rows, silver events in windows that should be closed, G1 rows,
     # G3 events, G3 rows minus distinct silver keys, bad top-country positions, G4 duplicates,
     # G2 hour-aligned events, silver events in closed hours, G2 duplicates,
-    # G1-live events (all windows), G1-live events in closed windows, G1-live duplicate keys
+    # G1-live events (all windows), G1-live events in closed windows, G1-live duplicate keys,
+    # G5 events, silver cross-border events (both actor countries known, different), G5 duplicate keys
     $sql = 'SELECT (SELECT count(*) FROM lakehouse.bronze.events), ' +
            '(SELECT count(*) - count_if(_parse_ok) FROM lakehouse.bronze.events), ' +
            '(SELECT count(*) FROM lakehouse.silver.events), ' +
@@ -118,36 +119,41 @@ function Get-Counts {
            '(SELECT coalesce(sum(events), 0) FROM lakehouse.gold.events_15m_live), ' +
            '(SELECT coalesce(sum(events), 0) FROM lakehouse.gold.events_15m_live WHERE window_end <= ' +
            '  (SELECT max(dateadded_ts) FROM lakehouse.silver.events) - INTERVAL 30 MINUTES), ' +
-           '(SELECT count(*) - count(DISTINCT xxhash64(window_start, country_iso3)) FROM lakehouse.gold.events_15m_live)'
-    $n = Invoke-SparkSql $sql 21
+           '(SELECT count(*) - count(DISTINCT xxhash64(window_start, country_iso3)) FROM lakehouse.gold.events_15m_live), ' +
+           '(SELECT coalesce(sum(events), 0) FROM lakehouse.gold.dyads_daily), ' +
+           '(SELECT count(*) FROM lakehouse.silver.events WHERE actor1_country_iso3 IS NOT NULL AND actor2_country_iso3 IS NOT NULL ' +
+           '  AND actor1_country_iso3 <> actor2_country_iso3), ' +
+           '(SELECT count(*) - count(DISTINCT xxhash64(window_start, actor1_iso3, actor2_iso3)) FROM lakehouse.gold.dyads_daily)'
+    $n = Invoke-SparkSql $sql 24
     if (-not $n) { return $null }
     return [pscustomobject]@{ bronze = $n[0]; unparsed = $n[1]; silver = $n[2]; quarantine = $n[3];
                               unknown = $n[4]; silver_ids = $n[5];
                               g1 = $n[6]; g1_quads = $n[7]; g8_valid = $n[8]; closed = $n[9]; g1_rows = $n[10];
                               g3 = $n[11]; g3_key_diff = $n[12]; top_bad = $n[13]; g4_dupes = $n[14];
                               g2_hours = $n[15]; closed_hours = $n[16]; g2_dupes = $n[17];
-                              live = $n[18]; live_closed = $n[19]; live_dupes = $n[20] }
+                              live = $n[18]; live_closed = $n[19]; live_dupes = $n[20];
+                              g5 = $n[21]; g5_expected = $n[22]; g5_dupes = $n[23] }
 }
 
 function Get-ClickHouse {
-    # Deduplicated (FINAL) serving copy: G1 rows, G1 events, G8 valid rows, dim_country rows, G3 events, G2 hour-aligned events, G1-live events
+    # Deduplicated (FINAL) serving copy: G1 rows, G1 events, G8 valid rows, dim_country rows, G3 events, G2 hour-aligned events, G1-live events, G5 events
     $q = "SELECT (SELECT count() FROM gnip.events_15m FINAL), (SELECT sum(events) FROM gnip.events_15m FINAL), " +
          "(SELECT sum(rows) FROM gnip.data_quality_15m FINAL WHERE category = 'valid'), (SELECT count() FROM gnip.dim_country FINAL), " +
          "(SELECT sum(events) FROM gnip.daily_by_event_date FINAL), " +
          "(SELECT sum(events) FROM gnip.events_hourly_sliding FINAL WHERE toMinute(window_start) = 0), " +
-         "(SELECT sum(events) FROM gnip.events_15m_live FINAL)"
+         "(SELECT sum(events) FROM gnip.events_15m_live FINAL), (SELECT sum(events) FROM gnip.dyads_daily FINAL)"
     $out = docker exec gnip-clickhouse clickhouse client --user $envVars['CLICKHOUSE_ADMIN_USER'] --password $envVars['CLICKHOUSE_ADMIN_PASSWORD'] -q $q 2>$null
-    $line = @($out | Where-Object { $_ -match '^\d+(\s+\d+){6}$' }) | Select-Object -Last 1
+    $line = @($out | Where-Object { $_ -match '^\d+(\s+\d+){7}$' }) | Select-Object -Last 1
     if (-not $line) { return $null }
     $n = [long[]]($line -split '\s+')
-    return [pscustomobject]@{ g1_rows = $n[0]; g1 = $n[1]; g8_valid = $n[2]; dim_country = $n[3]; g3 = $n[4]; g2_hours = $n[5]; live = $n[6] }
+    return [pscustomobject]@{ g1_rows = $n[0]; g1 = $n[1]; g8_valid = $n[2]; dim_country = $n[3]; g3 = $n[4]; g2_hours = $n[5]; live = $n[6]; g5 = $n[7] }
 }
 
 function Wait-ClickHouse([object]$gold, [int]$timeout) {
     $deadline = (Get-Date).AddSeconds($timeout)
     do {
         $ch = Get-ClickHouse
-        if ($ch -and $ch.g1_rows -eq $gold.g1_rows -and $ch.g1 -eq $gold.g1 -and $ch.g8_valid -eq $gold.g8_valid -and $ch.g3 -eq $gold.g3 -and $ch.g2_hours -eq $gold.g2_hours -and $ch.live -eq $gold.live) { return $ch }
+        if ($ch -and $ch.g1_rows -eq $gold.g1_rows -and $ch.g1 -eq $gold.g1 -and $ch.g8_valid -eq $gold.g8_valid -and $ch.g3 -eq $gold.g3 -and $ch.g2_hours -eq $gold.g2_hours -and $ch.live -eq $gold.live -and $ch.g5 -eq $gold.g5) { return $ch }
         Start-Sleep -Seconds 3
     } while ((Get-Date) -lt $deadline)
     return $ch
@@ -192,7 +198,7 @@ function Wait-GoldSettled([int]$timeout, [int]$stablePolls = 3) {
     $last = $null; $same = 0
     do {
         $ch = Get-ClickHouse
-        $sig = if ($ch) { "$($ch.g1_rows)/$($ch.g1)/$($ch.g8_valid)/$($ch.g3)/$($ch.g2_hours)/$($ch.live)" } else { $null }
+        $sig = if ($ch) { "$($ch.g1_rows)/$($ch.g1)/$($ch.g8_valid)/$($ch.g3)/$($ch.g2_hours)/$($ch.live)/$($ch.g5)" } else { $null }
         if ($sig -and $ch.live -gt 0 -and $sig -eq $last) { $same++ } else { $same = 0 }
         if ($same -ge $stablePolls) { Write-Host "  gold settled in ClickHouse: $sig"; return }
         $last = $sig
@@ -275,7 +281,7 @@ $null = Wait-LoggedRows 'gnip-spark-bronze' 'bronze_events' $expected.events $Ti
 $null = Wait-LoggedRows 'gnip-spark-silver' 'silver_events' $expected.events $TimeoutSec
 $null = Wait-LoggedRows 'gnip-spark-silver' 'silver_events_quarantine' $expected.events $TimeoutSec
 Wait-GoldSettled $TimeoutSec
-$c = Wait-Counts { param($x) $x.bronze -ge $expected.events -and ($x.silver + $x.quarantine) -ge $expected.distinct_ids -and $x.closed -gt 0 -and $x.g1 -ge $x.closed -and $x.g8_valid -ge $x.closed -and $x.g3 -ge $x.silver -and $x.closed_hours -gt 0 -and $x.g2_hours -ge $x.closed_hours -and $x.live -ge $x.silver } $TimeoutSec
+$c = Wait-Counts { param($x) $x.bronze -ge $expected.events -and ($x.silver + $x.quarantine) -ge $expected.distinct_ids -and $x.closed -gt 0 -and $x.g1 -ge $x.closed -and $x.g8_valid -ge $x.closed -and $x.g3 -ge $x.silver -and $x.closed_hours -gt 0 -and $x.g2_hours -ge $x.closed_hours -and $x.live -ge $x.silver -and $x.g5 -ge $x.g5_expected } $TimeoutSec
 Test-Check 'bronze events' ($c -and $c.bronze -eq $expected.events) "$($c.bronze) (expected $($expected.events))"
 Test-Check 'bronze all parsed' ($c -and $c.unparsed -eq 0) "$($c.unparsed) rows with _parse_ok = false"
 Test-Check 'silver + quarantine = distinct events' ($c -and ($c.silver + $c.quarantine) -eq $expected.distinct_ids) `
@@ -297,6 +303,9 @@ Test-Check 'gold G1-live = all silver events' ($c -and $c.live -eq $c.silver) `
     "$($c.live) events incl. open windows (silver $($c.silver)); update mode does not wait for the watermark"
 Test-Check 'gold G1-live closed windows = G1' ($c -and $c.live_closed -eq $c.g1) "$($c.live_closed) (G1 $($c.g1))"
 Test-Check 'gold G1-live one row per key (MERGE)' ($c -and $c.live_dupes -eq 0) "duplicates: $($c.live_dupes)"
+Test-Check 'gold G5 = silver cross-border events' ($c -and $c.g5_expected -gt 0 -and $c.g5 -eq $c.g5_expected) `
+    "$($c.g5) events in country pairs (expected $($c.g5_expected))"
+Test-Check 'gold G5 one row per key (MERGE)' ($c -and $c.g5_dupes -eq 0) "duplicates: $($c.g5_dupes)"
 
 Write-Step '9b. ClickHouse serving copy and Superset'
 $ch = Wait-ClickHouse $c 60
@@ -307,6 +316,7 @@ Test-Check 'clickhouse dim_country' ($ch -and $ch.dim_country -gt 200) "$($ch.di
 Test-Check 'clickhouse G2 = gold iceberg' ($ch -and $ch.g2_hours -eq $c.g2_hours) "hour-aligned events=$($ch.g2_hours) (iceberg $($c.g2_hours))"
 Test-Check 'clickhouse G3 = gold iceberg' ($ch -and $ch.g3 -eq $c.g3) "events by event date=$($ch.g3) (iceberg $($c.g3))"
 Test-Check 'clickhouse G1-live = gold iceberg' ($ch -and $ch.live -eq $c.live) "events=$($ch.live) (iceberg $($c.live))"
+Test-Check 'clickhouse G5 = gold iceberg' ($ch -and $ch.g5 -eq $c.g5) "events=$($ch.g5) (iceberg $($c.g5))"
 try {
     $deadline = (Get-Date).AddSeconds(180)
     while ((Get-Date) -lt $deadline) {
@@ -318,7 +328,7 @@ try {
     $h = @{ Authorization = "Bearer $token" }
     $dash = Invoke-RestMethod -Uri 'http://127.0.0.1:8088/api/v1/dashboard/gnip-overview' -Headers $h
     $charts = Invoke-RestMethod -Uri 'http://127.0.0.1:8088/api/v1/dashboard/gnip-overview/charts' -Headers $h
-    Test-Check 'superset dashboard imported' ($dash.result.slug -eq 'gnip-overview' -and @($charts.result).Count -eq 14) `
+    Test-Check 'superset dashboard imported' ($dash.result.slug -eq 'gnip-overview' -and @($charts.result).Count -eq 15) `
         "$($dash.result.dashboard_title): $(@($charts.result).Count) charts"
     $dbId = (Invoke-RestMethod -Uri 'http://127.0.0.1:8088/api/v1/database/' -Headers $h).result[0].id
     $sqlBody = @{ database_id = $dbId; sql = 'SELECT sum(events) AS n FROM gnip.v_events_15m'; schema = 'gnip'; runAsync = $false } | ConvertTo-Json
@@ -358,7 +368,7 @@ try {
         $t = Invoke-RestMethod -Uri "http://127.0.0.1:8181/v1/namespaces/$ns/tables" -TimeoutSec 10
         $names += @($t.identifiers | ForEach-Object { "$ns.$($_.name)" })
     }
-    $need = 'bronze.events', 'silver.events', 'silver.events_quarantine', 'gold.events_15m', 'gold.events_15m_live', 'gold.data_quality_15m', 'ref.cameo_event_codes', 'ref.fips_countries'
+    $need = 'bronze.events', 'silver.events', 'silver.events_quarantine', 'gold.events_15m', 'gold.events_15m_live', 'gold.dyads_daily', 'gold.data_quality_15m', 'ref.cameo_event_codes', 'ref.fips_countries'
     $missing = @($need | Where-Object { $names -notcontains $_ })
     Test-Check 'catalog tables' ($missing.Count -eq 0) "$($names.Count) tables; missing: $($missing -join ', ')"
 } catch { Test-Check 'catalog tables' $false $_.Exception.Message }
@@ -384,7 +394,7 @@ $ok = (Wait-Started 'gnip-spark-bronze' $b0 180) -and (Wait-Started 'gnip-spark-
 Test-Check 'jobs restarted' $ok 'queries resumed from checkpoints'
 Start-Sleep -Seconds 12   # one 10-s trigger after start-up: reprocessing would begin in the first batch
 $after = Get-Counts
-Test-Check 'no change after restart' ($after -and $after.bronze -eq $c.bronze -and $after.silver -eq $c.silver -and $after.g1 -eq $c.g1 -and $after.g8_valid -eq $c.g8_valid -and $after.g3 -eq $c.g3 -and $after.g3_key_diff -eq 0 -and $after.g2_hours -eq $c.g2_hours -and $after.live -eq $c.live) `
+Test-Check 'no change after restart' ($after -and $after.bronze -eq $c.bronze -and $after.silver -eq $c.silver -and $after.g1 -eq $c.g1 -and $after.g8_valid -eq $c.g8_valid -and $after.g3 -eq $c.g3 -and $after.g3_key_diff -eq 0 -and $after.g2_hours -eq $c.g2_hours -and $after.live -eq $c.live -and $after.g5 -eq $c.g5) `
     "bronze=$($after.bronze) silver=$($after.silver) gold_g1=$($after.g1) gold_g8=$($after.g8_valid) gold_g3=$($after.g3)"
 $chAfter = Get-ClickHouse
 Test-Check 'clickhouse unchanged after restart' ($chAfter -and $chAfter.g1_rows -eq $ch.g1_rows -and $chAfter.g1 -eq $ch.g1) "rows=$($chAfter.g1_rows) events=$($chAfter.g1)"
@@ -404,7 +414,7 @@ $d = Get-Counts
 Test-Check 'bronze keeps duplicates' ($d -and $d.bronze -eq (2 * $expected.events)) "$($d.bronze) (expected $(2 * $expected.events))"
 Test-Check 'silver unchanged by re-send' ($d -and $d.silver -eq $c.silver -and $d.silver_ids -eq $d.silver) `
     "silver=$($d.silver) (before $($c.silver)); distinct=$($d.silver_ids)"
-Test-Check 'gold unchanged by re-send' ($d -and $d.g1 -eq $c.g1 -and $d.g8_valid -eq $c.g8_valid -and $d.g3 -eq $c.g3 -and $d.g3_key_diff -eq 0 -and $d.g4_dupes -eq 0 -and $d.g2_hours -eq $c.g2_hours -and $d.g2_dupes -eq 0 -and $d.live -eq $c.live -and $d.live_dupes -eq 0) `
+Test-Check 'gold unchanged by re-send' ($d -and $d.g1 -eq $c.g1 -and $d.g8_valid -eq $c.g8_valid -and $d.g3 -eq $c.g3 -and $d.g3_key_diff -eq 0 -and $d.g4_dupes -eq 0 -and $d.g2_hours -eq $c.g2_hours -and $d.g2_dupes -eq 0 -and $d.live -eq $c.live -and $d.live_dupes -eq 0 -and $d.g5 -eq $c.g5 -and $d.g5_dupes -eq 0) `
     "gold_g1=$($d.g1) gold_g8=$($d.g8_valid) gold_g3=$($d.g3) (before $($c.g1), $($c.g8_valid), $($c.g3))"
 $chD = Get-ClickHouse
 Test-Check 'clickhouse unchanged by re-send' ($chD -and $chD.g1_rows -eq $ch.g1_rows -and $chD.g1 -eq $ch.g1 -and $chD.g8_valid -eq $ch.g8_valid -and $chD.g3 -eq $ch.g3) `

@@ -1,6 +1,6 @@
 # Transformation Plan: Bronze → Silver → Gold (Events only)
 
-**Status: APPROVED 2026-12-05 (defaults D1–D9).** Implemented: Bronze (§2), reference data (§3), Silver (§4), Gold G1, G1L, G2, G3, G4, G8 (§5). Next: G5; G6 optional; G7 dropped (2026-12-10).
+**Status: APPROVED 2026-12-05 (defaults D1–D9).** Implemented: Bronze (§2), reference data (§3), Silver (§4), Gold G1, G1L, G2, G3, G4, G5, G8 (§5). Next: G6 optional; G7 dropped (2026-12-10).
 **Scope:** GDELT Events only. Mentions were dropped on 2026-12-05 to simplify the project.
 Open decisions are collected in §9.
 
@@ -198,7 +198,7 @@ This covers the **unpivot** requirement (in A6).
 | G2 | `gold.events_hourly_sliding` | 1-h window sliding every 15 min × country | **Sliding window** | 30 min / append | append | Smoothed trends, anomaly input |
 | G3 | `gold.daily_by_event_date` | `event_date` × country × root code | `foreachBatch`: append the batch's partial totals to `gold.daily_by_event_date_log` (once per batch id), **recompute** the touched `event_date`s from that log, `MERGE` into Gold. Idempotent, so safe on retry. Also writes `gold.top_countries_daily` using `rank()`. | none / update | `MERGE` | Late-data scenario 2 |
 | G4 | `gold.daily_by_event_date_wm` | `event_date` × country (no root code, to keep state small) | Streaming aggregation **with a watermark on `event_date`** (D6: 1 day vs 7 days) | 1 or 7 days / append | append | Late-data scenario 1, measured against G3 |
-| G5 | `gold.dyads_daily` | 1-day window × `actor1_country_code` → `actor2_country_code` | count, avg Goldstein, avg tone, conflict share | 1 h / append | append | Relationship dashboard, **GraphFrames** input |
+| G5 | `gold.dyads_daily` | 1-day window (`dateadded_ts`) × `actor1_iso3` → `actor2_iso3` (directed; cross-border pairs of two known countries only) | events, conflict and material-conflict counts, Σ articles, article-weighted tone and stability index (additive / re-aggregatable; shares computed downstream). **Built 2026-12-10 in update mode + `MERGE`** (plan: append, 1 h watermark): today's pairs are visible before the day closes, and the 2-hour dev e2e can verify it (an append-mode day never closes in 2 hours) | 30 min / **update** | `MERGE` | Country-pairs table, **GraphFrames** input (A4) |
 | G6 | `gold.country_alerts` | one row per alert | **Arbitrary stateful processing** (`applyInPandasWithState`) per country: keeps a rolling baseline of 15-min event counts and emits an alert when a window exceeds it (D7), with an event-time state timeout | event-time timeout / append | append | Alerts panel, Grafana |
 | ~~G7~~ | ~~`gold.sources_daily`~~ | **Dropped 2026-12-10** (out of scope). Was: 1-day window × `registered_domain` | — | — | — | `registered_domain` is now used by A2 (source as a feature) |
 | G8 | `gold.data_quality_15m` | 15-min window of `_batch_ts` × `category` (`valid` / `flag` / `quarantined` / `reason`) × `code` | **Union of streams**: `silver.events` + quarantine | 30 min / append | append | Data-quality dashboard, alerts |
@@ -260,7 +260,7 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 | Sort-merge joins, multi-join optimisation | A6; Silver's broadcast chain (`explain()`) |
 | Partition pruning, bucketing | `days(...)` partitions; `bucket(16, global_event_id)`; A6 |
 | Caching / persistence, execution plans | A1, A6 |
-| Structured Streaming, output modes | every Silver and Gold query; **append** (G1, G2, G4, G8), **update** (G1L, upserted by `MERGE`); G3 runs in append mode with a `MERGE` inside `foreachBatch` |
+| Structured Streaming, output modes | every Silver and Gold query; **append** (G1, G2, G4, G8), **update** (G1L, G5, upserted by `MERGE`); G3 runs in append mode with a `MERGE` inside `foreachBatch` |
 | Watermarks, late data | Silver deduplication; G1, G2, G4–G8; late-data scenarios 1, 2, 4, 5 |
 | State management, exactly-once | deduplication state, window state, `applyInPandasWithState` (G6); checkpoints with the Iceberg sink; idempotent `MERGE` (G3) |
 | MLlib, GraphFrames, statistics, time series | A2, A3, A4, A5, A7 |
@@ -332,6 +332,6 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 4. **Gold**, in this order:
    - G1 (windowed aggregate), G8 (quality);
    - G3 (`MERGE`), G4;
-   - G5 (G7 dropped);
+   - G5 (built 2026-12-10; G7 dropped);
    - G6 (stateful alerts).
 5. **Analytics A1–A8**, after the backfill provides meaningful volume.

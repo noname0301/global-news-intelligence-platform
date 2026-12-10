@@ -13,7 +13,7 @@ Last updated: 2026-12-10
 | 2 | MinIO + Iceberg REST catalog + Spark in Compose | ✅ Done |
 | 3 | Spark Bronze job (Kafka → Iceberg) | ✅ Done |
 | 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ✅ Done |
-| 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1, G1-live, G2, G3, G4, G8 → ClickHouse → Superset done; G5 next, G6 optional, G7 dropped |
+| 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1, G1-live, G2, G3, G4, G5, G8 → ClickHouse → Superset done; G6 optional, G7 dropped |
 | 6 | GDELT download / backfill mode (30 GB) | 🟡 Downloader done (10 days fetched, English + translated, 1,920 files); full backfill todo |
 | 7 | Advanced Spark (windows, pivots, UDFs, joins, MLlib, GraphFrames) | ⬜ Todo |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
@@ -390,10 +390,10 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 ## Current state (2026-12-10)
 
 - `data/raw`: **10 days, 2026-01-01 → 01-10, 960 batches × 2 feeds = 1,920 files** (English + translated, all as GDELT's original zips, 102.8 MB, 1,524,281 events), no GDELT gaps. The first batch, unzipped by hand for the original EDA, was replaced on 2026-12-08 by its original zip (content verified byte-identical).
-- Last e2e run (2026-12-10, after adding G1-live): **45/45** on the first 2 hours of `data/raw` (16 files, both feeds, 10,659 events: 8,202 English, 2,457 translated). Gold G1 7,215 and G2 6,263 (hour-aligned) = Silver in closed windows; G3 10,659 by event date; G1-live 10,659 (open windows included); ClickHouse = Iceberg; no unknown codes.
+- Last e2e run (2026-12-10, after adding G5): **49/49** on the first 2 hours of `data/raw` (16 files, both feeds, 10,659 events: 8,202 English, 2,457 translated). Gold G1 7,215 and G2 6,263 (hour-aligned) = Silver in closed windows; G3 10,659 by event date; G1-live 10,659 (open windows included); G5 1,089 cross-border events in 286 country pairs; ClickHouse = Iceberg; no unknown codes.
 - **Not yet run end to end:** the full 10 days of both feeds through the current code. The last full run (2026-12-05, English only, before the translated feed was added) was 43/43 with Kafka = Bronze = Silver = 979,990 events (see 5d).
-- Dashboard: 14 charts plus a "how to read" note explaining the two time bases (publication time vs event date).
-- e2e test speed (2026-12-10): per-step timings; `-Quick` (skips restart / ledger / re-send, unpaced) runs 38 checks in 2:34 on the 2-hour folder, the full test 46 checks in about 4:34 (was ~5:30). A check runs every dashboard chart's own query through Superset's chart-data API (added after a chart filter with a sub-query passed the chart-count check but failed in the browser). Waits read Bronze/Silver progress from the job logs and Gold from ClickHouse; `spark-sql` only confirms; the two fixed 25-s sleeps are gone.
+- Dashboard: 15 charts plus a "how to read" note explaining the two time bases (publication time vs event date).
+- e2e test speed (2026-12-10): per-step timings; `-Quick` (skips restart / ledger / re-send, unpaced) runs 41 checks in about 2:35 on the 2-hour folder, the full test 49 checks in about 4:45 (was ~5:30). A check runs every dashboard chart's own query through Superset's chart-data API (added after a chart filter with a sub-query passed the chart-count check but failed in the browser). Waits read Bronze/Silver progress from the job logs and Gold from ClickHouse; `spark-sql` only confirms; the two fixed 25-s sleeps are gone.
 - Reproducibility: README "Demo from scratch" (download → reset → infra → topics → ref seed → jobs → paced preload of days 1-9 → day 10 live) and the e2e test.
 - The stack holds only the 2-hour e2e test data. For a clean start, use README "Demo from scratch", or run `scripts/e2e_test.ps1 -Yes -Speed 3600 -TimeoutSec 3600` (it resets everything with `docker compose down -v`).
 
@@ -458,9 +458,20 @@ Why: every streaming query used `append`, while the guidelines ask for *various 
   - ClickHouse: the table definitions drop them, and idempotent `ALTER TABLE … DROP COLUMN IF EXISTS` statements fix volumes created earlier. The Gold **Iceberg** tables of an existing stack keep the old schema, so Gold's appends would fail there: reset and replay (the e2e test does), the Kappa way.
 - **G7 `sources_daily` dropped** (out of scope). `registered_domain` (the custom UDF) stays in Silver; its planned consumer is now A2.
 
+## 5g. Gold G5: country relations per day (2026-12-10)
+
+**Built:**
+- **G5 `gold.dyads_daily`** ([streaming/gold_pipeline.py](streaming/gold_pipeline.py) `dyads_daily()`): 1-day window on `dateadded_ts` × `actor1_iso3` → `actor2_iso3` (directed). Only **cross-border pairs of two known countries**: same-country events and region actors (no ISO3) are not relations between countries. Measures: events, conflict and material-conflict counts, articles, article-weighted tone and stability index, all re-aggregatable across days (shares are computed from counts downstream, as for G1).
+- **Update mode + `MergeSink`** (same pattern as G1-live, via a shared `start_update_query`). **Deviation from the plan** (append, 1 h watermark): in append mode a day appears only after midnight + watermark, so the 2-hour development e2e could never see a G5 row; update mode shows today's pairs while they grow, final once the day closes. Same 30-min watermark as the other Gold queries.
+- ClickHouse `dyads_daily` + view `v_dyads_daily` (country names for both sides, `pair` label, additive helpers for weighted means). Superset table *Top country pairs (who acts on whom)*. 15 charts.
+- This is the edge list for **A4** (GraphFrames country graph).
+- Tests: unit test (aggregation, direction, weighted means, next day, and the three exclusions). e2e: G5 = Silver cross-border events, one row per key, ClickHouse = Iceberg, plus restart and re-send. **49 checks** (41 with `-Quick`).
+
+**Verified** (first 2 hours, 10,659 events; e2e 49/49 in 4:47): 1,089 cross-border events in 286 directed pairs (of 1,725 events with both countries known; 636 are domestic). Top pairs: Russia → Ukraine 73 (conflict share 63%), Ukraine → Russia 50, United States → Israel 30, United States → Somalia 27, Palestinian Territory → Israel 21, Venezuela → United States 18 (tone −8.7).
+
 ## Next step: stage 5, Gold part 2b
 
-1. G5 `dyads_daily` (input for the A4 GraphFrames job). G7 `sources_daily` is dropped; the `registered_domain` UDF's planned consumer is the A2 MLlib job (source as a feature).
+1. ~~G5~~ done (5g). G7 `sources_daily` is dropped; the `registered_domain` UDF's planned consumer is the A2 MLlib job (source as a feature).
 2. Optional: G6 `country_alerts` (`applyInPandasWithState`).
 
 Each new Gold table gets an entry in `SERVED_TABLES` (`streaming/serving.py`), a table in `storage/clickhouse/schema.sql`, and charts in `superset/build_bundle.py`.

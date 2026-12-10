@@ -9,6 +9,7 @@ own checkpoint. Implemented so far:
 
     gold_events_15m           G1  silver.events            -> gold.events_15m
     gold_events_15m_live      G1L silver.events            -> gold.events_15m_live (update mode, MERGE)
+    gold_dyads_daily          G5  silver.events            -> gold.dyads_daily (update mode, MERGE)
     gold_events_hourly_sliding G2 silver.events            -> gold.events_hourly_sliding
     gold_data_quality_15m     G8  silver.events + quarantine -> gold.data_quality_15m
     gold_daily_by_event_date  G3  silver.events            -> gold.daily_by_event_date (+ _log,
@@ -54,6 +55,7 @@ SILVER_EVENTS = "lakehouse.silver.events"
 SILVER_QUARANTINE = "lakehouse.silver.events_quarantine"
 
 WINDOW = "15 minutes"
+DYAD_WINDOW = "1 day"      # G5
 SLIDING_WINDOW, SLIDE = "1 hour", "15 minutes"   # G2: each event lands in 4 overlapping windows
 WATERMARK = "30 minutes"   # DATEADDED arrives in order; this mainly decides when windows close
 
@@ -120,6 +122,37 @@ def events_hourly_sliding(silver: DataFrame, watermark: str = WATERMARK) -> Data
 
 
 # ---------------------------------------------------------------------------
+# G5: country -> country relations per day (dyads)
+# ---------------------------------------------------------------------------
+
+def dyads_daily(silver: DataFrame, watermark: str = WATERMARK) -> DataFrame:
+    """Events per publication day (dateadded_ts) x actor-1 country -> actor-2 country (ISO3, directed):
+    the edge list for the country relations graph (A4, GraphFrames).
+    Only cross-border pairs between two known countries: same-country events and region actors
+    ("Europe", no ISO3) are not relations between countries. Measures are additive (counts,
+    articles) or article-weighted means, so days and pairs can be combined downstream; shares are
+    computed from the counts. Run in update mode, so today's pairs appear before the day closes."""
+    pairs = silver.filter(F.col("actor1_country_iso3").isNotNull() & F.col("actor2_country_iso3").isNotNull()
+                          & (F.col("actor1_country_iso3") != F.col("actor2_country_iso3")))
+    agg = (pairs
+           .withWatermark("dateadded_ts", watermark)
+           .groupBy(F.window("dateadded_ts", DYAD_WINDOW).alias("w"),
+                    F.col("actor1_country_iso3").alias("actor1_iso3"),
+                    F.col("actor2_country_iso3").alias("actor2_iso3"))
+           .agg(F.count("*").alias("events"),
+                F.count_if("is_conflict").alias("conflict_events"),
+                F.count_if(F.col("quad_class") == 4).alias("material_conflict_events"),
+                F.sum("num_articles").alias("articles"),
+                weighted_avg("avg_tone", "num_articles").alias("weighted_tone"),
+                weighted_avg("goldstein_scale", "num_articles").alias("stability_index")))
+    return agg.select(
+        F.col("w.start").alias("window_start"), F.col("w.end").alias("window_end"), "actor1_iso3", "actor2_iso3",
+        "events", "conflict_events", "material_conflict_events", "articles", "weighted_tone", "stability_index",
+        F.current_timestamp().alias("_gold_processed_at"),
+    )
+
+
+# ---------------------------------------------------------------------------
 # G8: data quality per 15-minute window (union of two streams)
 # ---------------------------------------------------------------------------
 
@@ -163,14 +196,12 @@ def start_query(name: str, df: DataFrame, table: str, partitioned_by: list[Colum
     return start_foreach(name, df, GoldSink(table, serving), args)
 
 
-def start_live_query(spark: SparkSession, silver: DataFrame, args: argparse.Namespace,
-                     serving: ClickHouseConfig | None) -> StreamingQuery:
-    """G1-live: G1's aggregation in update mode, upserted (MERGE) by window and country."""
-    table = f"{NAMESPACE}.events_15m_live"
-    df = events_15m(silver, args.watermark)
-    ensure_table(spark, table, df, [F.days("window_start")])
-    return start_foreach("gold_events_15m_live", df, MergeSink(table, ["window_start", "country_iso3"], serving),
-                         args, output_mode="update")
+def start_update_query(name: str, df: DataFrame, table: str, keys: list[str], partitioned_by: list[Column],
+                       args: argparse.Namespace, spark: SparkSession,
+                       serving: ClickHouseConfig | None) -> StreamingQuery:
+    """Update-mode query: each micro-batch upserts (MERGE on `keys`) the rows that changed."""
+    ensure_table(spark, table, df, partitioned_by)
+    return start_foreach(name, df, MergeSink(table, keys, serving), args, output_mode="update")
 
 
 def start_event_date_queries(spark: SparkSession, stream, args: argparse.Namespace,
@@ -223,7 +254,13 @@ def main(argv: list[str] | None = None) -> int:
         start_query("gold_data_quality_15m",
                     data_quality_15m(stream(SILVER_EVENTS), stream(SILVER_QUARANTINE), args.watermark),
                     f"{NAMESPACE}.data_quality_15m", [F.days("window_start")], args, spark, serving),
-        start_live_query(spark, stream(SILVER_EVENTS), args, serving),
+        # G1-live: G1 in update mode (open windows visible); G5: daily country pairs, same mode
+        start_update_query("gold_events_15m_live", events_15m(stream(SILVER_EVENTS), args.watermark),
+                           f"{NAMESPACE}.events_15m_live", ["window_start", "country_iso3"],
+                           [F.days("window_start")], args, spark, serving),
+        start_update_query("gold_dyads_daily", dyads_daily(stream(SILVER_EVENTS), args.watermark),
+                           f"{NAMESPACE}.dyads_daily", ["window_start", "actor1_iso3", "actor2_iso3"],
+                           [F.months("window_start")], args, spark, serving),
         *start_event_date_queries(spark, stream, args, serving),
     ]
     log.info("started %d queries (%s)", len(queries), trigger_description(args))

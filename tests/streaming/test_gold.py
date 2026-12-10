@@ -8,7 +8,7 @@ pytest.importorskip("pyspark")
 
 from sample_rows import FIGHT, bronze, line  # noqa: E402
 from streaming.aggregations import weighted_mean  # noqa: E402
-from streaming.gold_pipeline import data_quality_15m, events_15m, events_hourly_sliding  # noqa: E402
+from streaming.gold_pipeline import data_quality_15m, dyads_daily, events_15m, events_hourly_sliding  # noqa: E402
 from streaming.silver_pipeline import quarantine, silver_events  # noqa: E402
 
 
@@ -80,3 +80,25 @@ def test_events_hourly_sliding_each_event_in_four_windows(silver):
     r = g[(datetime(2026, 1, 1, 0, 0), "CHN")]
     assert r.window_end == datetime(2026, 1, 1, 1, 0) and r.conflict_events == 1
     assert r.conflict_share == pytest.approx(1 / 3)
+
+
+def test_dyads_daily_directed_cross_border_pairs(spark, refs):
+    """G5: per publication day x actor-1 country -> actor-2 country (ISO3). Same-country events,
+    region actors (no ISO3) and events with one actor missing are not country relations."""
+    b = bronze(spark,
+               line(GlobalEventID="1", NumArticles="10", AvgTone="-2.0"),                      # USA -> CHN
+               line(GlobalEventID="2", NumArticles="30", AvgTone="-6.0", **FIGHT),             # USA -> CHN, fight
+               line(GlobalEventID="3", Actor1CountryCode="CHN", Actor2CountryCode="USA"),     # reverse direction
+               line(GlobalEventID="4", Actor2CountryCode="USA"),                              # USA -> USA: out
+               line(GlobalEventID="5", Actor2CountryCode="EUR"),                              # region: out
+               line(GlobalEventID="6", Actor2Code="", Actor2Name="", Actor2CountryCode=""),   # one actor: out
+               line(GlobalEventID="7", DATEADDED="20260102000000"))                           # USA -> CHN, next day
+    g = rows_by(dyads_daily(silver_events(b, refs)), "window_start", "actor1_iso3", "actor2_iso3")
+    d1, d2 = datetime(2026, 1, 1), datetime(2026, 1, 2)
+    assert set(g) == {(d1, "USA", "CHN"), (d1, "CHN", "USA"), (d2, "USA", "CHN")}
+    r = g[(d1, "USA", "CHN")]
+    assert r.window_end == d2
+    assert (r.events, r.conflict_events, r.material_conflict_events, r.articles) == (2, 1, 1, 40)
+    assert r.weighted_tone == pytest.approx((-2.0 * 10 + -6.0 * 30) / 40)
+    assert r.stability_index == pytest.approx((7.0 * 10 + -10.0 * 30) / 40)
+    assert g[(d1, "CHN", "USA")].events == 1 and g[(d2, "USA", "CHN")].events == 1

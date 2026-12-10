@@ -98,6 +98,25 @@ DATASETS = {
                     metric("live_conflict_ratio", "SUM(conflict_events) / nullIf(SUM(events), 0)",
                            "Conflict share", ".1%")],
     },
+    "dyads": {
+        "table_name": "v_dyads_daily",
+        "main_dttm_col": "window_start",
+        "description": "Gold G5: country -> country relations per publication day (directed, cross-border, "
+                       "both actors with a known country).",
+        "columns": [col("window_start", TS, True, "Day (UTC)"), col("window_end", TS, True),
+                    col("actor1_iso3", STR, label="From (ISO3)"), col("actor2_iso3", STR, label="To (ISO3)"),
+                    col("actor1_country", STR, label="From"), col("actor2_country", STR, label="To"),
+                    col("pair", STR, label="Country pair"),
+                    *[col(c, INT) for c in ("events", "conflict_events", "material_conflict_events")],
+                    col("articles", "Nullable(Int64)"),
+                    col("tone_x_articles", FLOAT), col("goldstein_x_articles", FLOAT)],
+        "metrics": [metric("pair_events", "SUM(events)", "Events", ",d"),
+                    metric("pair_conflict_ratio", "SUM(conflict_events) / nullIf(SUM(events), 0)", "Conflict share", ".1%"),
+                    metric("pair_tone_weighted", "SUM(tone_x_articles) / nullIf(SUM(articles), 0)",
+                           "Article-weighted tone", ".2f"),
+                    metric("pair_stability_weighted", "SUM(goldstein_x_articles) / nullIf(SUM(articles), 0)",
+                           "Stability index", ".2f", "Goldstein scale weighted by articles (-10..10)")],
+    },
     "dq": {
         "table_name": "v_data_quality_15m",
         "main_dttm_col": "window_start",
@@ -234,6 +253,13 @@ def raw_table(name: str, dataset: str, columns: list[str], order: list[tuple[str
 
 
 CHARTS += [
+    {"name": "Top country pairs (who acts on whom)", "dataset": "dyads", "viz_type": "table", "params": {
+        "query_mode": "aggregate", "groupby": ["actor1_country", "actor2_country"],
+        "metrics": ["pair_events", "pair_conflict_ratio", "pair_tone_weighted", "pair_stability_weighted"],
+        "all_columns": [], "percent_metrics": [], "adhoc_filters": [],
+        "timeseries_limit_metric": "pair_events", "order_desc": True, "row_limit": 500, "page_length": 15,
+        "time_range": "No filter", "show_cell_bars": True, "color_pn": True, "include_search": True,
+        "server_pagination": False}},
     timeseries("Events per hour, top countries (1-hour window sliding every 15 min)", "sliding",
                "echarts_timeseries_line", ["events_in_hour"], groupby=["country_name"],
                filters=[KNOWN_COUNTRY], series_limit=8),
@@ -267,7 +293,8 @@ LAYOUT = [
     [("Conflict share by country (countries with 20+ events)", 8, 70), ("Top countries", 4, 70)],
     [("Events per 15 minutes by QuadClass", 6, 55), ("Conflict share by continent (hourly)", 6, 55)],
     [("Rows per batch window: valid vs quarantined", 8, 45), ("Data-quality flags and quarantine reasons", 4, 45)],
-    [("Events per hour, top countries (1-hour window sliding every 15 min)", 12, 55)],
+    [("Events per hour, top countries (1-hour window sliding every 15 min)", 8, 55),
+     ("Top country pairs (who acts on whom)", 4, 55)],
     [("Late data: totals by event date, all reports vs watermark", 7, 60), ("Top 10 countries per event date", 5, 60)],
 ]
 DASHBOARD = {"title": "GDELT global news: live overview", "slug": "gnip-overview"}
