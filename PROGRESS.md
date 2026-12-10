@@ -487,6 +487,7 @@ G1-live's closed windows equalled G1 row for row, so the append-mode G1 only sto
 - Dashboard: one events dataset; the separate *Live* chart is removed (14 charts). All G1 charts include the windows still filling; the Events card and the "how to read" note say so.
 - e2e: G1 = all Silver events; G1's final windows = Silver in closed windows; one row per key; ClickHouse = Iceberg. **47 checks** (39 with `-Quick`).
 - Existing stacks: the old append-mode `gold_events_15m` checkpoint and table don't fit the new query; reset and replay.
+- The `status` label is exact, not approximate: the newest window in the table carries the latest event time, and from the next micro-batch on Spark rejects rows older than that minus 30 min, so a `final` window can't change (Spark only frees its state one batch later, which isn't visible). The Gold job's `--watermark` option was removed so the 30 minutes live in one constant (`WATERMARK`), repeated only in the view.
 - Verified (2-hour folder, e2e 47/47): G1 10,659 events in 591 rows; ClickHouse 376 final rows (7,215 events, = G8 valid and Silver in closed windows) + 215 provisional rows (3,444); 14 of 14 charts return data; `events_15m_live` no longer exists.
 
 ## Next step: stage 5, Gold part 2b

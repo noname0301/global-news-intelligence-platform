@@ -90,8 +90,11 @@ ORDER BY iso3;
 -- G1 runs in update mode: windows still open are re-sent with their running counts on every
 -- micro-batch; the newest version wins (ReplacingMergeTree + FINAL).
 -- status: 'final' once Gold's watermark (latest event time - 30 min) has passed the window's end,
--- 'provisional' while the window can still grow. Approximate by one micro-batch: Spark applies a
--- new watermark from the next batch on.
+-- 'provisional' while the window can still grow. This matches Spark exactly: the newest window in
+-- the table carries the latest event time, and from the next micro-batch on Spark rejects rows
+-- older than that minus 30 min, so a 'final' window can no longer change. (Spark frees the
+-- window's state one micro-batch later, which is not visible here.) The 30 minutes repeat
+-- WATERMARK in streaming/gold_pipeline.py: change both together.
 CREATE OR REPLACE VIEW gnip.v_events_15m AS
 SELECT
     v.*,

@@ -56,7 +56,8 @@ SILVER_QUARANTINE = "lakehouse.silver.events_quarantine"
 WINDOW = "15 minutes"
 DYAD_WINDOW = "1 day"      # G5
 SLIDING_WINDOW, SLIDE = "1 hour", "15 minutes"   # G2: each event lands in 4 overlapping windows
-WATERMARK = "30 minutes"   # DATEADDED arrives in order; this mainly decides when windows close
+WATERMARK = "30 minutes"   # DATEADDED arrives in order; this mainly decides when windows close.
+# storage/clickhouse/schema.sql (v_events_15m.status) repeats it: change both together.
 
 QUAD_COLUMNS = {1: "events_verbal_coop", 2: "events_material_coop",
                 3: "events_verbal_conflict", 4: "events_material_conflict"}
@@ -66,12 +67,12 @@ QUAD_COLUMNS = {1: "events_verbal_coop", 2: "events_material_coop",
 # G1: events per 15-minute window x action country
 # ---------------------------------------------------------------------------
 
-def events_15m(silver: DataFrame, watermark: str = WATERMARK) -> DataFrame:
+def events_15m(silver: DataFrame) -> DataFrame:
     """Windowed aggregate on dateadded_ts. Per-QuadClass counts are conditional sums: the
     streaming equivalent of a pivot (pivot itself is not allowed on streams)."""
     quad_counts = [F.count_if(F.col("quad_class") == q).alias(name) for q, name in QUAD_COLUMNS.items()]
     agg = (silver
-           .withWatermark("dateadded_ts", watermark)
+           .withWatermark("dateadded_ts", WATERMARK)
            .groupBy(F.window("dateadded_ts", WINDOW).alias("w"),
                     F.col("action_geo_country_iso3").alias("country_iso3"))
            .agg(F.count("*").alias("events"),
@@ -97,12 +98,12 @@ def events_15m(silver: DataFrame, watermark: str = WATERMARK) -> DataFrame:
 # G2: events per 1-hour window sliding every 15 minutes x action country
 # ---------------------------------------------------------------------------
 
-def events_hourly_sliding(silver: DataFrame, watermark: str = WATERMARK) -> DataFrame:
+def events_hourly_sliding(silver: DataFrame) -> DataFrame:
     """Sliding window on dateadded_ts: a smoothed version of G1 (each 15-minute batch counts in four
     overlapping hourly windows), the input for trend and anomaly views. Windows overlap, so their
     values must never be summed across windows; shares are computed from the counts downstream."""
     agg = (silver
-           .withWatermark("dateadded_ts", watermark)
+           .withWatermark("dateadded_ts", WATERMARK)
            .groupBy(F.window("dateadded_ts", SLIDING_WINDOW, SLIDE).alias("w"),
                     F.col("action_geo_country_iso3").alias("country_iso3"))
            .agg(F.count("*").alias("events"),
@@ -123,7 +124,7 @@ def events_hourly_sliding(silver: DataFrame, watermark: str = WATERMARK) -> Data
 # G5: country -> country relations per day (dyads)
 # ---------------------------------------------------------------------------
 
-def dyads_daily(silver: DataFrame, watermark: str = WATERMARK) -> DataFrame:
+def dyads_daily(silver: DataFrame) -> DataFrame:
     """Events per publication day (dateadded_ts) x actor-1 country -> actor-2 country (ISO3, directed):
     the edge list for the country relations graph (A4, GraphFrames).
     Only cross-border pairs between two known countries: same-country events and region actors
@@ -133,7 +134,7 @@ def dyads_daily(silver: DataFrame, watermark: str = WATERMARK) -> DataFrame:
     pairs = silver.filter(F.col("actor1_country_iso3").isNotNull() & F.col("actor2_country_iso3").isNotNull()
                           & (F.col("actor1_country_iso3") != F.col("actor2_country_iso3")))
     agg = (pairs
-           .withWatermark("dateadded_ts", watermark)
+           .withWatermark("dateadded_ts", WATERMARK)
            .groupBy(F.window("dateadded_ts", DYAD_WINDOW).alias("w"),
                     F.col("actor1_country_iso3").alias("actor1_iso3"),
                     F.col("actor2_country_iso3").alias("actor2_iso3"))
@@ -154,7 +155,7 @@ def dyads_daily(silver: DataFrame, watermark: str = WATERMARK) -> DataFrame:
 # G8: data quality per 15-minute window (union of two streams)
 # ---------------------------------------------------------------------------
 
-def data_quality_15m(silver: DataFrame, quarantine: DataFrame, watermark: str = WATERMARK) -> DataFrame:
+def data_quality_15m(silver: DataFrame, quarantine: DataFrame) -> DataFrame:
     """Counts per outcome, by GDELT batch time (_batch_ts exists even when DATEADDED is bad).
     category: valid | flag (code = dq flag) | quarantined | reason (code = quarantine reason).
     Quarantined messages whose envelope JSON is unreadable have no batch time; they can't be placed
@@ -168,7 +169,7 @@ def data_quality_15m(silver: DataFrame, quarantine: DataFrame, watermark: str = 
         .unionByName(q.select("_batch_ts", F.lit("quarantined").alias("category"), F.lit(None).cast("string").alias("code")))
         .unionByName(q.select("_batch_ts", F.lit("reason").alias("category"), F.explode("reasons").alias("code")))
     )
-    agg = (outcomes.withWatermark("_batch_ts", watermark)
+    agg = (outcomes.withWatermark("_batch_ts", WATERMARK)
            .groupBy(F.window("_batch_ts", WINDOW).alias("w"), "category", "code")
            .agg(F.count("*").alias("rows")))
     return agg.select(F.col("w.start").alias("window_start"), F.col("w.end").alias("window_end"),
@@ -223,7 +224,6 @@ def start_event_date_queries(spark: SparkSession, stream, args: argparse.Namespa
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_streaming_args(ap)
-    ap.add_argument("--watermark", default=WATERMARK)
     ap.add_argument("--no-serving", action="store_true", help="write Gold to Iceberg only")
     args = ap.parse_args(argv)
     setup_logging()
@@ -246,17 +246,17 @@ def main(argv: list[str] | None = None) -> int:
 
     queries = [
         # Update mode (open windows visible, upserted by MERGE): G1 per 15 minutes, G5 country pairs per day
-        start_update_query("gold_events_15m", events_15m(stream(SILVER_EVENTS), args.watermark),
+        start_update_query("gold_events_15m", events_15m(stream(SILVER_EVENTS)),
                            f"{NAMESPACE}.events_15m", ["window_start", "country_iso3"],
                            [F.days("window_start")], args, spark, serving),
-        start_update_query("gold_dyads_daily", dyads_daily(stream(SILVER_EVENTS), args.watermark),
+        start_update_query("gold_dyads_daily", dyads_daily(stream(SILVER_EVENTS)),
                            f"{NAMESPACE}.dyads_daily", ["window_start", "actor1_iso3", "actor2_iso3"],
                            [F.months("window_start")], args, spark, serving),
         # Append mode (a window is written once, when it closes)
-        start_query("gold_events_hourly_sliding", events_hourly_sliding(stream(SILVER_EVENTS), args.watermark),
+        start_query("gold_events_hourly_sliding", events_hourly_sliding(stream(SILVER_EVENTS)),
                     f"{NAMESPACE}.events_hourly_sliding", [F.days("window_start")], args, spark, serving),
         start_query("gold_data_quality_15m",
-                    data_quality_15m(stream(SILVER_EVENTS), stream(SILVER_QUARANTINE), args.watermark),
+                    data_quality_15m(stream(SILVER_EVENTS), stream(SILVER_QUARANTINE)),
                     f"{NAMESPACE}.data_quality_15m", [F.days("window_start")], args, spark, serving),
         *start_event_date_queries(spark, stream, args, serving),
     ]
