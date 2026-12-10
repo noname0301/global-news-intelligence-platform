@@ -223,7 +223,7 @@ services:
       iceberg-rest:
         condition: service_healthy
 
-  # Silver streaming job: bronze.events -> silver.events / events_quarantine / event_locations.
+  # Silver streaming job: bronze.events -> silver.events / events_quarantine.
   # Deduplication state lives in RocksDB (spark-defaults.conf).
   spark-silver:
     <<: *spark-common

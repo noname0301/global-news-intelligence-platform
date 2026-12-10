@@ -8,7 +8,7 @@ import pytest
 pytest.importorskip("pyspark")
 
 from sample_rows import VALID, bronze, line  # noqa: E402
-from streaming.silver_pipeline import event_locations, quarantine, silver_events  # noqa: E402
+from streaming.silver_pipeline import quarantine, silver_events  # noqa: E402
 
 
 def test_valid_event_is_typed_enriched_and_derived(spark, refs):
@@ -91,10 +91,3 @@ def test_late_and_tone_and_domain(spark, refs):
 def test_duplicates_are_removed(spark, refs):
     b = bronze(spark, line(), line(), line(GlobalEventID="99"))
     assert sorted(r.global_event_id for r in silver_events(b, refs).collect()) == [99, 1281735147]
-
-
-def test_event_locations_unpivot(spark, refs):
-    rows = event_locations(silver_events(bronze(spark, line()), refs)).collect()
-    assert sorted(r.role for r in rows) == ["action", "actor1"]            # actor2 has no location
-    action = next(r for r in rows if r.role == "action")
-    assert (action.country_iso3, action.geo_type, action.quad_class) == ("CHN", 4, 2)

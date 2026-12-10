@@ -14,7 +14,7 @@
   6. Publish every file in data/raw with the producer (--speed).
   7. Kafka counts = counts expected from data/raw (computed with the producer's parser).
   8. Bronze = expected rows, all parsed.
-  9. Silver = distinct event IDs, nothing quarantined, no unknown codes, locations consistent.
+  9. Silver = distinct event IDs, nothing quarantined, no unknown codes.
      Gold = Silver in closed windows. ClickHouse (FINAL) = Gold Iceberg, row for row; Superset reads it.
  10. Catalog lists the tables; MinIO holds Parquet files, metadata and checkpoints.
  11. Restart Bronze and Silver: no counts change (checkpoints / exactly-once).
@@ -65,14 +65,12 @@ function Invoke-SparkSql([string]$sql, [int]$columns) {
 }
 
 function Get-Counts {
-    # bronze, bronze_unparsed, silver, quarantine, locations, expected_locations, unknown_flagged, silver_distinct_ids,
+    # bronze, bronze_unparsed, silver, quarantine, unknown_flagged, silver_distinct_ids,
     # gold G1 events, G1 per-quad sum, G8 valid rows, silver events in windows that should be closed, G1 rows
     $sql = 'SELECT (SELECT count(*) FROM lakehouse.bronze.events), ' +
            '(SELECT count(*) - count_if(_parse_ok) FROM lakehouse.bronze.events), ' +
            '(SELECT count(*) FROM lakehouse.silver.events), ' +
            '(SELECT count(*) FROM lakehouse.silver.events_quarantine), ' +
-           '(SELECT count(*) FROM lakehouse.silver.event_locations), ' +
-           '(SELECT coalesce(sum(cast(actor1_geo_type IS NOT NULL AS INT) + cast(actor2_geo_type IS NOT NULL AS INT) + cast(action_geo_type IS NOT NULL AS INT)), 0) FROM lakehouse.silver.events), ' +
            "(SELECT count_if(exists(dq_flags, f -> f LIKE 'unknown%')) FROM lakehouse.silver.events), " +
            '(SELECT count(DISTINCT global_event_id) FROM lakehouse.silver.events), ' +
            '(SELECT coalesce(sum(events), 0) FROM lakehouse.gold.events_15m), ' +
@@ -89,13 +87,13 @@ function Get-Counts {
            '(SELECT count_if(timestamp_seconds(floor(unix_timestamp(dateadded_ts) / 3600) * 3600 + 3600) <= ' +
            '  (SELECT max(dateadded_ts) FROM lakehouse.silver.events) - INTERVAL 30 MINUTES) FROM lakehouse.silver.events), ' +
            '(SELECT count(*) - count(DISTINCT xxhash64(window_start, country_iso3)) FROM lakehouse.gold.events_hourly_sliding)'
-    $n = Invoke-SparkSql $sql 20
+    $n = Invoke-SparkSql $sql 18
     if (-not $n) { return $null }
     return [pscustomobject]@{ bronze = $n[0]; unparsed = $n[1]; silver = $n[2]; quarantine = $n[3];
-                              locations = $n[4]; expected_locations = $n[5]; unknown = $n[6]; silver_ids = $n[7];
-                              g1 = $n[8]; g1_quads = $n[9]; g8_valid = $n[10]; closed = $n[11]; g1_rows = $n[12];
-                              g3 = $n[13]; g3_key_diff = $n[14]; top_bad = $n[15]; g4_dupes = $n[16];
-                              g2_hours = $n[17]; closed_hours = $n[18]; g2_dupes = $n[19] }
+                              unknown = $n[4]; silver_ids = $n[5];
+                              g1 = $n[6]; g1_quads = $n[7]; g8_valid = $n[8]; closed = $n[9]; g1_rows = $n[10];
+                              g3 = $n[11]; g3_key_diff = $n[12]; top_bad = $n[13]; g4_dupes = $n[14];
+                              g2_hours = $n[15]; closed_hours = $n[16]; g2_dupes = $n[17] }
 }
 
 function Get-ClickHouse {
@@ -126,7 +124,7 @@ function Wait-Counts([scriptblock]$done, [int]$timeout) {
     $c = $null
     do {
         $c = Get-Counts
-        if ($c) { Write-Host ("  bronze={0} silver={1} quarantine={2} locations={3} gold_g1={4} (closed={5})" -f $c.bronze, $c.silver, $c.quarantine, $c.locations, $c.g1, $c.closed) }
+        if ($c) { Write-Host ("  bronze={0} silver={1} quarantine={2} gold_g1={3} (closed={4})" -f $c.bronze, $c.silver, $c.quarantine, $c.g1, $c.closed) }
         if ($c -and (& $done $c)) { break }
         Start-Sleep -Seconds 5
     } while ((Get-Date) -lt $deadline)
@@ -202,15 +200,13 @@ Test-Check 'kafka events' ($kafka.events -eq $expected.events) "$($kafka.events)
 Test-Check 'kafka dlq' ($kafka.dlq -eq $expected.dlq) "$($kafka.dlq) (expected $($expected.dlq))"
 
 Write-Step "8-9. Wait for Bronze, Silver and Gold to catch up (timeout ${TimeoutSec}s)"
-$c = Wait-Counts { param($x) $x.bronze -ge $expected.events -and ($x.silver + $x.quarantine) -ge $expected.distinct_ids -and $x.locations -ge $x.expected_locations -and $x.locations -gt 0 -and $x.closed -gt 0 -and $x.g1 -ge $x.closed -and $x.g8_valid -ge $x.closed -and $x.g3 -ge $x.silver -and $x.closed_hours -gt 0 -and $x.g2_hours -ge $x.closed_hours } $TimeoutSec
+$c = Wait-Counts { param($x) $x.bronze -ge $expected.events -and ($x.silver + $x.quarantine) -ge $expected.distinct_ids -and $x.closed -gt 0 -and $x.g1 -ge $x.closed -and $x.g8_valid -ge $x.closed -and $x.g3 -ge $x.silver -and $x.closed_hours -gt 0 -and $x.g2_hours -ge $x.closed_hours } $TimeoutSec
 Test-Check 'bronze events' ($c -and $c.bronze -eq $expected.events) "$($c.bronze) (expected $($expected.events))"
 Test-Check 'bronze all parsed' ($c -and $c.unparsed -eq 0) "$($c.unparsed) rows with _parse_ok = false"
 Test-Check 'silver + quarantine = distinct events' ($c -and ($c.silver + $c.quarantine) -eq $expected.distinct_ids) `
     "silver=$($c.silver) quarantine=$($c.quarantine) (expected $($expected.distinct_ids))"
 Test-Check 'silver ids unique' ($c -and $c.silver_ids -eq $c.silver) "$($c.silver_ids) distinct of $($c.silver)"
 Test-Check 'silver no unknown codes' ($c -and $c.unknown -eq 0) "$($c.unknown) rows flagged unknown_*"
-Test-Check 'event_locations consistent' ($c -and $c.locations -eq $c.expected_locations) `
-    "$($c.locations) rows (expected $($c.expected_locations) from silver.events)"
 Test-Check 'gold G1 = silver in closed windows' ($c -and $c.closed -gt 0 -and $c.g1 -eq $c.closed) `
     "$($c.g1) events in gold.events_15m (expected $($c.closed); later windows still open)"
 Test-Check 'gold G1 quad columns add up' ($c -and $c.g1_quads -eq $c.g1) "$($c.g1_quads) = $($c.g1)"
@@ -260,7 +256,7 @@ try {
         $t = Invoke-RestMethod -Uri "http://127.0.0.1:8181/v1/namespaces/$ns/tables" -TimeoutSec 10
         $names += @($t.identifiers | ForEach-Object { "$ns.$($_.name)" })
     }
-    $need = 'bronze.events', 'silver.events', 'silver.events_quarantine', 'silver.event_locations', 'gold.events_15m', 'gold.data_quality_15m', 'ref.cameo_event_codes', 'ref.fips_countries'
+    $need = 'bronze.events', 'silver.events', 'silver.events_quarantine', 'gold.events_15m', 'gold.data_quality_15m', 'ref.cameo_event_codes', 'ref.fips_countries'
     $missing = @($need | Where-Object { $names -notcontains $_ })
     Test-Check 'catalog tables' ($missing.Count -eq 0) "$($names.Count) tables; missing: $($missing -join ', ')"
 } catch { Test-Check 'catalog tables' $false $_.Exception.Message }
@@ -268,7 +264,7 @@ try {
 $listing = docker run --rm --network gnip_default -e "AK=$($envVars['LAKEHOUSE_S3_ACCESS_KEY'])" -e "SK=$($envVars['LAKEHOUSE_S3_SECRET_KEY'])" `
     --entrypoint bash pgsty/mc:RELEASE.2026-10-26T00-00-00Z -c 'mc alias set l http://minio:9000 $AK $SK >/dev/null && mc ls -r l/gnip-lakehouse/' 2>$null
 $parquet = @($listing | Where-Object { $_ -match 'warehouse/(bronze|silver)/.*/data/.*\.parquet' })
-$checkpoints = @($listing | Where-Object { $_ -match 'checkpoints/(bronze_events|silver_events|silver_events_quarantine|silver_event_locations)/commits/' })
+$checkpoints = @($listing | Where-Object { $_ -match 'checkpoints/(bronze_events|silver_events|silver_events_quarantine)/commits/' })
 $state = @($listing | Where-Object { $_ -match 'checkpoints/silver_events/state/' })
 $goldState = @($listing | Where-Object { $_ -match 'checkpoints/gold_events_15m/state/' })
 Test-Check 'minio parquet files' ($parquet.Count -gt 0) "$($parquet.Count) data files under warehouse/bronze and silver"
@@ -283,8 +279,8 @@ $ok = (Wait-Started 'gnip-spark-bronze' $b0 180) -and (Wait-Started 'gnip-spark-
 Test-Check 'jobs restarted' $ok 'queries resumed from checkpoints'
 Start-Sleep -Seconds 25   # let at least two triggers pass
 $after = Get-Counts
-Test-Check 'no change after restart' ($after -and $after.bronze -eq $c.bronze -and $after.silver -eq $c.silver -and $after.locations -eq $c.locations -and $after.g1 -eq $c.g1 -and $after.g8_valid -eq $c.g8_valid -and $after.g3 -eq $c.g3 -and $after.g3_key_diff -eq 0 -and $after.g2_hours -eq $c.g2_hours) `
-    "bronze=$($after.bronze) silver=$($after.silver) locations=$($after.locations) gold_g1=$($after.g1) gold_g8=$($after.g8_valid) gold_g3=$($after.g3)"
+Test-Check 'no change after restart' ($after -and $after.bronze -eq $c.bronze -and $after.silver -eq $c.silver -and $after.g1 -eq $c.g1 -and $after.g8_valid -eq $c.g8_valid -and $after.g3 -eq $c.g3 -and $after.g3_key_diff -eq 0 -and $after.g2_hours -eq $c.g2_hours) `
+    "bronze=$($after.bronze) silver=$($after.silver) gold_g1=$($after.g1) gold_g8=$($after.g8_valid) gold_g3=$($after.g3)"
 $chAfter = Get-ClickHouse
 Test-Check 'clickhouse unchanged after restart' ($chAfter -and $chAfter.g1_rows -eq $ch.g1_rows -and $chAfter.g1 -eq $ch.g1) "rows=$($chAfter.g1_rows) events=$($chAfter.g1)"
 
@@ -301,7 +297,6 @@ $d = Get-Counts
 Test-Check 'bronze keeps duplicates' ($d -and $d.bronze -eq (2 * $expected.events)) "$($d.bronze) (expected $(2 * $expected.events))"
 Test-Check 'silver unchanged by re-send' ($d -and $d.silver -eq $c.silver -and $d.silver_ids -eq $d.silver) `
     "silver=$($d.silver) (before $($c.silver)); distinct=$($d.silver_ids)"
-Test-Check 'locations unchanged by re-send' ($d -and $d.locations -eq $c.locations) "$($d.locations) (before $($c.locations))"
 Test-Check 'gold unchanged by re-send' ($d -and $d.g1 -eq $c.g1 -and $d.g8_valid -eq $c.g8_valid -and $d.g3 -eq $c.g3 -and $d.g3_key_diff -eq 0 -and $d.g4_dupes -eq 0 -and $d.g2_hours -eq $c.g2_hours -and $d.g2_dupes -eq 0) `
     "gold_g1=$($d.g1) gold_g8=$($d.g8_valid) gold_g3=$($d.g3) (before $($c.g1), $($c.g8_valid), $($c.g3))"
 $chD = Get-ClickHouse

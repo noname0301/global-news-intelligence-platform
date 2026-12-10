@@ -172,7 +172,7 @@ The translated feed adds **no new unknown codes**, only more of the same. All ar
 | Requirement | Use on this data |
 |---|---|
 | Window functions | `rank` / `row_number` of top countries per event date (G3); `lag` and rolling 7-day averages (analytics) |
-| Pivot / unpivot | Pivot country × QuadClass (conditional sums in streaming, `pivot` in analytics); **unpivot** the three geo groups into `silver.event_locations` |
+| Pivot / unpivot | Pivot country × QuadClass (conditional sums in streaming, `pivot` in analytics); **unpivot** the three geo groups with `stack` at query time (transformation plan §4.4; `silver.event_locations` removed 2026-12-10) |
 | Custom aggregation | Article-weighted tone as a pandas UDAF (G3) |
 | UDFs | Domain from `SOURCEURL` (pandas UDF, tldextract) |
 | Broadcast joins | 12 small lookup tables joined in Silver (≤ 650 rows each) |

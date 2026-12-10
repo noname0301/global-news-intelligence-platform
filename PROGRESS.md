@@ -157,10 +157,10 @@ Design: [docs/transformation_plan.md](docs/transformation_plan.md), **approved 2
   - [streaming/ref_seed.py](streaming/ref_seed.py): one-off batch job writing `lakehouse.ref.*` (`docker compose run --rm spark-ref-seed`).
   - [data/lookups/SOURCES.md](data/lookups/SOURCES.md): provenance of each file and the corrections applied.
   - `GEONAMES.countryInfo.txt` added (D1, CC BY 4.0) for FIPS → ISO. 262 of 274 FIPS codes map; the 12 that don't are oceans, undersea features and disputed or uninhabited areas.
-- **Silver:** [streaming/silver_pipeline.py](streaming/silver_pipeline.py). One application with 3 streaming queries, each reading `bronze.events` with its own checkpoint:
+- **Silver:** [streaming/silver_pipeline.py](streaming/silver_pipeline.py). One application with 3 streaming queries at the time (2 since 2026-12-10), each reading `bronze.events` with its own checkpoint:
   - `silver.events`: hard rules E02–E07 (failures go to quarantine), typing, `dropDuplicatesWithinWatermark` (1 day, **RocksDB** state store with changelog checkpointing), 12 broadcast lookups on cached ref tables, 10 soft `dq_flags`, derived columns, and the `registered_domain` pandas UDF (tldextract, offline suffix list). Partitioned `days(dateadded_ts)`, `bucket(16, global_event_id)`.
   - `silver.events_quarantine`: Bronze rows unchanged, plus `reasons`.
-  - `silver.event_locations`: `stack` unpivot of the 3 location groups.
+  - `silver.event_locations`: `stack` unpivot of the 3 location groups. **Removed 2026-12-10** (see "Silver simplification").
 - [streaming/common.py](streaming/common.py): shared table creation, progress logging (now including watermark, state rows and rows dropped by watermark) and query supervision. Bronze was refactored to use it, with unchanged behaviour.
 - **Infrastructure:**
   - Spark image: added pandas 2.2.3, pyarrow 17.0.0 and tldextract 5.1.3.
@@ -213,7 +213,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 | Layer | Reads (as a stream) | Does | Writes | Write mode |
 |---|---|---|---|---|
 | **Bronze** | Kafka `gdelt.*.raw` | Parse `raw` with the explicit 61-column schema; keep the envelope fields (`source_file`, `line_no`, `batch_ts`) and add Kafka metadata (topic, partition, offset, timestamp) and processing time. No cleaning. | `bronze.events` | **Append only** |
-| **Silver** | Bronze Iceberg tables | Types, empty → null, validation rules (failures → `silver.*_quarantine`), deduplication with `dropDuplicatesWithinWatermark` (`GlobalEventID`), broadcast lookups (CAMEO, QuadClass, FIPS → ISO), derived columns | `silver.events`, `silver.event_locations`, `silver.events_quarantine` | **Append only**: deduplicate *before* writing, never `MERGE` (an Iceberg streaming read rejects changes other than appends) |
+| **Silver** | Bronze Iceberg tables | Types, empty → null, validation rules (failures → `silver.*_quarantine`), deduplication with `dropDuplicatesWithinWatermark` (`GlobalEventID`), broadcast lookups (CAMEO, QuadClass, FIPS → ISO), derived columns | `silver.events`, `silver.events_quarantine` | **Append only**: deduplicate *before* writing, never `MERGE` (an Iceberg streaming read rejects changes other than appends) |
 | **Gold** | Silver Iceberg tables (several Gold jobs may read the same Silver stream) | Windowed aggregates on `DATEADDED` (15 minutes or longer), daily totals by event date (`Day`), metrics (conflict share, stability index, weighted tone, …) | `gold.*` | Append for closed windows; **`MERGE` (upsert) allowed** for totals that late data can change. **No Gold table is the streaming source of another job.** Exception by design: G3 reads its own bookkeeping table `gold.daily_by_event_date_log` in batch, inside its `foreachBatch`. That log is G3's internal state (like a state store), written and read only by G3. |
 | **ClickHouse** | Gold | Serving copy for dashboards | Tables keyed by (time, dimensions…) | `ReplacingMergeTree` / deterministic keys, so retries and upserts don't double-count |
 
@@ -421,6 +421,15 @@ Redundancy review, then fixes:
 - **Superset in one service:** `superset` runs `bootstrap.sh` (migrate, admin, import of the bundle) and then the web server on every start (was `superset-init` + `superset`). Re-import after editing the bundle: `docker compose restart superset`.
 - `spark-master` no longer waits for Kafka (only Bronze needs it); `KAFKA_MESSAGE_MAX_BYTES` removed (the 1 MB default fits Events messages and the producer's batches).
 - Verified on fresh volumes: up in 38 s; 12 ClickHouse tables/views; writer `SELECT, INSERT`, superset `SELECT` only (insert rejected); `clickhouse-init` and a Superset restart both re-run cleanly (still 13 charts, 1 dashboard). Stale references to `storage/clickhouse/init/02-schema.sql` in `serving.py` and `build_bundle.py` fixed.
+
+## Silver simplification (2026-12-10)
+
+- **`silver.event_locations` removed.** It held the same data as `silver.events` (the three `*_geo_*` column groups, one row per location instead of one row per event) and nothing read it: not Gold, ClickHouse or Superset. Its query rebuilt the whole Silver pipeline from Bronze a second time: a second dedup state store and 12 broadcast joins (the plan showed Spark cannot drop them; only the 3 FIPS joins were needed). Silver is now 2 queries (`silver_events`, `silver_events_quarantine`).
+  - Gold is unaffected: every Gold table groups by `action_geo_country_iso3` from `silver.events`.
+  - The unpivot requirement and the A6 join study now use `stack(3, …)` on `silver.events` at query time (transformation plan §4.4, A6).
+  - Removed with it: `event_locations()`, its test, and the e2e location checks (wait condition, consistency, restart and re-send checks, catalog and checkpoint lists).
+- **`ingest_ts` removed from the message envelope** (envelope v2) and from Bronze/Silver. It was the simulator's file-read time, set once per file before pacing, so it said nothing beyond `_kafka_timestamp` (per-message send time, Kafka `CreateTime`). Silver's lineage carries `_kafka_timestamp` instead. Clocks: `Day` and `DATEADDED` are GDELT time; `_kafka_timestamp`, `_bronze_ingested_at`, `_silver_processed_at` are wall-clock times of the replay run.
+- Verified on the first 2 hours of `data/raw` (16 files, 10,659 events): host tests 35 passed, Spark tests 45 passed, e2e 41/41 checks passed (43 before; the 2 location checks were removed). Gold is identical to the run before the removal (G1 7,215, G2 6,263, G3 10,659 events). The §4.4 unpivot query on `silver.events` returns 25,379 rows, the same as the old table.
 
 ## Next step: stage 5, Gold part 2b
 

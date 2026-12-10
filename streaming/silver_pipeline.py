@@ -9,9 +9,8 @@ foreachBatch would only be at-least-once):
 
     silver_events             -> lakehouse.silver.events             (valid, deduplicated, enriched)
     silver_events_quarantine  -> lakehouse.silver.events_quarantine  (hard-rule failures + reasons)
-    silver_event_locations    -> lakehouse.silver.event_locations    (unpivot of the 3 location groups)
 
-All three use the same functions below, so a row's classification (valid or quarantined) is
+Both use the same functions below, so a row's classification (valid or quarantined) is
 decided by one piece of code. Reference tables (lakehouse.ref.*) are read and cached when the job
 starts: restart Silver after re-seeding them.
 
@@ -32,7 +31,10 @@ How a Bronze row travels through this file (function names in brackets):
       |                                 finalize()    soft flags, derived columns, custom UDF
       |                                 |
       |                                 +--> silver.events
-      |                                 +--> event_locations() --> silver.event_locations
+
+There is no separate locations table: the three location groups are columns of silver.events
+(actor1_geo_*, actor2_geo_*, action_geo_*). A query that needs one row per location can unpivot
+them with stack(3, ...) when it runs.
 
 Nothing here runs once per row in Python except the registered_domain UDF: every other function
 only *describes* column expressions. Spark turns the description into one plan and runs it on
@@ -425,28 +427,6 @@ def silver_events(bronze: DataFrame, refs: dict[str, DataFrame], dedup_watermark
     return finalize(enrich(deduped, refs))
 
 
-def event_locations(events: DataFrame) -> DataFrame:
-    """Unpivot the three location groups into one row per (event, role); empty locations dropped."""
-    # stack(3, a1, b1, ..., a2, b2, ..., a3, b3, ...) turns 3 groups of columns that sit side by
-    # side in one row into 3 rows. Here, for each event:
-    #   ('actor1', actor1_geo_type, actor1_geo_country_fips, ...)
-    #   ('actor2', actor2_geo_type, ...)
-    #   ('action', action_geo_type, ...)
-    parts = []
-    for g, role in (("actor1_geo", "actor1"), ("actor2_geo", "actor2"), ("action_geo", "action")):
-        parts += [f"'{role}'", f"{g}_type", f"{g}_country_fips", f"{g}_country_iso3", f"{g}_adm1_code",
-                  f"{g}_lat", f"{g}_lon", f"{g}_feature_id"]
-    stacked = events.select(
-        "global_event_id", "dateadded_ts", "quad_class", "is_conflict",
-        F.expr(f"stack(3, {', '.join(parts)}) AS (role, geo_type, country_fips, country_iso3, "
-               "adm1_code, lat, lon, feature_id)"))
-    # typed() nulls a whole group when GDELT found no location, so geo_type null = no location.
-    # quad_class and is_conflict are copied in so map queries need no join back to silver.events.
-    return stacked.filter(F.col("geo_type").isNotNull()).select(
-        "global_event_id", "dateadded_ts", "role", "geo_type", "country_fips", "country_iso3",
-        "adm1_code", "lat", "lon", "feature_id", "quad_class", "is_conflict")
-
-
 # ---------------------------------------------------------------------------
 # Job
 # ---------------------------------------------------------------------------
@@ -502,20 +482,16 @@ def main(argv: list[str] | None = None) -> int:
             reader = reader.option("streaming-max-rows-per-micro-batch", args.max_rows)
         return reader.load(BRONZE_TABLE)
 
-    events = silver_events(bronze_stream(), refs, args.dedup_watermark)
-    # Partitioning: by day of dateadded_ts (queries filter on time) and 16 hash buckets of the
-    # event ID (spreads a day's rows over files; lookups by ID read one bucket).
-    by_day_and_id = [F.days("dateadded_ts"), F.bucket(BUCKETS, "global_event_id")]
-    # Three independent queries, each with its own Bronze read and its own checkpoint.
+    # Two independent queries, each with its own Bronze read and its own checkpoint.
     queries = [
-        start_query("silver_events", events, f"{NAMESPACE}.events", by_day_and_id, args, spark),
+        # Partitioning: by day of dateadded_ts (queries filter on time) and 16 hash buckets of the
+        # event ID (spreads a day's rows over files; lookups by ID read one bucket).
+        start_query("silver_events", silver_events(bronze_stream(), refs, args.dedup_watermark),
+                    f"{NAMESPACE}.events", [F.days("dateadded_ts"), F.bucket(BUCKETS, "global_event_id")],
+                    args, spark),
         # Quarantine is partitioned by _batch_ts: a quarantined row may have no readable DATEADDED.
         start_query("silver_events_quarantine", quarantine(bronze_stream()), f"{NAMESPACE}.events_quarantine",
                     [F.days("_batch_ts")], args, spark),
-        # Builds the full silver_events pipeline again (its own dedup state) and unpivots it.
-        # Same functions, so the result matches silver.events; the cost is doing the work twice.
-        start_query("silver_event_locations", event_locations(silver_events(bronze_stream(), refs, args.dedup_watermark)),
-                    f"{NAMESPACE}.event_locations", by_day_and_id, args, spark),
     ]
     log.info("started %d queries (%s)", len(queries), trigger_description(args))
     # Blocks here while the queries run. Live mode: if one query fails, the others are stopped

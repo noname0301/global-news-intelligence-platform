@@ -22,7 +22,7 @@ Kafka ──▶ BRONZE ──────────▶ SILVER ─────�
 |---|---|---|---|---|
 | Bronze | `spark-bronze` ✅ | Kafka `gdelt.events.raw` | `bronze.events` | append |
 | Ref | `spark-ref-seed` (one-off batch) | `data/lookups/*.txt` | `ref.*` | overwrite (static reference data) |
-| Silver | `spark-silver` | `bronze.events` | `silver.events`, `silver.event_locations`, `silver.events_quarantine` | **append only** |
+| Silver | `spark-silver` | `bronze.events` | `silver.events`, `silver.events_quarantine` | **append only** |
 | Gold | `spark-gold` | `silver.events` | `gold.*` | append (closed windows) or `MERGE` (`foreachBatch`) |
 | Analytics | batch jobs, run on demand | Silver/Gold tables | `analytics.*` | overwrite |
 
@@ -99,7 +99,6 @@ The alternative, one query writing several tables from `foreachBatch`, was rejec
 |---|---|
 | `silver_events` | `silver.events` |
 | `silver_events_quarantine` | `silver.events_quarantine` |
-| `silver_event_locations` | `silver.event_locations` (unpivot, §4.4) |
 
 ### 4.1 Pipeline steps
 
@@ -166,12 +165,21 @@ Known group, ethnic and religion codes are kept **without labels** (under 1% pop
 
 **Invariant** (checked in e2e): Bronze rows = Silver rows + quarantine rows + duplicates removed.
 
-### 4.4 `silver.event_locations` (unpivot)
-One row per event per location role, using `stack(3, 'actor1', …, 'actor2', …, 'action', …)`; null locations are dropped.
+### 4.4 Locations: unpivot at query time (no Silver table)
+A `silver.event_locations` table (one row per event per location role) was removed on 2026-12-10: it duplicated `silver.events` and nothing read it. Queries that need one row per location unpivot the three groups when they run:
 
-- **Columns:** `global_event_id`, `dateadded_ts`, `role`, `geo_type`, `country_fips`, `country_iso3`, `adm1_code`, `lat`, `lon`, `feature_id`, `quad_class`, `is_conflict`.
-- **Partitioning:** `days(dateadded_ts)` and `bucket(16, global_event_id)`, so it can be joined back to `silver.events` without a shuffle (A6).
-- Covers the **unpivot** requirement.
+```sql
+SELECT global_event_id, role, geo_type, country_iso3, lat, lon
+FROM silver.events
+LATERAL VIEW stack(3,
+  'actor1', actor1_geo_type, actor1_geo_country_iso3, actor1_geo_lat, actor1_geo_lon,
+  'actor2', actor2_geo_type, actor2_geo_country_iso3, actor2_geo_lat, actor2_geo_lon,
+  'action', action_geo_type, action_geo_country_iso3, action_geo_lat, action_geo_lon
+) s AS role, geo_type, country_iso3, lat, lon
+WHERE geo_type IS NOT NULL      -- Silver nulls a whole group when GDELT found no location
+```
+
+This covers the **unpivot** requirement (in A6).
 
 ---
 
@@ -231,7 +239,7 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 | A3 Country clusters | **MLlib KMeans** on the A1 profile vectors | A1 | `analytics.country_clusters` |
 | A4 Country relations graph | **GraphFrames**: PageRank, connected components, conflict-weighted edges | G5 | `analytics.country_graph_*` |
 | A5 Actor network | **GraphFrames** on `actor1_name` → `actor2_name` edges: most central actors, communities | `silver.events` | `analytics.actor_graph_*` |
-| A6 Join and plan study | **Sort-merge vs broadcast vs bucketed join** of `silver.events` ⋈ `silver.event_locations` (both bucket(16)), **partition pruning**, `explain()`, timings | Silver | report material |
+| A6 Join and plan study | **Sort-merge vs broadcast vs bucketed join** of `silver.events` ⋈ its location unpivot (§4.4, written by A6 as a scratch table with bucket(16, global_event_id)), **partition pruning**, `explain()`, timings | Silver | report material |
 | A7 Statistics / time series | correlations, z-score anomalies, seasonality | G2, A1 | `analytics.anomalies` |
 | A8 Table maintenance | Iceberg `rewrite_data_files`, `expire_snapshots`, `remove_orphan_files` | all tables | — |
 
@@ -242,7 +250,7 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 | Requirement (guidelines) | Where |
 |---|---|
 | Window functions, advanced aggregations | G1, G2 (time windows); A1, G3 `foreachBatch` (`rank`, `lag`) |
-| Pivot / unpivot | A1 (`pivot`); G1 (conditional sums); `silver.event_locations` (`stack`) |
+| Pivot / unpivot | A1 (`pivot`); G1 (conditional sums); A6 (`stack` unpivot, §4.4) |
 | Custom aggregation functions | Weighted-tone UDAF (G3 / A1; streaming to be verified) |
 | Multi-stage transformations, chaining, UDFs | Silver §4.1; `registered_domain` pandas UDF |
 | Broadcast joins | Silver ⋈ `ref.*` (about 8 lookups) |
@@ -317,7 +325,7 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 
 1. **Image and infrastructure** (§8).
 2. **Ref seed job and tests.**
-3. **Silver:** events, quarantine and `event_locations`, with tests and e2e checks.
+3. **Silver:** events and quarantine, with tests and e2e checks (`event_locations` built, then removed 2026-12-10, §4.4).
 4. **Gold**, in this order:
    - G1 (windowed aggregate), G8 (quality);
    - G3 (`MERGE`), G4;
