@@ -25,19 +25,19 @@ CREATE TABLE IF NOT EXISTS gnip.events_15m
     events_material_conflict Int64,
     conflict_events          Int64,
     late_events              Int64,
-    conflict_share           Float64,
-    material_conflict_share  Float64,
     articles                 Nullable(Int64),
-    mentions                 Nullable(Int64),
-    avg_tone                 Nullable(Float64),
     weighted_tone            Nullable(Float64),
-    avg_goldstein            Nullable(Float64),
     stability_index          Nullable(Float64),
     _gold_processed_at       DateTime64(3, 'UTC')
 )
 ENGINE = ReplacingMergeTree(_gold_processed_at)
 PARTITION BY toYYYYMM(window_start)
 ORDER BY (window_start, country_iso3);
+-- Removed 2026-12-10 (never read: ratios and plain means don't combine across windows). Kept
+-- idempotent for volumes created before that.
+ALTER TABLE gnip.events_15m
+    DROP COLUMN IF EXISTS conflict_share, DROP COLUMN IF EXISTS material_conflict_share,
+    DROP COLUMN IF EXISTS mentions, DROP COLUMN IF EXISTS avg_tone, DROP COLUMN IF EXISTS avg_goldstein;
 
 -- G2: events per 1-hour window sliding every 15 minutes x action country. Windows overlap: never
 -- sum events across windows (each event is in 4 of them); compare windows instead.
@@ -93,9 +93,8 @@ SELECT
     if(e.country_iso3 = '', 'Unknown location', if(c.name = '', e.country_iso3, c.name)) AS country_name,
     if(e.country_iso3 = '', 'Unknown', if(c.continent_name = '', 'Other', c.continent_name)) AS continent,
     e.events, e.events_verbal_coop, e.events_material_coop, e.events_verbal_conflict,
-    e.events_material_conflict, e.conflict_events, e.late_events, e.conflict_share,
-    e.material_conflict_share, e.articles, e.mentions, e.avg_tone, e.weighted_tone,
-    e.avg_goldstein, e.stability_index,
+    e.events_material_conflict, e.conflict_events, e.late_events,
+    e.articles, e.weighted_tone, e.stability_index,
     -- additive helpers, so dashboards can re-aggregate weighted means correctly over any range
     e.weighted_tone * e.articles   AS tone_x_articles,
     e.stability_index * e.articles AS goldstein_x_articles
@@ -109,6 +108,9 @@ CREATE TABLE IF NOT EXISTS gnip.events_15m_live AS gnip.events_15m
 ENGINE = ReplacingMergeTree(_gold_processed_at)
 PARTITION BY toYYYYMM(window_start)
 ORDER BY (window_start, country_iso3);
+ALTER TABLE gnip.events_15m_live
+    DROP COLUMN IF EXISTS conflict_share, DROP COLUMN IF EXISTS material_conflict_share,
+    DROP COLUMN IF EXISTS mentions, DROP COLUMN IF EXISTS avg_tone, DROP COLUMN IF EXISTS avg_goldstein;
 
 -- status: 'final' once Gold's watermark (latest event time - 30 min) has passed the window's end,
 -- the same rule that makes G1 write the window; 'provisional' while it can still change.

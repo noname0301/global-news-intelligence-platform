@@ -13,7 +13,7 @@ Last updated: 2026-12-10
 | 2 | MinIO + Iceberg REST catalog + Spark in Compose | ✅ Done |
 | 3 | Spark Bronze job (Kafka → Iceberg) | ✅ Done |
 | 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ✅ Done |
-| 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1, G1-live, G2, G3, G4, G8 → ClickHouse → Superset done; G5, G7 next, G6 optional |
+| 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1, G1-live, G2, G3, G4, G8 → ClickHouse → Superset done; G5 next, G6 optional, G7 dropped |
 | 6 | GDELT download / backfill mode (30 GB) | 🟡 Downloader done (10 days fetched, English + translated, 1,920 files); full backfill todo |
 | 7 | Advanced Spark (windows, pivots, UDFs, joins, MLlib, GraphFrames) | ⬜ Todo |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
@@ -270,7 +270,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 
 **Built:**
 - [streaming/gold_pipeline.py](streaming/gold_pipeline.py): one application, one streaming query per Gold table (except G3: one query writes its log, totals and top-10 tables; G4: one query per watermark, both into one table), append mode on closed windows, RocksDB state.
-  - **G1 `gold.events_15m`:** 15-minute tumbling window on `dateadded_ts` × `country_iso3` (action location), watermark 30 min. Columns: event count; count per QuadClass (conditional sums, the streaming stand-in for `pivot`); conflict and late counts; conflict and material-conflict shares; articles; mentions; average tone; article-weighted tone; average Goldstein; stability index.
+  - **G1 `gold.events_15m`:** 15-minute tumbling window on `dateadded_ts` × `country_iso3` (action location), watermark 30 min. Columns: event count; count per QuadClass (conditional sums, the streaming stand-in for `pivot`); conflict and late counts; conflict and material-conflict shares; articles; mentions; average tone; article-weighted tone; average Goldstein; stability index. (Shares, mentions and the plain averages were dropped on 2026-12-10, see section 5f.)
   - **G8 `gold.data_quality_15m`:** union of the `silver.events` and quarantine streams, counted per 15-minute window of `_batch_ts` × category (`valid`, `flag`, `quarantined`, `reason`) × code.
 - `spark-gold` Compose service (2 cores, RocksDB, UI :4043).
 - Shared Spark test fixtures in [tests/streaming/conftest.py](tests/streaming/conftest.py) and [tests/streaming/sample_rows.py](tests/streaming/sample_rows.py); 5 new Gold tests (35 Spark tests in total).
@@ -452,9 +452,15 @@ Why: every streaming query used `append`, while the guidelines ask for *various 
 - ClickHouse: 376 `final` rows (7,215 events) + 215 `provisional` rows (3,444 events, the windows 01:15–01:45 still open). The 215 equals the state rows in Spark's progress log; state fell from 513 to 215 when the watermark moved, so update mode still cleans up state.
 - ClickHouse stored 633 versions for 591 keys: 42 windows were re-emitted with new counts and the newest version won.
 
+## 5f. G1 trimmed, G7 dropped (2026-12-10)
+
+- **5 G1 columns removed** (and from G1-live, which uses the same function): `conflict_share`, `material_conflict_share`, `avg_tone`, `avg_goldstein`, `mentions`. None was read by a view, chart or check. Per-window ratios and plain means also can't be combined across windows or countries; the dashboard computes shares from counts and uses the article-weighted tone and stability index. G1 now has 14 columns.
+  - ClickHouse: the table definitions drop them, and idempotent `ALTER TABLE … DROP COLUMN IF EXISTS` statements fix volumes created earlier. The Gold **Iceberg** tables of an existing stack keep the old schema, so Gold's appends would fail there: reset and replay (the e2e test does), the Kappa way.
+- **G7 `sources_daily` dropped** (out of scope). `registered_domain` (the custom UDF) stays in Silver; its planned consumer is now A2.
+
 ## Next step: stage 5, Gold part 2b
 
-1. G5 `dyads_daily` (input for the A4 GraphFrames job), G7 `sources_daily` (uses the `registered_domain` UDF).
+1. G5 `dyads_daily` (input for the A4 GraphFrames job). G7 `sources_daily` is dropped; the `registered_domain` UDF's planned consumer is the A2 MLlib job (source as a feature).
 2. Optional: G6 `country_alerts` (`applyInPandasWithState`).
 
 Each new Gold table gets an entry in `SERVED_TABLES` (`streaming/serving.py`), a table in `storage/clickhouse/schema.sql`, and charts in `superset/build_bundle.py`.

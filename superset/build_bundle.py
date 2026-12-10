@@ -60,10 +60,9 @@ DATASETS = {
             *[col(c, INT) for c in ("events", "events_verbal_coop", "events_material_coop",
                                     "events_verbal_conflict", "events_material_conflict",
                                     "conflict_events", "late_events")],
-            *[col(c, FLOAT) for c in ("conflict_share", "material_conflict_share", "avg_tone",
-                                      "weighted_tone", "avg_goldstein", "stability_index",
+            *[col(c, FLOAT) for c in ("weighted_tone", "stability_index",
                                       "tone_x_articles", "goldstein_x_articles")],
-            col("articles", "Nullable(Int64)"), col("mentions", "Nullable(Int64)"),
+            col("articles", "Nullable(Int64)"),
         ],
         "metrics": [
             metric("total_events", "SUM(events)", "Events", ",d"),

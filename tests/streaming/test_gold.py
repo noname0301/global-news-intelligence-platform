@@ -34,15 +34,13 @@ def test_events_15m_windows_and_counts(silver):
     assert r.window_end == w1
     assert (r.events, r.events_material_coop, r.events_material_conflict) == (2, 1, 1)
     assert (r.events_verbal_coop, r.events_verbal_conflict) == (0, 0)
-    assert r.conflict_events == 1 and r.conflict_share == 0.5 and r.material_conflict_share == 0.5
-    assert r.articles == 40
+    assert r.conflict_events == 1 and r.articles == 40
+    assert not {"conflict_share", "material_conflict_share", "avg_tone", "avg_goldstein", "mentions"} & set(r.asDict())
 
 
 def test_weighted_tone_and_stability_use_articles(silver):
     r = rows_by(events_15m(silver), "window_start", "country_iso3")[(datetime(2026, 1, 1), "CHN")]
-    assert r.avg_tone == pytest.approx(-4.0)                       # plain mean of -2 and -6
-    assert r.weighted_tone == pytest.approx((-2.0 * 10 + -6.0 * 30) / 40)   # = -5.0
-    assert r.avg_goldstein == pytest.approx((7.0 - 10.0) / 2)
+    assert r.weighted_tone == pytest.approx((-2.0 * 10 + -6.0 * 30) / 40)   # = -5.0, plain mean would be -4.0
     assert r.stability_index == pytest.approx((7.0 * 10 + -10.0 * 30) / 40)
 
 

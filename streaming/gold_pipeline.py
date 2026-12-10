@@ -78,19 +78,16 @@ def events_15m(silver: DataFrame, watermark: str = WATERMARK) -> DataFrame:
                 F.count_if("is_conflict").alias("conflict_events"),
                 F.count_if("is_late").alias("late_events"),
                 F.sum("num_articles").alias("articles"),
-                F.sum("num_mentions").alias("mentions"),
-                F.avg("avg_tone").alias("avg_tone"),
                 weighted_avg("avg_tone", "num_articles").alias("weighted_tone"),
-                F.avg("goldstein_scale").alias("avg_goldstein"),
                 weighted_avg("goldstein_scale", "num_articles").alias("stability_index")))
     return agg.select(
         F.col("w.start").alias("window_start"),
         F.col("w.end").alias("window_end"),
         "country_iso3",
         "events", *QUAD_COLUMNS.values(), "conflict_events", "late_events",
-        (F.col("conflict_events") / F.col("events")).alias("conflict_share"),
-        (F.col("events_material_conflict") / F.col("events")).alias("material_conflict_share"),
-        "articles", "mentions", "avg_tone", "weighted_tone", "avg_goldstein", "stability_index",
+        # Only additive measures and article-weighted means: ratios (conflict share) and plain means
+        # can't be combined across windows, so dashboards compute them from these sums instead.
+        "articles", "weighted_tone", "stability_index",
         F.current_timestamp().alias("_gold_processed_at"),
     )
 

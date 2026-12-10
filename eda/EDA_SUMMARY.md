@@ -164,7 +164,7 @@ The translated feed adds **no new unknown codes**, only more of the same. All ar
 | Data quality | valid / flagged / quarantined per batch | G8 |
 | Translated share | translated events / all, per country | candidate (Silver keeps `_source_set`) |
 | Dyad relationship | count, avg Goldstein, avg tone per Actor1Country → Actor2Country | G5 (planned), GraphFrames |
-| Source attention | events, tone, conflict share per domain | G7 (planned) |
+| Source attention | events, tone, conflict share per domain | not built (G7 dropped 2026-12-10); `registered_domain` feeds A2 |
 | Volume anomaly | 15-min count vs rolling baseline per country | G6 (planned) |
 
 ## 10. How the data maps to the Spark requirements

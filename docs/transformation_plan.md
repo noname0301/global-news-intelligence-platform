@@ -1,6 +1,6 @@
 # Transformation Plan: Bronze → Silver → Gold (Events only)
 
-**Status: APPROVED 2026-12-05 (defaults D1–D9).** Implemented: Bronze (§2), reference data (§3), Silver (§4), Gold G1, G2, G3, G4, G8 (§5). Next: G5/G7, G6.
+**Status: APPROVED 2026-12-05 (defaults D1–D9).** Implemented: Bronze (§2), reference data (§3), Silver (§4), Gold G1, G1L, G2, G3, G4, G8 (§5). Next: G5; G6 optional; G7 dropped (2026-12-10).
 **Scope:** GDELT Events only. Mentions were dropped on 2026-12-05 to simplify the project.
 Open decisions are collected in §9.
 
@@ -129,7 +129,7 @@ Dropped from Bronze: `MonthYear` and `Year` (derivable) and `FractionDate` (appr
 | Event | `is_root_event` BOOLEAN · `event_code` · `event_label` · `event_base_code` · `event_base_label` · `event_root_code` · `event_root_label` · `quad_class` INT · `quad_class_label` · `goldstein_scale` DOUBLE · `num_mentions` · `num_sources` · `num_articles` INT · `avg_tone` DOUBLE |
 | Derived | `is_conflict` (quad 3–4) · `is_material` (quad 2, 4) · `is_dyadic` · `is_cross_border` · `tone_category` (D5) |
 | Locations: `actor1_geo_`, `actor2_geo_`, `action_geo_` | `type` INT · `fullname` · `country_fips` · `country_name` · `country_iso3` (D1) · `adm1_code` · `adm2_code` · `lat` · `lon` DOUBLE · `feature_id` |
-| Source | `source_url` · `source_domain` · `registered_domain` (**custom pandas UDF**: `news.bbc.co.uk` → `bbc.co.uk`) |
+| Source | `source_url` · `source_domain` · `registered_domain` (**custom pandas UDF**: `news.bbc.co.uk` → `bbc.co.uk`; consumer: A2, since G7 was dropped) |
 | Quality | `dq_flags` ARRAY<STRING> |
 | Lineage | `_source_set` · `_source_file` · `_line_no` · `_kafka_partition` · `_kafka_offset` · `_batch_ts` · `_kafka_timestamp` · `_bronze_ingested_at` · `_silver_processed_at` |
 
@@ -193,14 +193,14 @@ This covers the **unpivot** requirement (in A6).
 
 | # | Table | Grain | Technique | Watermark / output | Write | Used by |
 |---|---|---|---|---|---|---|
-| G1 | `gold.events_15m` | 15-min window × `country_iso3` (from `action_geo_country_iso3`); one count column per QuadClass | **Tumbling window** on `dateadded_ts`: event count, Σ articles, avg tone, **article-weighted tone**, avg Goldstein, conflict share, **conditional sums per QuadClass** (the streaming equivalent of a pivot) | 30 min / **append** | append | Trends, live map |
+| G1 | `gold.events_15m` | 15-min window × `country_iso3` (from `action_geo_country_iso3`); one count column per QuadClass | **Tumbling window** on `dateadded_ts`: event count, conflict and late counts, Σ articles, **article-weighted tone** and **stability index** (weighted Goldstein), **conditional sums per QuadClass** (the streaming equivalent of a pivot). Only additive values and weighted means: ratios and plain means are computed in the dashboard from these (per-window shares, plain averages and mentions were dropped 2026-12-10, never read) | 30 min / **append** | append | Trends, live map |
 | G1L | `gold.events_15m_live` | same as G1 | G1's aggregation in **update** output mode: open windows are re-emitted with their running counts on every micro-batch; `foreachBatch` **MERGE** (upsert by window × country) into Iceberg, ClickHouse keeps the newest version. Added 2026-12-10 | 30 min / **update** | `MERGE` | Live chart (open windows), freshness vs finality |
 | G2 | `gold.events_hourly_sliding` | 1-h window sliding every 15 min × country | **Sliding window** | 30 min / append | append | Smoothed trends, anomaly input |
 | G3 | `gold.daily_by_event_date` | `event_date` × country × root code | `foreachBatch`: append the batch's partial totals to `gold.daily_by_event_date_log` (once per batch id), **recompute** the touched `event_date`s from that log, `MERGE` into Gold. Idempotent, so safe on retry. Also writes `gold.top_countries_daily` using `rank()`. | none / update | `MERGE` | Late-data scenario 2 |
 | G4 | `gold.daily_by_event_date_wm` | `event_date` × country (no root code, to keep state small) | Streaming aggregation **with a watermark on `event_date`** (D6: 1 day vs 7 days) | 1 or 7 days / append | append | Late-data scenario 1, measured against G3 |
 | G5 | `gold.dyads_daily` | 1-day window × `actor1_country_code` → `actor2_country_code` | count, avg Goldstein, avg tone, conflict share | 1 h / append | append | Relationship dashboard, **GraphFrames** input |
 | G6 | `gold.country_alerts` | one row per alert | **Arbitrary stateful processing** (`applyInPandasWithState`) per country: keeps a rolling baseline of 15-min event counts and emits an alert when a window exceeds it (D7), with an event-time state timeout | event-time timeout / append | append | Alerts panel, Grafana |
-| G7 | `gold.sources_daily` | 1-day window × `registered_domain` | events, avg tone, conflict share, distinct countries covered | 1 h / append | append | Media-source dashboard |
+| ~~G7~~ | ~~`gold.sources_daily`~~ | **Dropped 2026-12-10** (out of scope). Was: 1-day window × `registered_domain` | — | — | — | `registered_domain` is now used by A2 (source as a feature) |
 | G8 | `gold.data_quality_15m` | 15-min window of `_batch_ts` × `category` (`valid` / `flag` / `quarantined` / `reason`) × `code` | **Union of streams**: `silver.events` + quarantine | 30 min / append | append | Data-quality dashboard, alerts |
 
 **Implementation notes (G3, G4):**
@@ -238,7 +238,7 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 | Job | Technique (course requirement) | Input | Output |
 |---|---|---|---|
 | A1 Country profiles | **`pivot`** (country × root code), **window functions** (`rank`, `lag`, rolling 7-day), cache/persist | G1, G3 | `analytics.country_profiles` |
-| A2 Conflict classifier | **MLlib** pipeline (indexers, encoder, assembler, LogisticRegression / RandomForest) predicting `is_conflict` from actor types, countries, source and tone; metrics | `silver.events` | `analytics.model_metrics` + saved model |
+| A2 Conflict classifier | **MLlib** pipeline (indexers, encoder, assembler, LogisticRegression / RandomForest) predicting `is_conflict` from actor types, countries, source (`registered_domain`, the Silver UDF) and tone; metrics | `silver.events` | `analytics.model_metrics` + saved model |
 | A3 Country clusters | **MLlib KMeans** on the A1 profile vectors | A1 | `analytics.country_clusters` |
 | A4 Country relations graph | **GraphFrames**: PageRank, connected components, conflict-weighted edges | G5 | `analytics.country_graph_*` |
 | A5 Actor network | **GraphFrames** on `actor1_name` → `actor2_name` edges: most central actors, communities | `silver.events` | `analytics.actor_graph_*` |
@@ -332,6 +332,6 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 4. **Gold**, in this order:
    - G1 (windowed aggregate), G8 (quality);
    - G3 (`MERGE`), G4;
-   - G5, G7;
+   - G5 (G7 dropped);
    - G6 (stateful alerts).
 5. **Analytics A1–A8**, after the backfill provides meaningful volume.
