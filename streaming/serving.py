@@ -1,7 +1,8 @@
 """Gold sink: each Gold micro-batch goes to Iceberg (system of record) and to ClickHouse (serving).
 
-Used as the foreachBatch function of every Gold query, so Gold rows are computed once and both
-stores get exactly the same rows. Nothing streams *from* Gold (Kappa rule in PROGRESS.md).
+GoldSink is the foreachBatch function of every windowed Gold query (G1, G2, G4, G8); G3's sink
+(gold_event_date.py) reuses iceberg_append_once and insert_served. Gold rows are computed once and
+both stores get exactly the same rows. Nothing streams *from* Gold (Kappa rule in PROGRESS.md).
 
 Retry safety (Spark may run a micro-batch again after a failure, with the same batch id):
 - Iceberg: each append is tagged with snapshot properties gnip.query-id and gnip.batch-id. If a

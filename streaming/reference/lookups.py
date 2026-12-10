@@ -1,4 +1,5 @@
-"""Build the reference (lookup) tables from data/lookups/*.txt. Pure Python, no Spark.
+"""Build the 6 reference (lookup) tables from the files in data/lookups (not every .txt there is
+used; see build_all). Pure Python, no Spark.
 
 The source files are never edited. Every fix is applied here, so it is visible, reviewed and
 reproducible. Each builder returns a list of dicts (one per row); `ref_seed.py` writes them to

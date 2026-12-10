@@ -1,6 +1,6 @@
 # Progress Log: Global News Intelligence Platform
 
-Last updated: 2026-12-05
+Last updated: 2026-12-10
 
 > **Scope change (2026-12-05): Events only.** The Mentions dataset was dropped to simplify the project: mention raw files deleted, `gdelt.mentions.raw` topic and `bronze.mentions` table removed, code and tests updated, pipeline rebuilt from scratch (e2e 12/12 passed). Sections below that report earlier results keep their mention numbers as history and say so.
 
@@ -14,7 +14,7 @@ Last updated: 2026-12-05
 | 3 | Spark Bronze job (Kafka → Iceberg) | ✅ Done |
 | 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ✅ Done |
 | 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1, G2, G3, G4, G8 → ClickHouse → Superset done; G5, G6, G7 next |
-| 6 | GDELT download / backfill mode (30 GB) | 🟡 Downloader done (10 days fetched, English only); full backfill todo |
+| 6 | GDELT download / backfill mode (30 GB) | 🟡 Downloader done (10 days fetched, English + translated, 1,920 files); full backfill todo |
 | 7 | Advanced Spark (windows, pivots, UDFs, joins, MLlib, GraphFrames) | ⬜ Todo |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
 | 9 | Monitoring (Prometheus + Grafana), tests, performance | ⬜ Todo |
@@ -60,10 +60,10 @@ Approach: build the whole pipeline end to end on Docker Compose with the sample 
 | Topic | Decision |
 |---|---|
 | Message value | JSON envelope `{v, feed, source_set, source_file, batch_ts, line_no, raw}` (envelope v2; v1 also had `ingest_ts`, removed 2026-12-10 because Kafka's own timestamp records the send time). `raw` is the original line, unchanged. Spark parses it with the explicit schema. |
-| Message key | `GlobalEventID` in both raw topics, so all records for an event stay in order within one partition. |
+| Message key | `GlobalEventID` in the raw topic `gdelt.events.raw`, so all records for an event stay in order within one partition. |
 | Validation in ingestion | Structural only: field count, `GlobalEventID`, 14-digit timestamps, UTF-8. Content checks belong to Silver. |
 | DLQ | `gdelt.dlq`, 1 partition, 14-day retention. Rejected lines carry an `error` field. |
-| Partitions | 6 for each raw topic, matching the planned Spark parallelism. The count can be raised later but never lowered. |
+| Partitions | 6 for the raw topic, matching the planned Spark parallelism. The count can be raised later but never lowered. |
 | Retention | Unlimited for the raw topics in development, so the full history can be replayed (Kappa). Revisit before the 30 GB backfill. |
 | Delivery | At-least-once. Producer idempotence plus zstd compression. The ledger (`state/ingestion_ledger.jsonl`) lets a restart resume without re-sending. Spark deduplicates on `GlobalEventID`. |
 | Replay pacing | A continuous stream, one record at a time ([ingestion/pacing.py](ingestion/pacing.py)). `--speed X` runs GDELT time X times faster, spreading each batch over 900/X seconds and keeping gaps where batches are missing. `--rate N` sends a steady N messages per second, catching up at most 0.25 s of lost time so Windows timer jitter doesn't lower the rate. With no flag, speed is unlimited (backfill). Event timestamps are never changed; GDELT time only advances in 15-minute steps, so event-time windows should be 15 minutes or longer. Verified against Kafka: speed 900× gave 3 batches in 3.2 s; rate 3,000 and 500 msg/s were accurate. |
@@ -106,7 +106,7 @@ This is the same set the previous version of this project used successfully. `ka
 |---|---|
 | Catalog | Iceberg REST reference server with a JDBC catalog on SQLite. The file `/tmp/iceberg_catalog.db` is on the named volume `iceberg-catalog`, so metadata survives restarts. Apache Polaris (or Postgres-backed JDBC) is a later option. |
 | Checkpoints | On MinIO via S3A (`s3a://gnip-lakehouse/checkpoints/<job>`). Driver and executors share them (state stores are written by executors), and the same path works unchanged on Kubernetes without a shared ReadWriteMany volume. S3 rename is copy + delete, but a single-object copy is atomic and MinIO is strongly consistent; checked by the resume test. |
-| Spark topology | Standalone master + 1 worker (2 cores / 2 GB) in Compose. The smoke test runs `spark-submit` in client mode from the master container. Each streaming job will get its own service, which maps to one driver pod per job on Kubernetes. |
+| Spark topology | Standalone master + 1 worker in Compose (2 cores / 2 GB at first; 6 cores / 6 GB since stage 4). The smoke test runs `spark-submit` in client mode from the master container. Each streaming job will get its own service, which maps to one driver pod per job on Kubernetes. |
 | Credentials | Only in `.env`; S3FileIO and S3A read them from `AWS_*` environment variables. Nothing is stored in config files or images. |
 
 **UIs:** Spark master http://localhost:8080, worker http://localhost:8081, driver http://localhost:4040 (while a job runs), MinIO console http://localhost:9001, catalog API http://localhost:8181/v1/config.
@@ -116,7 +116,7 @@ This is the same set the previous version of this project used successfully. `ka
 **Built:**
 - [streaming/schemas/gdelt.py](streaming/schemas/gdelt.py): the 61 event column names and the Kafka envelope schema. The single source of column names for all Spark jobs.
 - [streaming/bronze_pipeline.py](streaming/bronze_pipeline.py): one Spark application with one streaming query per feed (now only `bronze_events`), checkpoint at `s3a://gnip-lakehouse/checkpoints/bronze_events`. The parsing is a pure function, `to_bronze()`. A listener logs one progress line per micro-batch.
-- `spark-bronze` Compose service: one driver per job, `spark.cores.max=1`, Spark UI at http://localhost:4041, `restart: on-failure:3`.
+- `spark-bronze` Compose service: one driver per job, `spark.cores.max=1`, Spark UI at http://localhost:4041, `restart: unless-stopped`.
 - [tests/streaming/test_bronze.py](tests/streaming/test_bronze.py): 7 tests run inside the Spark image (`docker compose run --rm --no-deps spark-master python3 -m pytest -q /opt/app/tests/streaming`); skipped on the host. The image now includes pytest and puts `pyspark` on the Python path.
 
 **Bronze table** `lakehouse.bronze.events`:
@@ -153,12 +153,12 @@ Design: [docs/transformation_plan.md](docs/transformation_plan.md), **approved 2
 
 **Built:**
 - **Reference data:**
-  - [streaming/reference/lookups.py](streaming/reference/lookups.py): pure-Python builders for the 9 `ref.*` tables. All lookup fixes are explicit in code; it fails on duplicate keys or unclassified country codes.
+  - [streaming/reference/lookups.py](streaming/reference/lookups.py): pure-Python builders for the `ref.*` tables (9 at this stage; 6 since 2026-12-10). All lookup fixes are explicit in code; it fails on duplicate keys or unclassified country codes.
   - [streaming/ref_seed.py](streaming/ref_seed.py): one-off batch job writing `lakehouse.ref.*` (`docker compose run --rm spark-ref-seed`).
   - [data/lookups/SOURCES.md](data/lookups/SOURCES.md): provenance of each file and the corrections applied.
   - `GEONAMES.countryInfo.txt` added (D1, CC BY 4.0) for FIPS → ISO. 262 of 274 FIPS codes map; the 12 that don't are oceans, undersea features and disputed or uninhabited areas.
 - **Silver:** [streaming/silver_pipeline.py](streaming/silver_pipeline.py). One application with 3 streaming queries at the time (2 since 2026-12-10), each reading `bronze.events` with its own checkpoint:
-  - `silver.events`: hard rules E02–E07 (failures go to quarantine), typing, `dropDuplicatesWithinWatermark` (1 day, **RocksDB** state store with changelog checkpointing), 12 broadcast lookups on cached ref tables, 10 soft `dq_flags`, derived columns, and the `registered_domain` pandas UDF (tldextract, offline suffix list). Partitioned `days(dateadded_ts)`, `bucket(16, global_event_id)`.
+  - `silver.events`: hard rules E01–E07 (failures go to quarantine), typing, `dropDuplicatesWithinWatermark` (1 day, **RocksDB** state store with changelog checkpointing), 11 broadcast lookups on cached ref tables (12 before 2026-12-10), 10 soft `dq_flags`, derived columns, and the `registered_domain` pandas UDF (tldextract, offline suffix list). Partitioned `days(dateadded_ts)`, `bucket(16, global_event_id)`.
   - `silver.events_quarantine`: Bronze rows unchanged, plus `reasons`.
   - `silver.event_locations`: `stack` unpivot of the 3 location groups. **Removed 2026-12-10** (see "Silver simplification").
 - [streaming/common.py](streaming/common.py): shared table creation, progress logging (now including watermark, state rows and rows dropped by watermark) and query supervision. Bronze was refactored to use it, with unchanged behaviour.
@@ -169,7 +169,7 @@ Design: [docs/transformation_plan.md](docs/transformation_plan.md), **approved 2
   - Worker raised to 6 cores / 6 GB.
 - **Tests:**
   - 7 lookup tests on the host;
-  - 23 Silver tests in the Spark image (every hard rule, every soft flag, deduplication, enrichment, derived columns, unpivot). Spark tests now use the built-in catalog, so they don't need the stack running.
+  - 23 Silver tests in the Spark image (every hard rule, every soft flag, deduplication, enrichment, derived columns, unpivot; 22 since the unpivot test was removed on 2026-12-10). Spark tests now use the built-in catalog, so they don't need the stack running.
   - The e2e test was extended to 22 checks.
 
 **Verified** (e2e, 22/22):
@@ -212,7 +212,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 
 | Layer | Reads (as a stream) | Does | Writes | Write mode |
 |---|---|---|---|---|
-| **Bronze** | Kafka `gdelt.*.raw` | Parse `raw` with the explicit 61-column schema; keep the envelope fields (`source_file`, `line_no`, `batch_ts`) and add Kafka metadata (topic, partition, offset, timestamp) and processing time. No cleaning. | `bronze.events` | **Append only** |
+| **Bronze** | Kafka `gdelt.events.raw` | Parse `raw` with the explicit 61-column schema; keep the envelope fields (`source_file`, `line_no`, `batch_ts`) and add Kafka metadata (partition, offset, timestamp) and processing time. No cleaning. | `bronze.events` | **Append only** |
 | **Silver** | Bronze Iceberg tables | Types, empty → null, validation rules (failures → `silver.*_quarantine`), deduplication with `dropDuplicatesWithinWatermark` (`GlobalEventID`), broadcast lookups (CAMEO, QuadClass, FIPS → ISO), derived columns | `silver.events`, `silver.events_quarantine` | **Append only**: deduplicate *before* writing, never `MERGE` (an Iceberg streaming read rejects changes other than appends) |
 | **Gold** | Silver Iceberg tables (several Gold jobs may read the same Silver stream) | Windowed aggregates on `DATEADDED` (15 minutes or longer), daily totals by event date (`Day`), metrics (conflict share, stability index, weighted tone, …) | `gold.*` | Append for closed windows; **`MERGE` (upsert) allowed** for totals that late data can change. **No Gold table is the streaming source of another job.** Exception by design: G3 reads its own bookkeeping table `gold.daily_by_event_date_log` in batch, inside its `foreachBatch`. That log is G3's internal state (like a state store), written and read only by G3. |
 | **ClickHouse** | Gold | Serving copy for dashboards | Tables keyed by (time, dimensions…) | `ReplacingMergeTree` / deterministic keys, so retries and upserts don't double-count |
@@ -221,7 +221,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 - Gold never reads Bronze. Cleaning and deduplication happen once, in Silver.
 - Each streaming job has its own durable checkpoint (persistent volume / MinIO), which is never deleted between runs except for a deliberate reprocessing or demo reset.
 - Timestamps kept as separate columns from Bronze onward: `DATEADDED` (event time), `Day` (event date), `_kafka_timestamp` (producer send time), processing time (Spark). Only `Day` and `DATEADDED` are GDELT time; the system times are wall-clock times of the replay run.
-- Partitioning: `days(DATEADDED)` on Silver and Gold; `bucket(N, GlobalEventID)` on Silver events. Never partition by actor or event ID directly.
+- Partitioning: Silver `days(dateadded_ts)` + `bucket(16, global_event_id)`; Gold window tables (G1, G2, G8) `days(window_start)`; Gold event-date tables (G3, its log, top-10, G4) `months(event_date)`. Never partition by actor or event ID directly.
 - Latency budget: each hop adds its trigger interval plus the Iceberg commit (about 10 s each). Measure end-to-end latency and report it.
 
 ## Late-data scenarios (for the Silver and Gold design and the demo)
@@ -240,7 +240,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 **Making it visible:**
 - Spark reports the current `watermark` and `numRowsDroppedByWatermark` for each micro-batch. Show them in the Spark UI and Grafana.
 - Compare output modes: `update` revises a window as late rows arrive; `append` writes a window once, after the watermark passes it.
-- Silver flags rows whose `Day` is more than N days before `DATEADDED` (`is_late`) and keeps them in a dedicated table or path. Spark does not return the rows it drops, so this makes them inspectable.
+- Silver marks rows whose `Day` is more than 1 day before `DATEADDED` with `is_late` (a column in `silver.events`), so late rows can be inspected and counted (G1 `late_events`, G3).
 
 **Design implications:** Silver keeps `Day` and `DATEADDED` as proper date/timestamp columns. Gold has two kinds of table: closed windows on `DATEADDED` (append) and upserted totals by event date (`MERGE`).
 
@@ -269,7 +269,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 ## 5. Gold, part 1: G1 + G8 (done)
 
 **Built:**
-- [streaming/gold_pipeline.py](streaming/gold_pipeline.py): one application, one streaming query per Gold table, append mode on closed windows, RocksDB state.
+- [streaming/gold_pipeline.py](streaming/gold_pipeline.py): one application, one streaming query per Gold table (except G3: one query writes its log, totals and top-10 tables; G4: one query per watermark, both into one table), append mode on closed windows, RocksDB state.
   - **G1 `gold.events_15m`:** 15-minute tumbling window on `dateadded_ts` × `country_iso3` (action location), watermark 30 min. Columns: event count; count per QuadClass (conditional sums, the streaming stand-in for `pivot`); conflict and late counts; conflict and material-conflict shares; articles; mentions; average tone; article-weighted tone; average Goldstein; stability index.
   - **G8 `gold.data_quality_15m`:** union of the `silver.events` and quarantine streams, counted per 15-minute window of `_batch_ts` × category (`valid`, `flag`, `quarantined`, `reason`) × code.
 - `spark-gold` Compose service (2 cores, RocksDB, UI :4043).
@@ -297,9 +297,9 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
   - Iceberg, once per batch: each append carries snapshot properties `gnip.query-id` + `gnip.batch-id`; a retried batch whose pair is already committed is skipped. The query id comes from the checkpoint, so it survives restarts.
   - ClickHouse: `ReplacingMergeTree(_gold_processed_at)` keyed on the Gold grain, so a retried or replayed row replaces the old one; dashboards read through `FINAL` views. NULL keys are stored as `''`.
   - If ClickHouse is down, the batch fails and is retried on restart, so the serving copy never misses a committed batch. The result is effectively-once in both stores, not end-to-end exactly-once.
-- **ClickHouse 26.8** (`clickhouse` service, HTTP :8123): [storage/clickhouse/init](storage/clickhouse/init) creates the `gnip` database, `events_15m`, `data_quality_15m`, `dim_country`, the views `v_events_15m` (country names, continent, additive helpers for weighted means) and `v_data_quality_15m`, and two least-privilege users: `gnip_writer` (Spark) and the read-only `superset`.
+- **ClickHouse 26.8** (`clickhouse` service, HTTP :8123): `storage/clickhouse/init` (replaced 2026-12-08 by the `clickhouse-init` service and [storage/clickhouse/init.sh](storage/clickhouse/init.sh), see Compose simplification) created the `gnip` database, `events_15m`, `data_quality_15m`, `dim_country`, the views `v_events_15m` (country names, continent, additive helpers for weighted means) and `v_data_quality_15m`, and two least-privilege users: `gnip_writer` (Spark) and the read-only `superset`.
 - **Country dimension:** new reference table `ref.iso_countries` (GeoNames, 252 rows), copied to ClickHouse by the Gold job at start-up. A test checks that every ISO3 that Silver can produce has a row.
-- **Superset 6.1** (`superset` :8088, `superset-db` Postgres 17, one-shot `superset-init`): [superset/build_bundle.py](superset/build_bundle.py) generates the import bundle (connection, 2 datasets with ratio-of-sums metrics, 10 charts, dashboard *GDELT global news: live overview*, 60 s auto-refresh). Stable UUIDs, so re-importing updates instead of duplicating. The dashboard is defined in code, not only in the UI.
+- **Superset 6.1** (`superset` :8088, `superset-db` Postgres 17, one-shot `superset-init` (merged into the single `superset` service on 2026-12-08)): [superset/build_bundle.py](superset/build_bundle.py) generates the import bundle (connection, 2 datasets with ratio-of-sums metrics, 10 charts, dashboard *GDELT global news: live overview*, 60 s auto-refresh). Stable UUIDs, so re-importing updates instead of duplicating. The dashboard is defined in code, not only in the UI.
 - **Recovery job** `spark-serving-reload` (profile `jobs`): copies Gold Iceberg → ClickHouse, e.g. after losing the ClickHouse volume. It copies, computes nothing.
 - **Downloader** [ingestion/file_downloader.py](ingestion/file_downloader.py): batch timestamps → URLs, skips existing files, checks zip CRCs, writes `.part` then renames, logs GDELT gaps (404) without failing. Used to fetch the rest of 2026-01-01 (92 files): `data/raw` is now 97 batches, **64,258 events**.
 - Tests: 4 sink tests on a local Iceberg Hadoop catalog, plus a regression test for the `toTable` bug below (48 Spark tests); e2e extended to **35 checks**.
@@ -340,7 +340,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 - **G4 `gold.daily_by_event_date_wm`**: a streaming aggregation with a **watermark on the event date**, one query each for 1 day and 7 days (D6), append mode. A day is written once its watermark passes, and later reports are dropped (`numRowsDroppedByWatermark`). Future-dated events are excluded, because one of them would push the watermark ahead and drop everything (late-data scenario 1).
 - **Custom aggregate in a pipeline:** the `weighted_mean` pandas UDAF computes each batch's article-weighted tone. Spark refuses it next to native aggregates (also in batch mode, probed), so it runs in its own aggregation and is joined back null-safely. The log keeps the weight, so totals recombine batches exactly.
 - **ClickHouse:** `daily_by_event_date`, `top_countries_daily`, `daily_by_event_date_wm`, plus views `v_late_data_completeness` (G3 vs G4 per event date, completeness %) and `v_top_countries_daily`.
-  - The schema moved to [storage/clickhouse/schema.sql](storage/clickhouse/schema.sql). It is applied on every `up` by the one-shot `clickhouse-schema` service, so schema changes reach an existing volume (init scripts only run on an empty one).
+  - The schema moved to [storage/clickhouse/schema.sql](storage/clickhouse/schema.sql). It is applied on every `up` by the one-shot `clickhouse-schema` service (now `clickhouse-init`, since 2026-12-08), so schema changes reach an existing volume (init scripts only run on an empty one).
 - **Superset:** two tables. *Late data: totals by event date, all reports vs watermark* and *Top 10 countries per event date* (12 charts in total).
 - `ensure_table` now creates all top-level columns nullable. Spark marks `count()` NOT NULL, but the same column recomputed by `sum()` over the log is nullable, and Iceberg rejects that for a required column.
 - Tests: 5 new Spark tests, including a real multi-batch stream showing the 1-day watermark dropping a late row that the 7-day watermark keeps (53 Spark tests). e2e: **40 checks** (G3 = all Silver events, one row per key, top-10 validity, G4 without duplicates, ClickHouse G3 = Iceberg).
@@ -387,16 +387,14 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 | Jan 3 | 70,584 | 99.0% | still open |
 | Jan 9-10 | 121,460 / 78,620 | still open | still open |
 
-## Current state (2026-12-05)
+## Current state (2026-12-10)
 
-- `data/raw`: **10 days, 2026-01-01 → 01-10, 960 batches × 2 feeds = 1,920 files** (English + translated, all as GDELT's original zips, 102.8 MB, 1,524,281 events), no GDELT gaps. The first batch, unzipped by hand for the original EDA, was replaced on 2026-12-08 by its original zip (content verified byte-identical); the stale ingestion ledger was deleted at the same time. The translated files were added 2026-12-08 and have **not yet been run through the pipeline**: the next e2e run or demo preload will include them (about 1.5× the events, so allow more time).
-- Stack after the last e2e run (43/43, paced `--speed 3600`):
-  - Kafka = Bronze = Silver = **979,990** events (Bronze holds 2× after the re-send test).
-  - Gold G1 978,462 and G2 977,832 (hour-aligned) = Silver in closed windows; G3 979,990 by event date.
-  - ClickHouse = Iceberg for all served tables; no unknown codes.
+- `data/raw`: **10 days, 2026-01-01 → 01-10, 960 batches × 2 feeds = 1,920 files** (English + translated, all as GDELT's original zips, 102.8 MB, 1,524,281 events), no GDELT gaps. The first batch, unzipped by hand for the original EDA, was replaced on 2026-12-08 by its original zip (content verified byte-identical).
+- Last e2e run (2026-12-10, after the Silver and Bronze cleanup): **41/41** on the first 2 hours of `data/raw` (16 files, both feeds, 10,659 events: 8,202 English, 2,457 translated). Gold G1 7,215 and G2 6,263 (hour-aligned) = Silver in closed windows; G3 10,659 by event date; ClickHouse = Iceberg; no unknown codes.
+- **Not yet run end to end:** the full 10 days of both feeds through the current code. The last full run (2026-12-05, English only, before the translated feed was added) was 43/43 with Kafka = Bronze = Silver = 979,990 events (see 5d).
 - Dashboard: 13 charts plus a "how to read" note explaining the two time bases (publication time vs event date).
 - Reproducibility: README "Demo from scratch" (download → reset → infra → topics → ref seed → jobs → paced preload of days 1-9 → day 10 live) and the e2e test.
-- **End of day 2026-12-05: stack shut down with `docker compose down -v`.** All volumes are deleted (Kafka, MinIO, Iceberg catalog, ClickHouse, Superset); `data/raw` is kept (now 1,920 files with the translated feed). The ingestion ledger was deleted on 2026-12-08, so nothing is marked as sent. Start with README "Demo from scratch", or run `scripts/e2e_test.ps1 -Yes -Speed 3600 -TimeoutSec 3600`.
+- The stack holds only the 2-hour e2e test data. For a clean start, use README "Demo from scratch", or run `scripts/e2e_test.ps1 -Yes -Speed 3600 -TimeoutSec 3600` (it resets everything with `docker compose down -v`).
 
 ## Code and docs cleanup (2026-12-05)
 
@@ -441,4 +439,4 @@ Redundancy review, then fixes:
 1. G5 `dyads_daily`, G7 `sources_daily`.
 2. G6 `country_alerts` (`applyInPandasWithState`).
 
-Each new Gold table gets a ClickHouse table (`SERVING_TABLES` in `serving.py`) and charts in `build_bundle.py`.
+Each new Gold table gets an entry in `SERVED_TABLES` (`streaming/serving.py`), a table in `storage/clickhouse/schema.sql`, and charts in `superset/build_bundle.py`.

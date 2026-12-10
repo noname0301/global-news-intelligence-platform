@@ -47,7 +47,7 @@ def to_bronze(kafka_df: DataFrame) -> DataFrame:
         F.from_json(value, ENVELOPE_SCHEMA).alias("env"),
         "partition", "offset", "timestamp",   # topic not kept: Bronze reads exactly one topic
     )
-    # limit -1 keeps trailing empty fields (e.g. the always-empty Extras column).
+    # limit -1 keeps trailing empty fields (e.g. an empty SOURCEURL), so the field count stays 61.
     df = df.withColumn("_fields", F.split(F.col("env.raw"), "\t", -1))
     parse_ok: Column = (
         F.col("env.raw").isNotNull()

@@ -197,7 +197,7 @@ SELECT t.event_date, t.position, t.rank, t.country_iso3,
 FROM gnip.top_countries_daily AS t FINAL
 LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c ON c.iso3 = t.country_iso3;
 
--- Views come last: they need every table above to exist (fresh volume).
+-- Each view is defined after the tables it reads (needed on a fresh volume).
 CREATE OR REPLACE VIEW gnip.v_events_hourly_sliding AS
 SELECT s.window_start, s.window_end, s.country_iso3,
        if(s.country_iso3 = '', 'Unknown location', if(c.name = '', s.country_iso3, c.name)) AS country_name,

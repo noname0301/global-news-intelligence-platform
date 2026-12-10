@@ -7,17 +7,17 @@
   1. Reset: docker compose down -v (DELETES Kafka, MinIO, catalog, ClickHouse and Superset volumes)
      + ingestion ledger.
      data/raw and data/lookups are never touched.
-  2. Start Kafka, MinIO, Iceberg REST catalog, Spark master + worker.
+  2. Start Kafka, MinIO, Iceberg REST catalog, Spark master + worker, ClickHouse.
   3. Create Kafka topics.
-  4. Seed the reference tables (lakehouse.ref.*) and check their keys are unique.
+  4. Seed the reference tables (lakehouse.ref.*) and check the keys of the 4 coded lookups are unique.
   5. Start the Bronze, Silver and Gold streaming jobs, and Superset (imports the dashboard bundle).
   6. Publish every file in data/raw with the producer (--speed).
   7. Kafka counts = counts expected from data/raw (computed with the producer's parser).
   8. Bronze = expected rows, all parsed.
-  9. Silver = distinct event IDs, nothing quarantined, no unknown codes.
-     Gold = Silver in closed windows. ClickHouse (FINAL) = Gold Iceberg, row for row; Superset reads it.
- 10. Catalog lists the tables; MinIO holds Parquet files, metadata and checkpoints.
- 11. Restart Bronze and Silver: no counts change (checkpoints / exactly-once).
+  9. Silver + quarantine = distinct event IDs, Silver IDs unique, no unknown codes.
+     Gold = Silver in closed windows. ClickHouse (FINAL) = Gold Iceberg (row counts and sums); Superset reads it.
+ 10. Catalog lists the tables; MinIO holds Parquet files, checkpoint commits and state files.
+ 11. Restart Bronze, Silver and Gold: Bronze, Silver, Gold and ClickHouse counts don't change (checkpoints).
  12. Producer re-run: the ledger skips every file.
  13. Re-send everything (--force): Bronze doubles; Silver, Gold and ClickHouse unchanged.
   Gold: windows close only when the watermark (latest event time - 30 min) passes their end, so
@@ -66,7 +66,9 @@ function Invoke-SparkSql([string]$sql, [int]$columns) {
 
 function Get-Counts {
     # bronze, bronze_unparsed, silver, quarantine, unknown_flagged, silver_distinct_ids,
-    # gold G1 events, G1 per-quad sum, G8 valid rows, silver events in windows that should be closed, G1 rows
+    # gold G1 events, G1 per-quad sum, G8 valid rows, silver events in windows that should be closed, G1 rows,
+    # G3 events, G3 rows minus distinct silver keys, bad top-country positions, G4 duplicates,
+    # G2 hour-aligned events, silver events in closed hours, G2 duplicates
     $sql = 'SELECT (SELECT count(*) FROM lakehouse.bronze.events), ' +
            '(SELECT count(*) - count_if(_parse_ok) FROM lakehouse.bronze.events), ' +
            '(SELECT count(*) FROM lakehouse.silver.events), ' +
@@ -97,7 +99,7 @@ function Get-Counts {
 }
 
 function Get-ClickHouse {
-    # Deduplicated (FINAL) serving copy: G1 rows, G1 events, G8 valid rows, dim_country rows, G3 events
+    # Deduplicated (FINAL) serving copy: G1 rows, G1 events, G8 valid rows, dim_country rows, G3 events, G2 hour-aligned events
     $q = "SELECT (SELECT count() FROM gnip.events_15m FINAL), (SELECT sum(events) FROM gnip.events_15m FINAL), " +
          "(SELECT sum(rows) FROM gnip.data_quality_15m FINAL WHERE category = 'valid'), (SELECT count() FROM gnip.dim_country FINAL), " +
          "(SELECT sum(events) FROM gnip.daily_by_event_date FINAL), " +
@@ -151,7 +153,7 @@ if (-not (Test-Path $python)) { Write-Host "ABORT: $python not found (create .ve
 if (-not (Test-Path '.env')) { Write-Host 'ABORT: .env missing (Copy-Item .env.example .env)' -ForegroundColor Red; exit 2 }
 $expected = & $python scripts\e2e_helpers.py expected --source-dir $RawDir | ConvertFrom-Json
 Write-Host ("${RawDir}: {0} files -> expect events={1} distinct_ids={2} dlq={3}" -f $expected.files, $expected.events, $expected.distinct_ids, $expected.dlq)
-if ($expected.files -eq 0) { Write-Host 'ABORT: no GDELT files in data/raw' -ForegroundColor Red; exit 2 }
+if ($expected.files -eq 0) { Write-Host "ABORT: no GDELT files in $RawDir" -ForegroundColor Red; exit 2 }
 
 $envVars = @{}
 Get-Content '.env' | Where-Object { $_ -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$' } | ForEach-Object { $envVars[$Matches[1]] = $Matches[2].Trim() }
@@ -184,13 +186,13 @@ Test-Check 'ref keys unique' ($ref -and $ref[1] -eq 0) "duplicate keys=$(if ($re
 
 Write-Step '5. Start Bronze, Silver and Gold streaming jobs, and Superset'
 Invoke-Required 'start jobs' { docker compose up -d --build spark-bronze spark-silver spark-gold superset }
-Test-Check 'bronze job started' (Wait-Started 'gnip-spark-bronze' 0 180) 'log shows "started N queries"'
+Test-Check 'bronze job started' (Wait-Started 'gnip-spark-bronze' 0 180) 'log shows "started 1 query"'
 Test-Check 'silver job started' (Wait-Started 'gnip-spark-silver' 0 180) 'log shows "started N queries"'
 Test-Check 'gold job started' (Wait-Started 'gnip-spark-gold' 0 240) 'log shows "started N queries"'
 
 $pace = @('--source-dir', $RawDir); if ($Speed -gt 0) { $pace += @('--speed', $Speed) }
 
-Write-Step "6. Produce data/raw -> Kafka ($(if ($Speed -gt 0) { "--speed $Speed" } else { 'unpaced' }))"
+Write-Step "6. Produce $RawDir -> Kafka ($(if ($Speed -gt 0) { "--speed $Speed" } else { 'unpaced' }))"
 Invoke-Required 'producer' { & $python -m ingestion.ingestion_scheduler @pace }
 
 Write-Step '7. Kafka counts'

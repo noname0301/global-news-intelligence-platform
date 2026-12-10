@@ -71,7 +71,7 @@ docker run --rm -v "${PWD}:/w:ro" -w /w gnip/spark:3.5.9-iceberg1.10.1 python3 e
 - **GDELT rounds vague past dates.** 97.8% of reports more than 31 days late have the same day of month as their publication date: "last month" becomes exactly one month earlier, "last year" exactly one year earlier. That explains the few distinct `Day` values.
 - `MonthYear` and `Year` always agree with `Day`. `FractionDate` is approximate (error up to 0.011); don't use it.
 
-**Consequence for the design:** windows use `DATEADDED` (G1, G2, G8, with a 30-minute watermark). Totals by `Day` either accept any lateness by updating earlier days (G3, `MERGE`) or use a watermark measured in days (G4: 1 vs 7 days). About 1.5% of events are reported more than a day late.
+**Consequence for the design:** windows use `DATEADDED` (G1, G2) or the batch time `_batch_ts` (G8, so quarantined rows count too), with a 30-minute watermark. Totals by `Day` either accept any lateness by updating earlier days (G3, `MERGE`) or use a watermark measured in days (G4: 1 vs 7 days). About 1.5% of events are reported more than a day late.
 
 ## 5. Content (both feeds)
 
@@ -157,7 +157,7 @@ The translated feed adds **no new unknown codes**, only more of the same. All ar
 |---|---|---|
 | Event volume | count(events) | G1 (15 min), G2 (1 h sliding), G3 (event date) |
 | Conflict share | (Q3 + Q4) / all | G1, G2, G3 |
-| Material conflict share | Q4 / all | G1, G3 |
+| Material conflict share | Q4 / all | G1 (G3 stores the Q4 count) |
 | Article-weighted tone | Σ(AvgTone · NumArticles) / Σ NumArticles | G1, G2, G3 (UDAF) |
 | Stability index | Σ(Goldstein · NumArticles) / Σ NumArticles | G1, G2 |
 | Late reports / completeness | lag > 1 day; G4 kept ÷ G3 all | G3, G4 |
@@ -175,7 +175,7 @@ The translated feed adds **no new unknown codes**, only more of the same. All ar
 | Pivot / unpivot | Pivot country × QuadClass (conditional sums in streaming, `pivot` in analytics); **unpivot** the three geo groups with `stack` at query time (transformation plan §4.4; `silver.event_locations` removed 2026-12-10) |
 | Custom aggregation | Article-weighted tone as a pandas UDAF (G3) |
 | UDFs | Domain from `SOURCEURL` (pandas UDF, tldextract) |
-| Broadcast joins | 12 small lookup tables joined in Silver (≤ 650 rows each) |
+| Broadcast joins | 11 broadcast joins on 5 small lookup tables in Silver (≤ 311 rows each) |
 | Sort-merge joins | Large-to-large joins in analytics (e.g. events × events by dyad over time; English vs translated coverage) |
 | Partitioning / bucketing | Silver `days(dateadded_ts)` + `bucket(16, global_event_id)`; Gold by day / month |
 | Streaming | Watermarks on `DATEADDED` (30 min) and on `Day` (1 vs 7 days); deduplication state; append and `MERGE` outputs |
@@ -187,7 +187,7 @@ The translated feed adds **no new unknown codes**, only more of the same. All ar
 - `Day` parses as `yyyyMMdd`; `DATEADDED` parses as UTC. Unparseable → quarantine.
 - CAMEO codes stay strings (`^\d{2,4}$`), and `EventCode` starts with `EventRootCode`.
 - `QuadClass ∈ {1..4}`, `Goldstein ∈ [−10, 10]`, `AvgTone ∈ [−100, 100]`, `NumSources ≤ NumArticles ≤ NumMentions`.
-- `Geo_Type ∈ {0..5}`, where `0` means no location; Lat ∈ [−90, 90], Long ∈ [−180, 180]; FeatureID kept as a string.
+- `Geo_Type` `0` or blank means no location (the whole group becomes null; other values are not range-checked); Lat ∈ [−90, 90], Long ∈ [−180, 180] (otherwise the coordinates are nulled and flagged); FeatureID kept as a string.
 - Every code must exist in its lookup (with the supplements), otherwise it gets an `unknown_*` flag.
 - Empty string → null for optional fields; missing actors and locations are never inferred.
 - `DATEADDED`, `Day`, the feed (`_source_set`), the Kafka timestamp and the processing time are kept as separate columns.

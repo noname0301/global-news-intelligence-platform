@@ -74,7 +74,8 @@ REF_TABLES = ["cameo_event_codes", "quad_classes", "cameo_countries", "cameo_act
 # where actor 1 is, where actor 2 is, and where the action happened.
 GEO_GROUPS = {"actor1_geo": "Actor1Geo", "actor2_geo": "Actor2Geo", "action_geo": "ActionGeo"}
 # The subset of Bronze's metadata columns carried into silver.events: enough to find the source file and line, the Kafka
-# message, and when each stage handled the row (send time, Bronze time, Silver time).
+# message, and when the message was sent and reached Bronze (_kafka_timestamp, _bronze_ingested_at);
+# finalize() adds the Silver time (_silver_processed_at).
 LINEAGE = ["_source_set", "_source_file", "_line_no", "_kafka_partition", "_kafka_offset",
            "_batch_ts", "_kafka_timestamp", "_bronze_ingested_at"]
 
@@ -283,7 +284,7 @@ def enrich(df: DataFrame, refs: dict[str, DataFrame]) -> DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# Step 8: soft flags, derived columns, custom UDF, final schema
+# Steps 5b + 8: soft flags, derived columns, custom UDF, final schema
 #
 # Soft flags mark rows that are usable but unusual. Unlike hard rules they never remove a row:
 # they are listed in `dq_flags`, and Gold G8 counts them per 15 minutes.

@@ -58,7 +58,7 @@ Repeating the live part requires either a reset (steps 1–5) or new days downlo
 
 ## End-to-end test
 
-`scripts/e2e_test.ps1` checks the whole chain from an empty state: files → producer → Kafka → Bronze → ref seed → Silver → Gold in MinIO → ClickHouse → Superset, then a restart, a ledger re-run and a full re-send (deduplication). 43 checks; expected counts are computed from `data/raw`. **It deletes the Kafka, MinIO, catalog, ClickHouse and Superset volumes first; `data/raw` is never touched.** It ends with PASS/FAIL (exit code 0/1) and leaves the stack running with all data loaded.
+`scripts/e2e_test.ps1` checks the whole chain from an empty state: files → producer → Kafka → Bronze → ref seed → Silver → Gold in MinIO → ClickHouse → Superset, then a restart, a ledger re-run and a full re-send (deduplication). 41 checks; expected counts are computed from `data/raw`. **It deletes the Kafka, MinIO, catalog, ClickHouse and Superset volumes first; `data/raw` is never touched.** It ends with PASS/FAIL (exit code 0/1) and leaves the stack running with all data loaded.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1                                      # asks before deleting
@@ -101,6 +101,6 @@ How the pieces connect: the Gold job writes every micro-batch to its Gold Iceber
 - **Kafka listeners:** `127.0.0.1:9092` from the host (IPv4 literal; on Windows `localhost` tries IPv6 first), `kafka:29092` from other containers (Spark).
 - **Topics:**
   - `gdelt.events.raw` is keyed by `GlobalEventID`, so all copies of an event land in the same partition, in order. Retention is unlimited in dev, so the whole history can be replayed.
-  - `gdelt.dlq` receives lines that fail structural checks (field count, `GlobalEventID`, 14-digit timestamps, UTF-8), with an `error` field.
+  - `gdelt.dlq` receives lines that fail structural checks (field count, `GlobalEventID`, 14-digit `DATEADDED`, UTF-8), with an `error` field.
 - **Message value:** JSON envelope `{v, feed, source_set, source_file, batch_ts, line_no, raw}` (envelope v2), where `raw` is the original tab-delimited line, unchanged. Spark parses it with the explicit schema.
 - **Delivery:** at-least-once. Producer idempotence prevents duplicates from the producer's own retries. `state/ingestion_ledger.jsonl` records files Kafka has fully acknowledged, so a restart resumes without re-sending them. Re-sends (`--force`, or a crash before the ledger write) create duplicates. Spark deduplicates on `GlobalEventID` (Silver).

@@ -1,4 +1,4 @@
-"""Gold streaming job: lakehouse.silver.* -> dashboard tables (append-only, closed windows).
+"""Gold streaming job: lakehouse.silver.* -> dashboard tables (windowed append queries, plus G3 MERGE by event date).
 
     spark-submit /opt/app/streaming/gold_pipeline.py                  # live: micro-batch every 10 s
     spark-submit /opt/app/streaming/gold_pipeline.py --available-now  # process the backlog, then exit
@@ -14,13 +14,15 @@ own checkpoint. Implemented so far:
     gold_daily_wm_1d / _7d    G4  silver.events            -> gold.daily_by_event_date_wm
 G3 and G4 are in streaming/gold_event_date.py.
 
-How rows are produced: Spark keeps each open window's running aggregates in state (RocksDB) and
-writes a window's row once the watermark passes the window's end. Gold rows are never modified
-(append mode); rows arriving after their window closed are dropped (numRowsDroppedByWatermark).
+How rows are produced (windowed tables G1, G2, G4, G8): Spark keeps each open window's running
+aggregates in state (RocksDB) and writes a window's row once the watermark passes the window's
+end. These rows are never modified (append mode); rows arriving after their window closed are
+dropped (numRowsDroppedByWatermark). G3 instead has no watermark and updates its tables by MERGE
+(see gold_event_date.py).
 
-Where rows go: each micro-batch is written by streaming/serving.py (foreachBatch) to the Gold
-Iceberg table and, when CLICKHOUSE_HOST is set, to the ClickHouse serving copy. Both writes are
-retry-safe.
+Where rows go: each micro-batch is written by a foreachBatch sink (GoldSink in streaming/serving.py;
+G3's DailyByEventDateSink in gold_event_date.py) to the Gold Iceberg table and, when
+CLICKHOUSE_HOST is set, to the ClickHouse serving copy. Both writes are retry-safe.
 """
 from __future__ import annotations
 

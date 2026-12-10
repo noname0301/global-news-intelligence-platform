@@ -1,4 +1,5 @@
-"""Reference seed job (batch, one-off): data/lookups/*.txt -> lakehouse.ref.* Iceberg tables.
+"""Reference seed job (batch, one-off): data/lookups (CAMEO event codes, Goldstein, QuadClass,
+countries, actor types; FIPS; GeoNames) -> 6 lakehouse.ref.* Iceberg tables.
 
     docker compose run --rm spark-ref-seed
 

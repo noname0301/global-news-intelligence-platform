@@ -12,7 +12,7 @@ Related: [PROGRESS.md](../PROGRESS.md) (Kappa rules, layer contract, late-data s
 
 ```text
 Kafka ──▶ BRONZE ──────────▶ SILVER ─────────────────────────▶ GOLD ──────────────▶ ClickHouse ─▶ Superset
-          raw strings,       typed, validated, deduplicated,   aggregates,          (later stage)
+          raw strings,       typed, validated, deduplicated,   aggregates,          (ClickHouse copy written by the Gold sinks)
           lossless           enriched, one row per event       dashboard tables
                                   ▲
                     REF (static lookup tables, broadcast-joined)
@@ -23,7 +23,7 @@ Kafka ──▶ BRONZE ──────────▶ SILVER ─────�
 | Bronze | `spark-bronze` ✅ | Kafka `gdelt.events.raw` | `bronze.events` | append |
 | Ref | `spark-ref-seed` (one-off batch) | `data/lookups/*.txt` | `ref.*` | overwrite (static reference data) |
 | Silver | `spark-silver` | `bronze.events` | `silver.events`, `silver.events_quarantine` | **append only** |
-| Gold | `spark-gold` | `silver.events` | `gold.*` | append (closed windows) or `MERGE` (`foreachBatch`) |
+| Gold | `spark-gold` | `silver.events` | `gold.*` | every query writes through `foreachBatch`: append (closed windows; `GoldSink`, Iceberg append made retry-safe by batch-id snapshot tags, then ClickHouse) or `MERGE` (G3) |
 | Analytics | batch jobs, run on demand | Silver/Gold tables | `analytics.*` | overwrite |
 
 **Rules carried over from PROGRESS.md:**
@@ -38,7 +38,7 @@ Kafka ──▶ BRONZE ──────────▶ SILVER ─────�
 ## 2. Bronze (done, for reference)
 
 - One row per Kafka message. The 61 GDELT columns are kept as **strings**, unchanged.
-- Metadata columns: `_parse_ok`, `_raw_unparsed`, `_source_file`, `_line_no`, `_batch_ts`, `_kafka_*`, `_bronze_ingested_at`.
+- Metadata columns: `_parse_ok`, `_raw_unparsed`, `_envelope_version`, `_source_set`, `_source_file`, `_line_no`, `_batch_ts`, `_kafka_partition`, `_kafka_offset`, `_kafka_timestamp`, `_bronze_ingested_at`.
 - Partitioned by `days(_batch_ts)`.
 
 ---
@@ -54,14 +54,15 @@ Kafka ──▶ BRONZE ──────────▶ SILVER ─────�
 | `CAMEO.eventcodes.txt` | 310 (20 root, 146 base, 144 full) | yes | 100% of Event/Base/RootCode | 25 trailing spaces; `044` corrupted text (`Ã’hirdÃ“`) |
 | `CAMEO.goldsteinscale.txt` | 310 | yes | 100%; **all 109 values used equal the data** | none |
 | `CAMEO.quadclass.txt` | 4 | yes | 100% | project-made from the codebook |
-| `CAMEO.country.txt` | 261 | yes | 100% of Actor*CountryCode | **~23 entries are not countries** (regions `AFR`, `EUR`, `SEA`, …; territories `WSB`, `GZS`; city `BAG`); old codes `ROM`, `TMP` differ from ISO3 |
+| `CAMEO.country.txt` | 261 | yes | 100% of Actor*CountryCode | **28 entries are not countries** (25 regions `AFR`, `EUR`, `SEA`, …; territories `WSB`, `GZS`; city `BAG`); old codes `ROM`, `TMP`, `IMY`, `MTN` differ from ISO3 |
 | `CAMEO.type.txt` | 40 | yes | 100% | `UIS` listed twice (identical) |
 | `CAMEO.knowngroup.txt` | 117 | yes | 100% | `CEM` = two different organisations; `WTO` twice |
 | `CAMEO.ethnic.txt` | 646 | yes | 100% | `bod`, `moh`, `mon` each mean two groups; `srr` exact duplicate; `wel` typo duplicate; mixed case |
 | `CAMEO.religion.txt` | 31 | yes | 100% | none |
+| `FIPS.country.txt` | 274 | **no** | 100% of all `*Geo_CountryCode` (82 codes) | no ISO column (see D1) |
+| `GEONAMES.countryInfo.txt` | ~250 countries | `#` comments, `#ISO…` header | used for FIPS → ISO2/ISO3/continent and `ref.iso_countries` | some FIPS codes have no GeoNames match (explicit mappings in `lookups.py`) |
 
 The known-group, ethnic and religion files are kept in `data/lookups` but **not seeded** since 2026-12-10: Silver no longer keeps those columns (each ≤ 2.2% populated, unused).
-| `FIPS.country.txt` | 274 | **no** | 100% of all `*Geo_CountryCode` (82 codes) | no ISO column (see D1) |
 
 All files are tab-separated with CRLF line endings.
 
@@ -71,9 +72,9 @@ All files are tab-separated with CRLF line endings.
 2. Fix:
    - drop exact duplicates;
    - explicit corrections (`044` → `Meet at a 'third' location`, the fused `1056`/`106` line);
-   - merge codes with genuinely different meanings into one label (`"Bodo / Tibetan"`) with `is_ambiguous = true`.
+   - merge codes with genuinely different meanings into one label (`"A / B"`) with `is_ambiguous = true` (none left in the seeded files since 2026-12-10; the known-group and ethnic files, where they were, are not seeded).
 3. Derive:
-   - `cameo_countries.kind` (country / region / territory / city) and `iso3` (null for non-countries; `ROM` → `ROU`, `TMP` → `TLS`);
+   - `cameo_countries.kind` (country / region / territory / city) and `iso3` (null for regions; territories and the city mapped to their country's ISO3, e.g. `GZS` → `PSE`, `BAG` → `IRQ`; `ROM` → `ROU`, `TMP` → `TLS`, `IMY` → `IMN`, `MTN` → `MNE`);
    - `cameo_event_codes.level`;
    - `cameo_event_codes.quad_class` from the root code (01–05→1, 06–09→2, 10–14→3, 15–20→4, verified against the data). A separate `eventroot_quadclass` table was dropped on 2026-12-10: the root rows of `cameo_event_codes` carry the same mapping.
 4. **Assert, failing the job on any violation:** keys unique, codes match their pattern, Goldstein ∈ [-10, 10].
@@ -81,11 +82,12 @@ All files are tab-separated with CRLF line endings.
 
 | Table | Key | Columns |
 |---|---|---|
-| `ref.cameo_event_codes` | `code` | `level`, `label`, `goldstein_scale`, `root_code`, `quad_class` |
+| `ref.cameo_event_codes` | `code` | `level`, `label`, `is_ambiguous`, `goldstein_scale`, `root_code`, `base_code`, `quad_class` |
 | `ref.quad_classes` | `quad_class` | `label`, `is_conflict`, `is_material` |
-| `ref.cameo_countries` | `code` | `label`, `kind`, `iso3` |
-| `ref.cameo_actor_types` | `code` | `label` |
-| `ref.fips_countries` | `fips` | `name`, plus `iso2`/`iso3`/`continent` if D1 is approved |
+| `ref.cameo_countries` | `code` | `label`, `is_ambiguous`, `kind`, `iso3` |
+| `ref.cameo_actor_types` | `code` | `label`, `is_ambiguous` |
+| `ref.fips_countries` | `fips` | `name`, `iso2`, `iso3`, `continent` (D1) |
+| `ref.iso_countries` | `iso3` | `iso2`, `name`, `continent`, `continent_name` (copied to ClickHouse `dim_country` by the Gold job) |
 
 ---
 
@@ -191,14 +193,14 @@ This covers the **unpivot** requirement (in A6).
 
 | # | Table | Grain | Technique | Watermark / output | Write | Used by |
 |---|---|---|---|---|---|---|
-| G1 | `gold.events_15m` | 15-min window × `action_country_iso3` × `quad_class` | **Tumbling window** on `dateadded_ts`: event count, Σ articles, avg tone, **article-weighted tone**, avg Goldstein, conflict share, **conditional sums per QuadClass** (the streaming equivalent of a pivot) | 30 min / **append** | append | Trends, live map |
+| G1 | `gold.events_15m` | 15-min window × `country_iso3` (from `action_geo_country_iso3`); one count column per QuadClass | **Tumbling window** on `dateadded_ts`: event count, Σ articles, avg tone, **article-weighted tone**, avg Goldstein, conflict share, **conditional sums per QuadClass** (the streaming equivalent of a pivot) | 30 min / **append** | append | Trends, live map |
 | G2 | `gold.events_hourly_sliding` | 1-h window sliding every 15 min × country | **Sliding window** | 30 min / append | append | Smoothed trends, anomaly input |
-| G3 | `gold.daily_by_event_date` | `event_date` × country × root code | `foreachBatch`: find the `event_date`s touched by the micro-batch, **recompute** them from `silver.events`, `MERGE` into Gold. Idempotent, so safe on retry. Also writes `gold.top_countries_daily` using `rank()`. | none / update | `MERGE` | Late-data scenario 2 |
+| G3 | `gold.daily_by_event_date` | `event_date` × country × root code | `foreachBatch`: append the batch's partial totals to `gold.daily_by_event_date_log` (once per batch id), **recompute** the touched `event_date`s from that log, `MERGE` into Gold. Idempotent, so safe on retry. Also writes `gold.top_countries_daily` using `rank()`. | none / update | `MERGE` | Late-data scenario 2 |
 | G4 | `gold.daily_by_event_date_wm` | `event_date` × country (no root code, to keep state small) | Streaming aggregation **with a watermark on `event_date`** (D6: 1 day vs 7 days) | 1 or 7 days / append | append | Late-data scenario 1, measured against G3 |
 | G5 | `gold.dyads_daily` | 1-day window × `actor1_country_code` → `actor2_country_code` | count, avg Goldstein, avg tone, conflict share | 1 h / append | append | Relationship dashboard, **GraphFrames** input |
 | G6 | `gold.country_alerts` | one row per alert | **Arbitrary stateful processing** (`applyInPandasWithState`) per country: keeps a rolling baseline of 15-min event counts and emits an alert when a window exceeds it (D7), with an event-time state timeout | event-time timeout / append | append | Alerts panel, Grafana |
 | G7 | `gold.sources_daily` | 1-day window × `registered_domain` | events, avg tone, conflict share, distinct countries covered | 1 h / append | append | Media-source dashboard |
-| G8 | `gold.data_quality_15m` | 15-min window × outcome (`valid` / reason code / `dq_flag`) | **Union of streams**: `silver.events` + quarantine | 30 min / append | append | Data-quality dashboard, alerts |
+| G8 | `gold.data_quality_15m` | 15-min window of `_batch_ts` × `category` (`valid` / `flag` / `quarantined` / `reason`) × `code` | **Union of streams**: `silver.events` + quarantine | 30 min / append | append | Data-quality dashboard, alerts |
 
 **Implementation notes (G3, G4):**
 - G3 recomputes touched event dates from a per-batch log table (`gold.daily_by_event_date_log`), not from `silver.events`. Silver isn't partitioned by event date, so that would scan all of Silver every batch.
@@ -224,7 +226,7 @@ Details in PROGRESS.md section 5.
 
 Rolling 7-day versions are computed when queried, in ClickHouse or the analytics jobs.
 
-**Custom aggregate (UDAF):** article-weighted tone as a pandas grouped-aggregate UDF. Whether that works inside *streaming* aggregations still has to be checked once pandas is in the image. If it doesn't, it runs in G3's `foreachBatch` and the analytics jobs, and G1 uses the equivalent sum/sum expression.
+**Custom aggregate (UDAF):** article-weighted tone as a pandas grouped-aggregate UDF (`weighted_mean`, `streaming/aggregations.py`). Spark 3.5 runs it in streaming aggregations, but never in the same `agg()` as native aggregates, so it runs in its own aggregation in G3's `foreachBatch` and is joined back; G1/G2 use the equivalent native Σ(v·w)/Σw expression.
 
 ---
 
@@ -249,16 +251,16 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 
 | Requirement (guidelines) | Where |
 |---|---|
-| Window functions, advanced aggregations | G1, G2 (time windows); A1, G3 `foreachBatch` (`rank`, `lag`) |
+| Window functions, advanced aggregations | G1, G2 (time windows); G3 `foreachBatch` (`rank`, `row_number`, windowed share); A1 (`lag`, rolling, planned) |
 | Pivot / unpivot | A1 (`pivot`); G1 (conditional sums); A6 (`stack` unpivot, §4.4) |
-| Custom aggregation functions | Weighted-tone UDAF (G3 / A1; streaming to be verified) |
+| Custom aggregation functions | Weighted-tone pandas UDAF `weighted_mean` (implemented in G3; A1 planned) |
 | Multi-stage transformations, chaining, UDFs | Silver §4.1; `registered_domain` pandas UDF |
-| Broadcast joins | Silver ⋈ `ref.*` (about 8 lookups) |
+| Broadcast joins | Silver ⋈ `ref.*` (11 broadcast joins on 5 tables) |
 | Sort-merge joins, multi-join optimisation | A6; Silver's broadcast chain (`explain()`) |
 | Partition pruning, bucketing | `days(...)` partitions; `bucket(16, global_event_id)`; A6 |
 | Caching / persistence, execution plans | A1, A6 |
-| Structured Streaming, output modes | every Silver and Gold query; append (G1, G2, G4–G8), update / `MERGE` (G3) |
-| Watermarks, late data | Silver deduplication; G1, G2, G4–G7; late-data scenarios 1, 2, 4, 5 |
+| Structured Streaming, output modes | every Silver and Gold query; append (G1, G2, G4–G8); G3 runs in append mode with a `MERGE` inside `foreachBatch` |
+| Watermarks, late data | Silver deduplication; G1, G2, G4–G8; late-data scenarios 1, 2, 4, 5 |
 | State management, exactly-once | deduplication state, window state, `applyInPandasWithState` (G6); checkpoints with the Iceberg sink; idempotent `MERGE` (G3) |
 | MLlib, GraphFrames, statistics, time series | A2, A3, A4, A5, A7 |
 
@@ -287,7 +289,7 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 | D1 | FIPS → ISO: add GeoNames `countryInfo.txt` (CC-BY) to `data/lookups/` | **Yes** (Superset maps need ISO codes) |
 | D2 | Silver deduplication watermark | **1 day** |
 | D3 | `is_late` threshold | **report lag > 1 day** |
-| D4 | Ambiguous lookup codes (CEM, bod, moh, mon) | **merged label `"A / B"` + `is_ambiguous`** |
+| D4 | Ambiguous lookup codes (CEM, bod, moh, mon; moot since 2026-12-10, their files are not seeded) | **merged label `"A / B"` + `is_ambiguous`** |
 | D5 | `tone_category` thresholds | **< −1.5 negative, > +1.5 positive** |
 | D6 | Watermark lengths compared in G4 | **1 day and 7 days** |
 | D7 | G6 alert rule | **15-min count > 3× rolling 24-h average and ≥ 20 events; state timeout 24 h** |

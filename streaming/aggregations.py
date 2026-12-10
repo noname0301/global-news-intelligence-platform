@@ -3,7 +3,7 @@
 weighted_mean  custom aggregate (course requirement): a pandas grouped-aggregate UDF. Spark 3.5
                runs it in batch and streaming aggregations, but never in the same agg() as native
                aggregates (INVALID_PANDAS_UDF_PLACEMENT, also in batch). It therefore runs in its
-               own aggregation (G3 per micro-batch, analytics jobs).
+               own aggregation (G3, per micro-batch).
 weighted_avg   the equivalent native expression, for aggregations that mix it with counts and sums
                (G1, G2).
 """
