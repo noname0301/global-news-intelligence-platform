@@ -100,8 +100,8 @@ def events_15m(silver: DataFrame, watermark: str = WATERMARK) -> DataFrame:
 
 def events_hourly_sliding(silver: DataFrame, watermark: str = WATERMARK) -> DataFrame:
     """Sliding window on dateadded_ts: a smoothed version of G1 (each 15-minute batch counts in four
-    overlapping hourly windows), the input for trend and anomaly views. Ratios are computed per
-    window from sums, so they are exact for each window (they must not be summed across windows)."""
+    overlapping hourly windows), the input for trend and anomaly views. Windows overlap, so their
+    values must never be summed across windows; shares are computed from the counts downstream."""
     agg = (silver
            .withWatermark("dateadded_ts", watermark)
            .groupBy(F.window("dateadded_ts", SLIDING_WINDOW, SLIDE).alias("w"),
@@ -115,7 +115,6 @@ def events_hourly_sliding(silver: DataFrame, watermark: str = WATERMARK) -> Data
     return agg.select(
         F.col("w.start").alias("window_start"), F.col("w.end").alias("window_end"), "country_iso3",
         "events", "conflict_events", "material_conflict_events",
-        (F.col("conflict_events") / F.col("events")).alias("conflict_share"),
         "articles", "weighted_tone", "stability_index",
         F.current_timestamp().alias("_gold_processed_at"),
     )

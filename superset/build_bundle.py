@@ -134,7 +134,7 @@ DATASETS = {
         "columns": [col("window_start", TS, True, "Window start (UTC)"), col("window_end", TS, True),
                     col("country_iso3", STR, label="Country (ISO3)"), col("country_name", STR, label="Country"),
                     col("events", INT), col("conflict_events", INT), col("material_conflict_events", INT),
-                    col("conflict_share", "Float64"), col("articles", "Nullable(Int64)"),
+                    col("articles", "Nullable(Int64)"),
                     col("weighted_tone", FLOAT), col("stability_index", FLOAT)],
         # one row per (window, country): SUM over a point = that window's value for the country/total
         "metrics": [metric("events_in_hour", "SUM(events)", "Events in the hour", ",d"),

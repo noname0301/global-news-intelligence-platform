@@ -49,7 +49,6 @@ CREATE TABLE IF NOT EXISTS gnip.events_hourly_sliding
     events                   Int64,
     conflict_events          Int64,
     material_conflict_events Int64,
-    conflict_share           Float64,
     articles                 Nullable(Int64),
     weighted_tone            Nullable(Float64),
     stability_index          Nullable(Float64),
@@ -58,6 +57,7 @@ CREATE TABLE IF NOT EXISTS gnip.events_hourly_sliding
 ENGINE = ReplacingMergeTree(_gold_processed_at)
 PARTITION BY toYYYYMM(window_start)
 ORDER BY (window_start, country_iso3);
+ALTER TABLE gnip.events_hourly_sliding DROP COLUMN IF EXISTS conflict_share;   -- removed 2026-12-10
 
 -- G8: data-quality outcomes per 15-minute window (GDELT batch time)
 CREATE TABLE IF NOT EXISTS gnip.data_quality_15m
@@ -152,16 +152,15 @@ CREATE TABLE IF NOT EXISTS gnip.daily_by_event_date
     conflict_events          Int64,
     material_conflict_events Int64,
     late_events              Int64,
-    conflict_share           Float64,
     articles                 Int64,
-    mentions                 Int64,
     weighted_tone            Nullable(Float64),
-    avg_goldstein            Nullable(Float64),
     _gold_processed_at       DateTime64(3, 'UTC')
 )
 ENGINE = ReplacingMergeTree(_gold_processed_at)
 PARTITION BY toYear(event_date)
 ORDER BY (event_date, country_iso3, event_root_code);
+ALTER TABLE gnip.daily_by_event_date   -- removed 2026-12-10 (never read)
+    DROP COLUMN IF EXISTS conflict_share, DROP COLUMN IF EXISTS mentions, DROP COLUMN IF EXISTS avg_goldstein;
 
 -- G3: top countries per event date (window functions rank/row_number in Gold)
 CREATE TABLE IF NOT EXISTS gnip.top_countries_daily
@@ -187,13 +186,13 @@ CREATE TABLE IF NOT EXISTS gnip.daily_by_event_date_wm
     event_date         Date,
     country_iso3       LowCardinality(String),
     events             Int64,
-    conflict_events    Int64,
-    articles           Int64,
     _gold_processed_at DateTime64(3, 'UTC')
 )
 ENGINE = ReplacingMergeTree(_gold_processed_at)
 PARTITION BY toYear(event_date)
 ORDER BY (watermark_days, event_date, country_iso3);
+ALTER TABLE gnip.daily_by_event_date_wm   -- removed 2026-12-10 (G4 only measures completeness)
+    DROP COLUMN IF EXISTS conflict_events, DROP COLUMN IF EXISTS articles;
 
 -- Late data: G3 (accepts any lateness) vs G4 (1-day / 7-day watermark) per event date.
 -- A day counts as closed for a watermark once G4 has written that day or any later day for it
@@ -233,7 +232,7 @@ LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c ON c.iso3 = t.country_iso3
 CREATE OR REPLACE VIEW gnip.v_events_hourly_sliding AS
 SELECT s.window_start, s.window_end, s.country_iso3,
        if(s.country_iso3 = '', 'Unknown location', if(c.name = '', s.country_iso3, c.name)) AS country_name,
-       s.events, s.conflict_events, s.material_conflict_events, s.conflict_share, s.articles,
+       s.events, s.conflict_events, s.material_conflict_events, s.articles,
        s.weighted_tone, s.stability_index
 FROM gnip.events_hourly_sliding AS s FINAL
 LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c ON c.iso3 = s.country_iso3;

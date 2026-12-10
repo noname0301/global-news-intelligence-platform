@@ -45,8 +45,7 @@ TOP_N = 10
 WATERMARKS_DAYS = (1, 7)   # D6
 
 # Additive measures kept per batch in the log and summed into the totals.
-SUM_COLUMNS = ["events", "conflict_events", "material_conflict_events", "late_events", "articles",
-               "mentions", "goldstein_sum", "goldstein_n", "tone_weight"]
+SUM_COLUMNS = ["events", "conflict_events", "material_conflict_events", "late_events", "articles", "tone_weight"]
 
 
 def _null_safe_join(left: DataFrame, right: DataFrame, keys: list[str]) -> DataFrame:
@@ -65,7 +64,7 @@ def daily_partials(silver: DataFrame) -> DataFrame:
     """Partial totals of one micro-batch per (event_date, country, root code)."""
     base = silver.select("event_date", F.col("action_geo_country_iso3").alias("country_iso3"),
                          "event_root_code", "event_root_label", "quad_class", "is_conflict", "is_late",
-                         "num_articles", "num_mentions", "avg_tone", "goldstein_scale")
+                         "num_articles", "avg_tone")
     has_tone = F.col("avg_tone").isNotNull() & F.col("num_articles").isNotNull()
     sums = base.groupBy(*KEY).agg(
         F.max("event_root_label").alias("event_root_label"),
@@ -74,9 +73,6 @@ def daily_partials(silver: DataFrame) -> DataFrame:
         F.count_if(F.col("quad_class") == 4).alias("material_conflict_events"),
         F.count_if("is_late").alias("late_events"),
         F.coalesce(F.sum("num_articles"), F.lit(0)).cast("long").alias("articles"),
-        F.coalesce(F.sum("num_mentions"), F.lit(0)).cast("long").alias("mentions"),
-        F.coalesce(F.sum("goldstein_scale"), F.lit(0.0)).alias("goldstein_sum"),
-        F.count("goldstein_scale").alias("goldstein_n"),
         F.coalesce(F.sum(F.when(has_tone, F.col("num_articles"))), F.lit(0)).cast("long").alias("tone_weight"),
     )
     # UDAF in its own aggregation (INVALID_PANDAS_UDF_PLACEMENT otherwise), joined back on the key
@@ -94,11 +90,10 @@ def totals_from_log(log_df: DataFrame) -> DataFrame:
         F.sum(F.col("weighted_tone") * F.col("tone_weight")).alias("_tone_x_weight"),
     )
     return agg.select(
+        # counts and the UDAF's weighted tone only: shares are computed from the counts downstream
         *KEY, "event_root_label", "events", "conflict_events", "material_conflict_events", "late_events",
-        (F.col("conflict_events") / F.col("events")).alias("conflict_share"),
-        "articles", "mentions",
+        "articles",
         F.when(F.col("tone_weight") > 0, F.col("_tone_x_weight") / F.col("tone_weight")).alias("weighted_tone"),
-        F.when(F.col("goldstein_n") > 0, F.col("goldstein_sum") / F.col("goldstein_n")).alias("avg_goldstein"),
         F.current_timestamp().alias("_gold_processed_at"),
     )
 
@@ -200,10 +195,7 @@ def daily_by_event_date_wm(silver: DataFrame, watermark_days: int) -> DataFrame:
     agg = (base.withWatermark("event_ts", f"{watermark_days} days")
            .groupBy(F.window("event_ts", "1 day").alias("w"),
                     F.col("action_geo_country_iso3").alias("country_iso3"))
-           .agg(F.count("*").alias("events"),
-                F.count_if("is_conflict").alias("conflict_events"),
-                F.coalesce(F.sum("num_articles"), F.lit(0)).cast("long").alias("articles")))
+           .agg(F.count("*").alias("events")))   # G4 only measures completeness against G3
     return agg.select(F.lit(watermark_days).alias("watermark_days"),
-                      F.to_date(F.col("w.start")).alias("event_date"), "country_iso3",
-                      "events", "conflict_events", "articles",
+                      F.to_date(F.col("w.start")).alias("event_date"), "country_iso3", "events",
                       F.current_timestamp().alias("_gold_processed_at"))

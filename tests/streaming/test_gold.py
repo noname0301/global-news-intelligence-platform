@@ -79,7 +79,7 @@ def test_events_hourly_sliding_each_event_in_four_windows(silver):
     assert sum(chn.values()) == 3 * 4                                  # every event in exactly 4 windows
     r = g[(datetime(2026, 1, 1, 0, 0), "CHN")]
     assert r.window_end == datetime(2026, 1, 1, 1, 0) and r.conflict_events == 1
-    assert r.conflict_share == pytest.approx(1 / 3)
+    assert r.events == 3 and "conflict_share" not in r.asDict()                # share = 1/3, computed downstream
 
 
 def test_dyads_daily_directed_cross_border_pairs(spark, refs):

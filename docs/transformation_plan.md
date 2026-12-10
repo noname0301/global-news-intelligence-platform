@@ -203,6 +203,8 @@ This covers the **unpivot** requirement (in A6).
 | ~~G7~~ | ~~`gold.sources_daily`~~ | **Dropped 2026-12-10** (out of scope). Was: 1-day window × `registered_domain` | — | — | — | `registered_domain` is now used by A2 (source as a feature) |
 | G8 | `gold.data_quality_15m` | 15-min window of `_batch_ts` × `category` (`valid` / `flag` / `quarantined` / `reason`) × `code` | **Union of streams**: `silver.events` + quarantine | 30 min / append | append | Data-quality dashboard, alerts |
 
+**Column rule (2026-12-10):** Gold tables store counts, sums and article-weighted means only. Ratios (shares) and plain means are not stored: they can't be combined across windows, days, countries or pairs, so the dashboard computes them from the counts. Applied to G1 (5 columns removed), G2 (`conflict_share`), G3 (`conflict_share`, `mentions`, `avg_goldstein`, and the log's `mentions`, `goldstein_sum`, `goldstein_n`) and G4 (keeps only `events`: it measures completeness against G3). G3 keeps `weighted_tone`, the output of the custom UDAF. The top-10 table keeps `conflict_share` and `share_of_day`: one row per (day, position), shown as is.
+
 **Implementation notes (G3, G4):**
 - G3 recomputes touched event dates from a per-batch log table (`gold.daily_by_event_date_log`), not from `silver.events`. Silver isn't partitioned by event date, so that would scan all of Silver every batch.
 - The weighted-tone UDAF runs in its own aggregation and is joined back (Spark rejects mixing it with native aggregates, also in batch mode).

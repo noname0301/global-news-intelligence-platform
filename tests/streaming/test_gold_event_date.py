@@ -31,7 +31,8 @@ def test_partials_counts_and_udaf_tone(spark, refs):
     a = p[(D1, "CHN", "08")]
     assert (a.events, a.conflict_events, a.tone_weight, a.weighted_tone) == (1, 0, 10, -2.0)
     b = p[(D1, "CHN", "19")]
-    assert (b.events, b.conflict_events, b.material_conflict_events, b.goldstein_sum) == (1, 1, 1, -10.0)
+    assert (b.events, b.conflict_events, b.material_conflict_events) == (1, 1, 1)
+    assert not {"mentions", "goldstein_sum", "goldstein_n"} & set(b.asDict())
     n = p[(D1, None, "08")]                                                     # NULL key kept, UDAF joined
     assert n.events == 1 and n.weighted_tone == pytest.approx(-0.86207961268171)
 

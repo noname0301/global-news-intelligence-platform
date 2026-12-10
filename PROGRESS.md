@@ -469,6 +469,16 @@ Why: every streaming query used `append`, while the guidelines ask for *various 
 
 **Verified** (first 2 hours, 10,659 events; e2e 49/49 in 4:47): 1,089 cross-border events in 286 directed pairs (of 1,725 events with both countries known; 636 are domestic). Top pairs: Russia → Ukraine 73 (conflict share 63%), Ukraine → Russia 50, United States → Israel 30, United States → Somalia 27, Palestinian Territory → Israel 21, Venezuela → United States 18 (tone −8.7).
 
+## 5h. Gold column trim (2026-12-10)
+
+Rule for every Gold table: store counts, sums and article-weighted means only; shares and plain means are computed downstream from the counts (they can't be combined across windows, days, countries or pairs). Applied after G1 (5f):
+- **G2:** `conflict_share` removed. `material_conflict_events`, `articles`, weighted tone and stability stay for the planned statistics job (A7).
+- **G3:** `conflict_share`, `mentions`, `avg_goldstein` removed (a plain mean, unlike the weighted stability index of G1/G5), and the log's `mentions`, `goldstein_sum`, `goldstein_n`. `weighted_tone` stays: it's the custom UDAF's output.
+- **G4:** keeps only `events` (it measures completeness against G3); `conflict_events`, `articles` removed, so less aggregate state is held for 1 and 7 days.
+- Kept on purpose: G1 and G1-live side by side (final vs provisional), G2 (sliding-window demo, derivable from G1), the top-10 table (`rank`/`row_number` in Spark), G5's `material_conflict_events` (A4's conflict-weighted edges).
+- ClickHouse: table definitions trimmed plus idempotent `DROP COLUMN IF EXISTS`; existing Gold Iceberg tables need a reset and replay.
+- Verified: Spark tests 48, e2e 49/49 (G2 6,263, G3 10,659, G4 no duplicates, ClickHouse = Iceberg, 15 of 15 charts return data).
+
 ## Next step: stage 5, Gold part 2b
 
 1. ~~G5~~ done (5g). G7 `sources_daily` is dropped; the `registered_domain` UDF's planned consumer is the A2 MLlib job (source as a feature).
