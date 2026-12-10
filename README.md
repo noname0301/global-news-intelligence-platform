@@ -58,7 +58,7 @@ Repeating the live part requires either a reset (steps 1–5) or new days downlo
 
 ## End-to-end test
 
-`scripts/e2e_test.ps1` checks the whole chain from an empty state: files → producer → Kafka → Bronze → ref seed → Silver → Gold in MinIO → ClickHouse → Superset, then a restart, a ledger re-run and a full re-send (deduplication), and runs every dashboard chart's query. 49 checks; expected counts are computed from `data/raw`. **It deletes the Kafka, MinIO, catalog, ClickHouse and Superset volumes first; `data/raw` is never touched.** It ends with PASS/FAIL (exit code 0/1) and leaves the stack running with all data loaded.
+`scripts/e2e_test.ps1` checks the whole chain from an empty state: files → producer → Kafka → Bronze → ref seed → Silver → Gold in MinIO → ClickHouse → Superset, then a restart, a ledger re-run and a full re-send (deduplication), and runs every dashboard chart's query. 47 checks; expected counts are computed from `data/raw`. **It deletes the Kafka, MinIO, catalog, ClickHouse and Superset volumes first; `data/raw` is never touched.** It ends with PASS/FAIL (exit code 0/1) and leaves the stack running with all data loaded.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1                                      # asks before deleting
@@ -66,9 +66,9 @@ powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1 -Yes -Speed 3600 -
 powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1 -Yes -Quick -RawDir <2-hour folder>  # development loop: ~2.5 min
 ```
 
-`-Speed` is the producer's `--speed` (`0` = unpaced); `-TimeoutSec` is the longest wait for each layer to catch up. For a quick check, copy the first 2 hours of `data/raw` (8 batches × 2 feeds) into a folder and pass `-RawDir <folder>`: ~10.7k events, about **4.5 minutes** for the full test (49 checks). Two hours is the minimum, because the hourly sliding-window check needs one closed hour (it closes when data reaches 01:30).
+`-Speed` is the producer's `--speed` (`0` = unpaced); `-TimeoutSec` is the longest wait for each layer to catch up. For a quick check, copy the first 2 hours of `data/raw` (8 batches × 2 feeds) into a folder and pass `-RawDir <folder>`: ~10.7k events, about **4.5 minutes** for the full test (47 checks). Two hours is the minimum, because the hourly sliding-window check needs one closed hour (it closes when data reaches 01:30).
 
-**`-Quick`** skips steps 11–13 (restart from checkpoints, ledger re-run, full re-send) and sends unpaced unless `-Speed` is given: 41 checks in about **2.5 minutes** on the 2-hour folder. Use it while developing and run the full test before committing. Each step prints its duration and the summary lists them, so a slow step is easy to spot. While waiting, the script reads Bronze/Silver progress from the jobs' progress log lines and Gold progress from ClickHouse; `spark-sql` (a new JVM, ~15 s per call) only confirms the final counts.
+**`-Quick`** skips steps 11–13 (restart from checkpoints, ledger re-run, full re-send) and sends unpaced unless `-Speed` is given: 39 checks in about **2.5 minutes** on the 2-hour folder. Use it while developing and run the full test before committing. Each step prints its duration and the summary lists them, so a slow step is easy to spot. While waiting, the script reads Bronze/Silver progress from the jobs' progress log lines and Gold progress from ClickHouse; `spark-sql` (a new JVM, ~15 s per call) only confirms the final counts.
 
 For transformation changes, the Spark unit tests are faster still: one file takes seconds, e.g. `docker compose run --rm --no-deps spark-master python3 -m pytest -q /opt/app/tests/streaming/test_gold.py`.
 

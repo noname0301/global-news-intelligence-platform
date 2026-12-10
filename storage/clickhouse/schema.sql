@@ -12,7 +12,7 @@
 
 CREATE DATABASE IF NOT EXISTS gnip;
 
--- G1: events per 15-minute window (DATEADDED) x action country
+-- G1: events per 15-minute window (DATEADDED) x action country, update mode (see v_events_15m)
 CREATE TABLE IF NOT EXISTS gnip.events_15m
 (
     window_start             DateTime('UTC'),
@@ -87,52 +87,35 @@ ENGINE = ReplacingMergeTree(_loaded_at)
 ORDER BY iso3;
 
 -- Dashboard views: deduplicated (FINAL) and labelled.
+-- G1 runs in update mode: windows still open are re-sent with their running counts on every
+-- micro-batch; the newest version wins (ReplacingMergeTree + FINAL).
+-- status: 'final' once Gold's watermark (latest event time - 30 min) has passed the window's end,
+-- 'provisional' while the window can still grow. Approximate by one micro-batch: Spark applies a
+-- new watermark from the next batch on.
 CREATE OR REPLACE VIEW gnip.v_events_15m AS
 SELECT
-    e.window_start, e.window_end, e.country_iso3,
-    if(e.country_iso3 = '', 'Unknown location', if(c.name = '', e.country_iso3, c.name)) AS country_name,
-    if(e.country_iso3 = '', 'Unknown', if(c.continent_name = '', 'Other', c.continent_name)) AS continent,
-    e.events, e.events_verbal_coop, e.events_material_coop, e.events_verbal_conflict,
-    e.events_material_conflict, e.conflict_events, e.late_events,
-    e.articles, e.weighted_tone, e.stability_index,
-    -- additive helpers, so dashboards can re-aggregate weighted means correctly over any range
-    e.weighted_tone * e.articles   AS tone_x_articles,
-    e.stability_index * e.articles AS goldstein_x_articles
-FROM gnip.events_15m AS e FINAL
-LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c ON c.iso3 = e.country_iso3;
-
--- G1-live: G1's aggregation in update mode. Rows of windows that are still open are re-sent on
--- every micro-batch with their running counts (provisional); the newest version wins, and once
--- the watermark closes a window its last version equals G1's row.
-CREATE TABLE IF NOT EXISTS gnip.events_15m_live AS gnip.events_15m
-ENGINE = ReplacingMergeTree(_gold_processed_at)
-PARTITION BY toYYYYMM(window_start)
-ORDER BY (window_start, country_iso3);
-ALTER TABLE gnip.events_15m_live
-    DROP COLUMN IF EXISTS conflict_share, DROP COLUMN IF EXISTS material_conflict_share,
-    DROP COLUMN IF EXISTS mentions, DROP COLUMN IF EXISTS avg_tone, DROP COLUMN IF EXISTS avg_goldstein;
-
--- status: 'final' once Gold's watermark (latest event time - 30 min) has passed the window's end,
--- the same rule that makes G1 write the window; 'provisional' while it can still change.
--- Approximate by one micro-batch: Spark applies a new watermark from the next batch on.
--- in_latest_6h: the newest 6 hours of GDELT time (data is replayed, so "now" is the newest window,
--- not the clock). Computed here because Superset rejects sub-queries in a chart's SQL filter.
-CREATE OR REPLACE VIEW gnip.v_events_15m_live AS
-SELECT
     v.*,
-    if(v.window_end <= (SELECT max(window_start) FROM gnip.events_15m_live) - INTERVAL 30 MINUTE,
-       'final', 'provisional') AS status,
-    v.window_start >= (SELECT max(window_start) FROM gnip.events_15m_live) - INTERVAL 6 HOUR AS in_latest_6h
+    if(v.window_end <= (SELECT max(window_start) FROM gnip.events_15m) - INTERVAL 30 MINUTE,
+       'final', 'provisional') AS status
 FROM
 (
     SELECT
         e.window_start, e.window_end, e.country_iso3,
         if(e.country_iso3 = '', 'Unknown location', if(c.name = '', e.country_iso3, c.name)) AS country_name,
-        e.events, e.conflict_events, e.articles, e.weighted_tone,
-        e.weighted_tone * e.articles AS tone_x_articles
-    FROM gnip.events_15m_live AS e FINAL
+        if(e.country_iso3 = '', 'Unknown', if(c.continent_name = '', 'Other', c.continent_name)) AS continent,
+        e.events, e.events_verbal_coop, e.events_material_coop, e.events_verbal_conflict,
+        e.events_material_conflict, e.conflict_events, e.late_events,
+        e.articles, e.weighted_tone, e.stability_index,
+        -- additive helpers, so dashboards can re-aggregate weighted means correctly over any range
+        e.weighted_tone * e.articles   AS tone_x_articles,
+        e.stability_index * e.articles AS goldstein_x_articles
+    FROM gnip.events_15m AS e FINAL
     LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c ON c.iso3 = e.country_iso3
 ) AS v;
+
+-- G1-live (a separate update-mode copy of G1) was merged into G1 on 2026-12-10.
+DROP VIEW IF EXISTS gnip.v_events_15m_live;
+DROP TABLE IF EXISTS gnip.events_15m_live;
 
 CREATE OR REPLACE VIEW gnip.v_data_quality_15m AS
 SELECT window_start, window_end, category, code,

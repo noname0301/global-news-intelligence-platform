@@ -52,11 +52,12 @@ DATASETS = {
     "events": {
         "table_name": "v_events_15m",
         "main_dttm_col": "window_start",
-        "description": "Gold G1: events per 15-minute window (DATEADDED) and action country.",
+        "description": "Gold G1: events per 15-minute window (DATEADDED) and action country. Update mode: "
+                       "the newest windows are still filling (status 'provisional').",
         "columns": [
             col("window_start", TS, True, "Window start (UTC)"), col("window_end", TS, True),
             col("country_iso3", STR, label="Country (ISO3)"), col("country_name", STR, label="Country"),
-            col("continent", STR, label="Continent"),
+            col("continent", STR, label="Continent"), col("status", STR, label="Window status"),
             *[col(c, INT) for c in ("events", "events_verbal_coop", "events_material_coop",
                                     "events_verbal_conflict", "events_material_conflict",
                                     "conflict_events", "late_events")],
@@ -83,20 +84,6 @@ DATASETS = {
                    "Events reported more than a day after the event date"),
             metric("country_count", "uniqExactIf(country_iso3, country_iso3 != '')", "Countries", ",d"),
         ],
-    },
-    "live": {
-        "table_name": "v_events_15m_live",
-        "main_dttm_col": "window_start",
-        "description": "Gold G1-live: G1 in update mode. Windows still open are included with their "
-                       "running counts (status 'provisional'); closed windows equal G1 ('final').",
-        "columns": [col("window_start", TS, True, "Window start (UTC)"), col("window_end", TS, True),
-                    col("country_iso3", STR, label="Country (ISO3)"), col("country_name", STR, label="Country"),
-                    col("status", STR, label="Window status"), col("in_latest_6h", "Bool", label="In the latest 6 hours"),
-                    col("events", INT), col("conflict_events", INT), col("articles", "Nullable(Int64)"),
-                    col("weighted_tone", FLOAT), col("tone_x_articles", FLOAT)],
-        "metrics": [metric("live_events", "SUM(events)", "Events", ",d"),
-                    metric("live_conflict_ratio", "SUM(conflict_events) / nullIf(SUM(events), 0)",
-                           "Conflict share", ".1%")],
     },
     "dyads": {
         "table_name": "v_dyads_daily",
@@ -200,7 +187,7 @@ def timeseries(name: str, dataset: str, viz: str, metrics: list[str], groupby: l
 
 
 CHARTS = [
-    big_number("Events", "total_events", ",d", "events in closed 15-minute windows"),
+    big_number("Events", "total_events", ",d", "events so far, current 15-minute window included"),
     big_number("Conflict share", "conflict_ratio", ".1%", "verbal + material conflict"),
     big_number("Article-weighted tone", "tone_weighted", ".2f", "negative = hostile coverage"),
     big_number("Countries", "country_count", ",d", "with at least one located event"),
@@ -222,10 +209,6 @@ CHARTS = [
         "timeseries_limit_metric": "total_events", "order_desc": True, "row_limit": 1000, "page_length": 25,
         "time_range": "No filter", "table_timestamp_format": "smart_date", "show_cell_bars": True,
         "color_pn": True, "include_search": True, "server_pagination": False}},
-    # Latest 6 hours of GDELT time; the view computes in_latest_6h (no sub-queries in chart filters).
-    timeseries("Live: events per 15 minutes, latest 6 hours (open windows still filling)", "live",
-               "echarts_timeseries_bar", ["live_events"], groupby=["status"], stack=True,
-               filters=[sql_filter("in_latest_6h")]),
     timeseries("Events per 15 minutes by QuadClass", "events", "echarts_area",
                ["total_verbal_coop", "total_material_coop", "total_verbal_conflict", "total_material_conflict"], stack=True),
     # hourly: at 15 minutes small continents swing between 0% and 100%
@@ -277,19 +260,18 @@ CHARTS += [
 NOTES = {
     "how_to_read": (
         "**How to read this dashboard.** The cards, map and time charts count events by **when GDELT "
-        "published them** (`DATEADDED`), once their 15-minute window has closed, so the most recent "
-        "minutes are not in yet. The two tables at the bottom group events by **when they happened** "
-        "(event date) and include every report, also those published days later. Their totals are "
-        "therefore slightly higher. *Late data* compares that with what a 1-day and a 7-day watermark "
-        "would have kept. The **Live** chart is the exception to \"closed windows only\": it also "
-        "shows the windows still filling up (*provisional*), which become *final* once they close."
+        "published them** (`DATEADDED`), live: the newest 15-minute windows are still filling and their "
+        "numbers can grow for about 30 minutes of GDELT time (they are *provisional* until then). The "
+        "hourly chart and the data-quality charts show only windows that have closed. The two tables at "
+        "the bottom group events by **when they happened** (event date) and include every report, also "
+        "those published days later. *Late data* compares that with what a 1-day and a 7-day watermark "
+        "would have kept."
     ),
 }
 
 LAYOUT = [
     [("note:how_to_read", 12, 12)],
     [("Events", 3, 22), ("Conflict share", 3, 22), ("Article-weighted tone", 3, 22), ("Countries", 3, 22)],
-    [("Live: events per 15 minutes, latest 6 hours (open windows still filling)", 12, 45)],
     [("Conflict share by country (countries with 20+ events)", 8, 70), ("Top countries", 4, 70)],
     [("Events per 15 minutes by QuadClass", 6, 55), ("Conflict share by continent (hourly)", 6, 55)],
     [("Rows per batch window: valid vs quarantined", 8, 45), ("Data-quality flags and quarantine reasons", 4, 45)],

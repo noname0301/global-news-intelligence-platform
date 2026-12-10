@@ -13,7 +13,7 @@ Last updated: 2026-12-10
 | 2 | MinIO + Iceberg REST catalog + Spark in Compose | ✅ Done |
 | 3 | Spark Bronze job (Kafka → Iceberg) | ✅ Done |
 | 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ✅ Done |
-| 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1, G1-live, G2, G3, G4, G5, G8 → ClickHouse → Superset done; G6 optional, G7 dropped |
+| 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1 (update mode), G2, G3, G4, G5, G8 → ClickHouse → Superset done; G6 optional, G7 dropped |
 | 6 | GDELT download / backfill mode (30 GB) | 🟡 Downloader done (10 days fetched, English + translated, 1,920 files); full backfill todo |
 | 7 | Advanced Spark (windows, pivots, UDFs, joins, MLlib, GraphFrames) | ⬜ Todo |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
@@ -390,10 +390,10 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 ## Current state (2026-12-10)
 
 - `data/raw`: **10 days, 2026-01-01 → 01-10, 960 batches × 2 feeds = 1,920 files** (English + translated, all as GDELT's original zips, 102.8 MB, 1,524,281 events), no GDELT gaps. The first batch, unzipped by hand for the original EDA, was replaced on 2026-12-08 by its original zip (content verified byte-identical).
-- Last e2e run (2026-12-10, after adding G5): **49/49** on the first 2 hours of `data/raw` (16 files, both feeds, 10,659 events: 8,202 English, 2,457 translated). Gold G1 7,215 and G2 6,263 (hour-aligned) = Silver in closed windows; G3 10,659 by event date; G1-live 10,659 (open windows included); G5 1,089 cross-border events in 286 country pairs; ClickHouse = Iceberg; no unknown codes.
+- Last e2e run (2026-12-10, G1 in update mode): **47/47** on the first 2 hours of `data/raw` (16 files, both feeds, 10,659 events: 8,202 English, 2,457 translated). Gold G1 10,659 (open windows included; its final windows 7,215 = Silver in closed windows), G2 6,263 (hour-aligned); G3 10,659 by event date; G5 1,089 cross-border events in 286 country pairs; ClickHouse = Iceberg; no unknown codes.
 - **Not yet run end to end:** the full 10 days of both feeds through the current code. The last full run (2026-12-05, English only, before the translated feed was added) was 43/43 with Kafka = Bronze = Silver = 979,990 events (see 5d).
-- Dashboard: 15 charts plus a "how to read" note explaining the two time bases (publication time vs event date).
-- e2e test speed (2026-12-10): per-step timings; `-Quick` (skips restart / ledger / re-send, unpaced) runs 41 checks in about 2:35 on the 2-hour folder, the full test 49 checks in about 4:45 (was ~5:30). A check runs every dashboard chart's own query through Superset's chart-data API (added after a chart filter with a sub-query passed the chart-count check but failed in the browser). Waits read Bronze/Silver progress from the job logs and Gold from ClickHouse; `spark-sql` only confirms; the two fixed 25-s sleeps are gone.
+- Dashboard: 14 charts plus a "how to read" note explaining the two time bases (publication time vs event date).
+- e2e test speed (2026-12-10): per-step timings; `-Quick` (skips restart / ledger / re-send, unpaced) runs 39 checks in about 2:35 on the 2-hour folder, the full test 47 checks in about 5 min (was ~5:30). A check runs every dashboard chart's own query through Superset's chart-data API (added after a chart filter with a sub-query passed the chart-count check but failed in the browser). Waits read Bronze/Silver progress from the job logs and Gold from ClickHouse; `spark-sql` only confirms; the two fixed 25-s sleeps are gone.
 - Reproducibility: README "Demo from scratch" (download → reset → infra → topics → ref seed → jobs → paced preload of days 1-9 → day 10 live) and the e2e test.
 - The stack holds only the 2-hour e2e test data. For a clean start, use README "Demo from scratch", or run `scripts/e2e_test.ps1 -Yes -Speed 3600 -TimeoutSec 3600` (it resets everything with `docker compose down -v`).
 
@@ -478,6 +478,16 @@ Rule for every Gold table: store counts, sums and article-weighted means only; s
 - Kept on purpose: G1 and G1-live side by side (final vs provisional), G2 (sliding-window demo, derivable from G1), the top-10 table (`rank`/`row_number` in Spark), G5's `material_conflict_events` (A4's conflict-weighted edges).
 - ClickHouse: table definitions trimmed plus idempotent `DROP COLUMN IF EXISTS`; existing Gold Iceberg tables need a reset and replay.
 - Verified: Spark tests 48, e2e 49/49 (G2 6,263, G3 10,659, G4 no duplicates, ClickHouse = Iceberg, 15 of 15 charts return data).
+
+## 5i. One G1, in update mode (2026-12-10)
+
+G1-live's closed windows equalled G1 row for row, so the append-mode G1 only stored the final part twice. Merged for a simpler dashboard:
+- **`gold.events_15m` is now produced in update mode** (query `gold_events_15m`, `MergeSink` upsert by window × country); `events_15m_live` and its query are gone. Append mode remains in G2, G4 and G8.
+- ClickHouse: `v_events_15m` gains `status` (provisional / final); `events_15m_live` and its view are dropped (`DROP … IF EXISTS`).
+- Dashboard: one events dataset; the separate *Live* chart is removed (14 charts). All G1 charts include the windows still filling; the Events card and the "how to read" note say so.
+- e2e: G1 = all Silver events; G1's final windows = Silver in closed windows; one row per key; ClickHouse = Iceberg. **47 checks** (39 with `-Quick`).
+- Existing stacks: the old append-mode `gold_events_15m` checkpoint and table don't fit the new query; reset and replay.
+- Verified (2-hour folder, e2e 47/47): G1 10,659 events in 591 rows; ClickHouse 376 final rows (7,215 events, = G8 valid and Silver in closed windows) + 215 provisional rows (3,444); 14 of 14 charts return data; `events_15m_live` no longer exists.
 
 ## Next step: stage 5, Gold part 2b
 

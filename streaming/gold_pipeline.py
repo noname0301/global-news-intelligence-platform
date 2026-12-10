@@ -1,5 +1,5 @@
-"""Gold streaming job: lakehouse.silver.* -> dashboard tables (windowed append queries, G1-live in
-update mode, G3 MERGE by event date).
+"""Gold streaming job: lakehouse.silver.* -> dashboard tables (update-mode G1 and G5, append-mode
+windowed G2, G4, G8, G3 MERGE by event date).
 
     spark-submit /opt/app/streaming/gold_pipeline.py                  # live: micro-batch every 10 s
     spark-submit /opt/app/streaming/gold_pipeline.py --available-now  # process the backlog, then exit
@@ -7,8 +7,7 @@ update mode, G3 MERGE by event date).
 Design: docs/transformation_plan.md section 5. One streaming query per Gold table, each with its
 own checkpoint. Implemented so far:
 
-    gold_events_15m           G1  silver.events            -> gold.events_15m
-    gold_events_15m_live      G1L silver.events            -> gold.events_15m_live (update mode, MERGE)
+    gold_events_15m           G1  silver.events            -> gold.events_15m (update mode, MERGE)
     gold_dyads_daily          G5  silver.events            -> gold.dyads_daily (update mode, MERGE)
     gold_events_hourly_sliding G2 silver.events            -> gold.events_hourly_sliding
     gold_data_quality_15m     G8  silver.events + quarantine -> gold.data_quality_15m
@@ -17,20 +16,20 @@ own checkpoint. Implemented so far:
     gold_daily_wm_1d / _7d    G4  silver.events            -> gold.daily_by_event_date_wm
 G3 and G4 are in streaming/gold_event_date.py.
 
-How rows are produced (windowed tables G1, G2, G4, G8): Spark keeps each open window's running
-aggregates in state (RocksDB) and writes a window's row once the watermark passes the window's
-end. These rows are never modified (append mode); rows arriving after their window closed are
-dropped (numRowsDroppedByWatermark). G3 instead has no watermark and updates its tables by MERGE
-(see gold_event_date.py).
+How rows are produced: Spark keeps each open window's running aggregates in state (RocksDB),
+bounded by the watermark (latest event time - 30 min for G1/G2/G5/G8).
+- Update mode (G1, G5): every micro-batch re-emits the windows whose counts changed, so the
+  dashboard sees the current 15-minute window filling up. A window's row is provisional until the
+  watermark passes its end; then it is final and its state is dropped.
+- Append mode (G2, G4, G8): a window's row is written once, when the watermark passes its end,
+  and never modified.
+In both modes rows arriving after their window closed are dropped (numRowsDroppedByWatermark).
+G3 instead has no watermark and updates its tables by MERGE (see gold_event_date.py).
 
-G1-live is G1's aggregation in update output mode: every micro-batch re-emits the windows whose
-counts changed, so the dashboard sees the current window filling up instead of waiting for the
-watermark (30 min of GDELT time) to close it. Its rows are provisional until the window closes;
-the last version of a closed window equals G1's row. Same watermark, so state is still cleaned up.
-
-Where rows go: each micro-batch is written by a foreachBatch sink (GoldSink or, for G1-live,
-MergeSink in streaming/serving.py; G3's DailyByEventDateSink in gold_event_date.py) to the Gold Iceberg table and, when
-CLICKHOUSE_HOST is set, to the ClickHouse serving copy. Both writes are retry-safe.
+Where rows go: each micro-batch is written by a foreachBatch sink (MergeSink for update mode,
+GoldSink for append mode, both in streaming/serving.py; G3's DailyByEventDateSink in
+gold_event_date.py) to the Gold Iceberg table and, when CLICKHOUSE_HOST is set, to the ClickHouse
+serving copy. Both writes are retry-safe.
 """
 from __future__ import annotations
 
@@ -246,20 +245,19 @@ def main(argv: list[str] | None = None) -> int:
         return spark.readStream.format("iceberg").load(table)
 
     queries = [
-        start_query("gold_events_15m", events_15m(stream(SILVER_EVENTS), args.watermark),
-                    f"{NAMESPACE}.events_15m", [F.days("window_start")], args, spark, serving),
+        # Update mode (open windows visible, upserted by MERGE): G1 per 15 minutes, G5 country pairs per day
+        start_update_query("gold_events_15m", events_15m(stream(SILVER_EVENTS), args.watermark),
+                           f"{NAMESPACE}.events_15m", ["window_start", "country_iso3"],
+                           [F.days("window_start")], args, spark, serving),
+        start_update_query("gold_dyads_daily", dyads_daily(stream(SILVER_EVENTS), args.watermark),
+                           f"{NAMESPACE}.dyads_daily", ["window_start", "actor1_iso3", "actor2_iso3"],
+                           [F.months("window_start")], args, spark, serving),
+        # Append mode (a window is written once, when it closes)
         start_query("gold_events_hourly_sliding", events_hourly_sliding(stream(SILVER_EVENTS), args.watermark),
                     f"{NAMESPACE}.events_hourly_sliding", [F.days("window_start")], args, spark, serving),
         start_query("gold_data_quality_15m",
                     data_quality_15m(stream(SILVER_EVENTS), stream(SILVER_QUARANTINE), args.watermark),
                     f"{NAMESPACE}.data_quality_15m", [F.days("window_start")], args, spark, serving),
-        # G1-live: G1 in update mode (open windows visible); G5: daily country pairs, same mode
-        start_update_query("gold_events_15m_live", events_15m(stream(SILVER_EVENTS), args.watermark),
-                           f"{NAMESPACE}.events_15m_live", ["window_start", "country_iso3"],
-                           [F.days("window_start")], args, spark, serving),
-        start_update_query("gold_dyads_daily", dyads_daily(stream(SILVER_EVENTS), args.watermark),
-                           f"{NAMESPACE}.dyads_daily", ["window_start", "actor1_iso3", "actor2_iso3"],
-                           [F.months("window_start")], args, spark, serving),
         *start_event_date_queries(spark, stream, args, serving),
     ]
     log.info("started %d queries (%s)", len(queries), trigger_description(args))

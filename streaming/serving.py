@@ -1,7 +1,7 @@
 """Gold sink: each Gold micro-batch goes to Iceberg (system of record) and to ClickHouse (serving).
 
-GoldSink is the foreachBatch function of every append-mode windowed Gold query (G1, G2, G4, G8);
-MergeSink upserts the update-mode queries (G1-live, G5); G3's sink (gold_event_date.py) reuses
+GoldSink is the foreachBatch function of every append-mode windowed Gold query (G2, G4, G8);
+MergeSink upserts the update-mode queries (G1, G5); G3's sink (gold_event_date.py) reuses
 iceberg_append_once and insert_served. Gold rows are computed once and
 both stores get exactly the same rows. Nothing streams *from* Gold (Kappa rule in PROGRESS.md).
 
@@ -49,7 +49,6 @@ SERVED_TABLES: dict[str, ServedTable] = {
                                                       "event_date"),
     "lakehouse.gold.top_countries_daily": ServedTable("top_countries_daily", (), "event_date"),
     "lakehouse.gold.daily_by_event_date_wm": ServedTable("daily_by_event_date_wm", ("country_iso3",), "event_date"),
-    "lakehouse.gold.events_15m_live": ServedTable("events_15m_live", ("country_iso3",), "window_start"),
     "lakehouse.gold.dyads_daily": ServedTable("dyads_daily", (), "window_start"),   # keys never NULL (filtered)
 }
 

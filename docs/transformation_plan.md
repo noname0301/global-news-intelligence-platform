@@ -1,6 +1,6 @@
 # Transformation Plan: Bronze → Silver → Gold (Events only)
 
-**Status: APPROVED 2026-12-05 (defaults D1–D9).** Implemented: Bronze (§2), reference data (§3), Silver (§4), Gold G1, G1L, G2, G3, G4, G5, G8 (§5). Next: G6 optional; G7 dropped (2026-12-10).
+**Status: APPROVED 2026-12-05 (defaults D1–D9).** Implemented: Bronze (§2), reference data (§3), Silver (§4), Gold G1, G2, G3, G4, G5, G8 (§5). Next: G6 optional; G7 dropped (2026-12-10).
 **Scope:** GDELT Events only. Mentions were dropped on 2026-12-05 to simplify the project.
 Open decisions are collected in §9.
 
@@ -193,8 +193,7 @@ This covers the **unpivot** requirement (in A6).
 
 | # | Table | Grain | Technique | Watermark / output | Write | Used by |
 |---|---|---|---|---|---|---|
-| G1 | `gold.events_15m` | 15-min window × `country_iso3` (from `action_geo_country_iso3`); one count column per QuadClass | **Tumbling window** on `dateadded_ts`: event count, conflict and late counts, Σ articles, **article-weighted tone** and **stability index** (weighted Goldstein), **conditional sums per QuadClass** (the streaming equivalent of a pivot). Only additive values and weighted means: ratios and plain means are computed in the dashboard from these (per-window shares, plain averages and mentions were dropped 2026-12-10, never read) | 30 min / **append** | append | Trends, live map |
-| G1L | `gold.events_15m_live` | same as G1 | G1's aggregation in **update** output mode: open windows are re-emitted with their running counts on every micro-batch; `foreachBatch` **MERGE** (upsert by window × country) into Iceberg, ClickHouse keeps the newest version. Added 2026-12-10 | 30 min / **update** | `MERGE` | Live chart (open windows), freshness vs finality |
+| G1 | `gold.events_15m` | 15-min window × `country_iso3` (from `action_geo_country_iso3`); one count column per QuadClass | **Tumbling window** on `dateadded_ts`: event count, conflict and late counts, Σ articles, **article-weighted tone** and **stability index** (weighted Goldstein), **conditional sums per QuadClass** (the streaming equivalent of a pivot). Only additive values and weighted means: ratios and plain means are computed in the dashboard from these (per-window shares, plain averages and mentions were dropped 2026-12-10, never read) | 30 min / **update** (since 2026-12-10; was append) | `MERGE` | All event charts: open windows included, `status` = provisional / final |
 | G2 | `gold.events_hourly_sliding` | 1-h window sliding every 15 min × country | **Sliding window** | 30 min / append | append | Smoothed trends, anomaly input |
 | G3 | `gold.daily_by_event_date` | `event_date` × country × root code | `foreachBatch`: append the batch's partial totals to `gold.daily_by_event_date_log` (once per batch id), **recompute** the touched `event_date`s from that log, `MERGE` into Gold. Idempotent, so safe on retry. Also writes `gold.top_countries_daily` using `rank()`. | none / update | `MERGE` | Late-data scenario 2 |
 | G4 | `gold.daily_by_event_date_wm` | `event_date` × country (no root code, to keep state small) | Streaming aggregation **with a watermark on `event_date`** (D6: 1 day vs 7 days) | 1 or 7 days / append | append | Late-data scenario 1, measured against G3 |
@@ -202,6 +201,8 @@ This covers the **unpivot** requirement (in A6).
 | G6 | `gold.country_alerts` | one row per alert | **Arbitrary stateful processing** (`applyInPandasWithState`) per country: keeps a rolling baseline of 15-min event counts and emits an alert when a window exceeds it (D7), with an event-time state timeout | event-time timeout / append | append | Alerts panel, Grafana |
 | ~~G7~~ | ~~`gold.sources_daily`~~ | **Dropped 2026-12-10** (out of scope). Was: 1-day window × `registered_domain` | — | — | — | `registered_domain` is now used by A2 (source as a feature) |
 | G8 | `gold.data_quality_15m` | 15-min window of `_batch_ts` × `category` (`valid` / `flag` / `quarantined` / `reason`) × `code` | **Union of streams**: `silver.events` + quarantine | 30 min / append | append | Data-quality dashboard, alerts |
+
+**G1 in update mode (2026-12-10):** G1 was built in append mode, then an update-mode copy (G1L, `gold.events_15m_live`) was added for the dashboard's open windows. Its closed windows equalled G1 exactly, so the two were merged: `gold.events_15m` is now produced in update mode and upserted by `MERGE`; the ClickHouse view's `status` column (provisional / final) carries the difference. Append mode remains in G2, G4 and G8.
 
 **Column rule (2026-12-10):** Gold tables store counts, sums and article-weighted means only. Ratios (shares) and plain means are not stored: they can't be combined across windows, days, countries or pairs, so the dashboard computes them from the counts. Applied to G1 (5 columns removed), G2 (`conflict_share`), G3 (`conflict_share`, `mentions`, `avg_goldstein`, and the log's `mentions`, `goldstein_sum`, `goldstein_n`) and G4 (keeps only `events`: it measures completeness against G3). G3 keeps `weighted_tone`, the output of the custom UDAF. The top-10 table keeps `conflict_share` and `share_of_day`: one row per (day, position), shown as is.
 
@@ -262,7 +263,7 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 | Sort-merge joins, multi-join optimisation | A6; Silver's broadcast chain (`explain()`) |
 | Partition pruning, bucketing | `days(...)` partitions; `bucket(16, global_event_id)`; A6 |
 | Caching / persistence, execution plans | A1, A6 |
-| Structured Streaming, output modes | every Silver and Gold query; **append** (G1, G2, G4, G8), **update** (G1L, G5, upserted by `MERGE`); G3 runs in append mode with a `MERGE` inside `foreachBatch` |
+| Structured Streaming, output modes | every Silver and Gold query; **append** (G2, G4, G8), **update** (G1, G5, upserted by `MERGE`); G3 runs in append mode with a `MERGE` inside `foreachBatch` |
 | Watermarks, late data | Silver deduplication; G1, G2, G4–G8; late-data scenarios 1, 2, 4, 5 |
 | State management, exactly-once | deduplication state, window state, `applyInPandasWithState` (G6); checkpoints with the Iceberg sink; idempotent `MERGE` (G3) |
 | MLlib, GraphFrames, statistics, time series | A2, A3, A4, A5, A7 |
