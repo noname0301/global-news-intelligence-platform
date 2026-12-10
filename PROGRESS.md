@@ -13,7 +13,7 @@ Last updated: 2026-12-10
 | 2 | MinIO + Iceberg REST catalog + Spark in Compose | ✅ Done |
 | 3 | Spark Bronze job (Kafka → Iceberg) | ✅ Done |
 | 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ✅ Done |
-| 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1, G2, G3, G4, G8 → ClickHouse → Superset done; G5, G6, G7 next |
+| 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1, G1-live, G2, G3, G4, G8 → ClickHouse → Superset done; G5, G7 next, G6 optional |
 | 6 | GDELT download / backfill mode (30 GB) | 🟡 Downloader done (10 days fetched, English + translated, 1,920 files); full backfill todo |
 | 7 | Advanced Spark (windows, pivots, UDFs, joins, MLlib, GraphFrames) | ⬜ Todo |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
@@ -390,9 +390,9 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 ## Current state (2026-12-10)
 
 - `data/raw`: **10 days, 2026-01-01 → 01-10, 960 batches × 2 feeds = 1,920 files** (English + translated, all as GDELT's original zips, 102.8 MB, 1,524,281 events), no GDELT gaps. The first batch, unzipped by hand for the original EDA, was replaced on 2026-12-08 by its original zip (content verified byte-identical).
-- Last e2e run (2026-12-10, after the Silver and Bronze cleanup): **41/41** on the first 2 hours of `data/raw` (16 files, both feeds, 10,659 events: 8,202 English, 2,457 translated). Gold G1 7,215 and G2 6,263 (hour-aligned) = Silver in closed windows; G3 10,659 by event date; ClickHouse = Iceberg; no unknown codes.
+- Last e2e run (2026-12-10, after adding G1-live): **45/45** on the first 2 hours of `data/raw` (16 files, both feeds, 10,659 events: 8,202 English, 2,457 translated). Gold G1 7,215 and G2 6,263 (hour-aligned) = Silver in closed windows; G3 10,659 by event date; G1-live 10,659 (open windows included); ClickHouse = Iceberg; no unknown codes.
 - **Not yet run end to end:** the full 10 days of both feeds through the current code. The last full run (2026-12-05, English only, before the translated feed was added) was 43/43 with Kafka = Bronze = Silver = 979,990 events (see 5d).
-- Dashboard: 13 charts plus a "how to read" note explaining the two time bases (publication time vs event date).
+- Dashboard: 14 charts plus a "how to read" note explaining the two time bases (publication time vs event date).
 - Reproducibility: README "Demo from scratch" (download → reset → infra → topics → ref seed → jobs → paced preload of days 1-9 → day 10 live) and the e2e test.
 - The stack holds only the 2-hour e2e test data. For a clean start, use README "Demo from scratch", or run `scripts/e2e_test.ps1 -Yes -Speed 3600 -TimeoutSec 3600` (it resets everything with `docker compose down -v`).
 
@@ -434,9 +434,26 @@ Redundancy review, then fixes:
   - 12 actor columns dropped from `silver.events` (`actor{1,2}_type2_code`, `_type3_code`, `_known_group_code`, `_ethnic_code`, `_religion1_code`, `_religion2_code`): each ≤ 2.2% populated, no labels, unused. They stay in Bronze. `silver.events` now has 83 columns. Their ref tables (`cameo_known_groups`, `cameo_ethnic`, `cameo_religions`) are no longer seeded: `lakehouse.ref` has 6 tables (was 10).
 - Verified on the first 2 hours of `data/raw` (16 files, 10,659 events): host tests 35 passed, Spark tests 45 passed, e2e 41/41 checks passed (43 before; the 2 location checks were removed). Gold is identical to the run before the removal (G1 7,215, G2 6,263, G3 10,659 events). The §4.4 unpivot query on `silver.events` returns 25,379 rows, the same as the old table.
 
+## 5e. Gold G1-live: update output mode (2026-12-10)
+
+Why: every streaming query used `append`, while the guidelines ask for *various output modes*; and the dashboard only showed a 15-minute window once the 30-minute watermark had closed it.
+
+**Built:**
+- **G1-live `gold.events_15m_live`:** G1's aggregation (`events_15m()`, same columns, same 30-minute watermark) in **update** output mode. Each micro-batch re-emits the windows whose counts changed, so open windows appear with running counts. The final version of a window equals G1's row; the watermark still closes windows and drops their state.
+- **`MergeSink`** ([streaming/serving.py](streaming/serving.py)): `foreachBatch` that **MERGEs** (upserts by `window_start` × `country_iso3`, NULL-safe) into Iceberg, then inserts into ClickHouse. An append would keep every version. Retry-safe: a retried batch sets the same values. `start_foreach` takes an `output_mode`.
+- ClickHouse `events_15m_live` (ReplacingMergeTree, newest version wins) and view `v_events_15m_live` with `status` = `final` once the watermark rule (window end ≤ latest window − 30 min) has passed, else `provisional`.
+- Superset: stacked bar chart *Live: events per 15 minutes, latest 6 hours* (final vs provisional); the "how to read" note explains it. 14 charts.
+- Tests: `MergeSink` upsert + retry + NULL key; a real update-mode stream over two micro-batches (the re-emitted key ends as one row). Spark tests 47.
+- e2e: 4 new checks (G1-live = all Silver events; its closed windows = G1; one row per key; ClickHouse = Iceberg), plus G1-live in the restart and re-send checks. **45 checks.**
+
+**Verified** (first 2 hours, 10,659 events; e2e 45/45):
+- G1-live holds all 10,659 events; G1 has 7,215 (closed windows only). G1-live's closed windows = 7,215 = G1, 376 rows in both.
+- ClickHouse: 376 `final` rows (7,215 events) + 215 `provisional` rows (3,444 events, the windows 01:15–01:45 still open). The 215 equals the state rows in Spark's progress log; state fell from 513 to 215 when the watermark moved, so update mode still cleans up state.
+- ClickHouse stored 633 versions for 591 keys: 42 windows were re-emitted with new counts and the newest version won.
+
 ## Next step: stage 5, Gold part 2b
 
-1. G5 `dyads_daily`, G7 `sources_daily`.
-2. G6 `country_alerts` (`applyInPandasWithState`).
+1. G5 `dyads_daily` (input for the A4 GraphFrames job), G7 `sources_daily` (uses the `registered_domain` UDF).
+2. Optional: G6 `country_alerts` (`applyInPandasWithState`).
 
 Each new Gold table gets an entry in `SERVED_TABLES` (`streaming/serving.py`), a table in `storage/clickhouse/schema.sql`, and charts in `superset/build_bundle.py`.

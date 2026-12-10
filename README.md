@@ -58,7 +58,7 @@ Repeating the live part requires either a reset (steps 1–5) or new days downlo
 
 ## End-to-end test
 
-`scripts/e2e_test.ps1` checks the whole chain from an empty state: files → producer → Kafka → Bronze → ref seed → Silver → Gold in MinIO → ClickHouse → Superset, then a restart, a ledger re-run and a full re-send (deduplication). 41 checks; expected counts are computed from `data/raw`. **It deletes the Kafka, MinIO, catalog, ClickHouse and Superset volumes first; `data/raw` is never touched.** It ends with PASS/FAIL (exit code 0/1) and leaves the stack running with all data loaded.
+`scripts/e2e_test.ps1` checks the whole chain from an empty state: files → producer → Kafka → Bronze → ref seed → Silver → Gold in MinIO → ClickHouse → Superset, then a restart, a ledger re-run and a full re-send (deduplication). 45 checks; expected counts are computed from `data/raw`. **It deletes the Kafka, MinIO, catalog, ClickHouse and Superset volumes first; `data/raw` is never touched.** It ends with PASS/FAIL (exit code 0/1) and leaves the stack running with all data loaded.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1                                      # asks before deleting

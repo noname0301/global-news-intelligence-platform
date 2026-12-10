@@ -194,6 +194,7 @@ This covers the **unpivot** requirement (in A6).
 | # | Table | Grain | Technique | Watermark / output | Write | Used by |
 |---|---|---|---|---|---|---|
 | G1 | `gold.events_15m` | 15-min window × `country_iso3` (from `action_geo_country_iso3`); one count column per QuadClass | **Tumbling window** on `dateadded_ts`: event count, Σ articles, avg tone, **article-weighted tone**, avg Goldstein, conflict share, **conditional sums per QuadClass** (the streaming equivalent of a pivot) | 30 min / **append** | append | Trends, live map |
+| G1L | `gold.events_15m_live` | same as G1 | G1's aggregation in **update** output mode: open windows are re-emitted with their running counts on every micro-batch; `foreachBatch` **MERGE** (upsert by window × country) into Iceberg, ClickHouse keeps the newest version. Added 2026-12-10 | 30 min / **update** | `MERGE` | Live chart (open windows), freshness vs finality |
 | G2 | `gold.events_hourly_sliding` | 1-h window sliding every 15 min × country | **Sliding window** | 30 min / append | append | Smoothed trends, anomaly input |
 | G3 | `gold.daily_by_event_date` | `event_date` × country × root code | `foreachBatch`: append the batch's partial totals to `gold.daily_by_event_date_log` (once per batch id), **recompute** the touched `event_date`s from that log, `MERGE` into Gold. Idempotent, so safe on retry. Also writes `gold.top_countries_daily` using `rank()`. | none / update | `MERGE` | Late-data scenario 2 |
 | G4 | `gold.daily_by_event_date_wm` | `event_date` × country (no root code, to keep state small) | Streaming aggregation **with a watermark on `event_date`** (D6: 1 day vs 7 days) | 1 or 7 days / append | append | Late-data scenario 1, measured against G3 |
@@ -259,7 +260,7 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 | Sort-merge joins, multi-join optimisation | A6; Silver's broadcast chain (`explain()`) |
 | Partition pruning, bucketing | `days(...)` partitions; `bucket(16, global_event_id)`; A6 |
 | Caching / persistence, execution plans | A1, A6 |
-| Structured Streaming, output modes | every Silver and Gold query; append (G1, G2, G4–G8); G3 runs in append mode with a `MERGE` inside `foreachBatch` |
+| Structured Streaming, output modes | every Silver and Gold query; **append** (G1, G2, G4, G8), **update** (G1L, upserted by `MERGE`); G3 runs in append mode with a `MERGE` inside `foreachBatch` |
 | Watermarks, late data | Silver deduplication; G1, G2, G4–G8; late-data scenarios 1, 2, 4, 5 |
 | State management, exactly-once | deduplication state, window state, `applyInPandasWithState` (G6); checkpoints with the Iceberg sink; idempotent `MERGE` (G3) |
 | MLlib, GraphFrames, statistics, time series | A2, A3, A4, A5, A7 |

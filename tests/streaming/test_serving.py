@@ -11,7 +11,7 @@ pytest.importorskip("pyspark")
 import pandas as pd  # noqa: E402
 
 from streaming.serving import (BATCH_ID_PROPERTY, QUERY_ID_PROPERTY, GoldSink,  # noqa: E402
-                               iceberg_append_once, to_rows)
+                               MergeSink, iceberg_append_once, to_rows)
 
 
 @pytest.fixture
@@ -85,3 +85,35 @@ def test_gold_start_query_uses_the_sink(spark, iceberg, tmp_path):
     q.awaitTermination()
     s = snapshots(spark, f"{iceberg}.gold.t_gold")[-1]
     assert s.get(BATCH_ID_PROPERTY) == "0" and "spark.sql.streaming.epochId" not in s
+
+
+def test_merge_sink_upserts_by_key_and_is_retry_safe(spark, iceberg):
+    table = f"{iceberg}.gold.live"
+    spark.sql(f"CREATE TABLE {table} (w STRING, c STRING, events BIGINT) USING iceberg")
+    sink = MergeSink(table, ["w", "c"], None)
+    schema = "w STRING, c STRING, events BIGINT"
+    sink(spark.createDataFrame([("00:00", "USA", 2), ("00:00", None, 1)], schema), 0)
+    batch1 = spark.createDataFrame([("00:00", "USA", 5), ("00:00", None, 3), ("00:15", "USA", 1)], schema)
+    sink(batch1, 1)
+    sink(batch1, 1)                                        # retry of the same batch: same result
+    rows = {(r.w, r.c): r.events for r in spark.table(table).collect()}
+    assert rows == {("00:00", "USA"): 5, ("00:00", None): 3, ("00:15", "USA"): 1}   # NULL key matched too
+
+
+def test_update_mode_stream_through_merge_sink(spark, iceberg, tmp_path):
+    """A real update-mode query over two micro-batches: the key changed in both batches is re-emitted
+    and must end up as one row with the latest count (an append would leave two versions)."""
+    table = f"{iceberg}.gold.live_stream"
+    spark.sql(f"CREATE TABLE {table} (k STRING, n BIGINT) USING iceberg")
+    src = tmp_path / "in"
+    src.mkdir()
+    (src / "part-0.json").write_text('{"k": "a"}\n{"k": "a"}\n{"k": "b"}\n')
+    (src / "part-1.json").write_text('{"k": "a"}\n')
+    counts = (spark.readStream.schema("k STRING").option("maxFilesPerTrigger", 1).json(str(src))
+              .groupBy("k").count().withColumnRenamed("count", "n"))
+    q = (counts.writeStream.outputMode("update").foreachBatch(MergeSink(table, ["k"], None))
+         .option("checkpointLocation", str(tmp_path / "ckpt")).trigger(availableNow=True).start())
+    q.awaitTermination()
+    assert len([p for p in q.recentProgress if p["numInputRows"] > 0]) == 2   # "a" really was re-emitted
+    assert {r.k: r.n for r in spark.table(table).collect()} == {"a": 3, "b": 1}
+    assert spark.table(table).count() == 2

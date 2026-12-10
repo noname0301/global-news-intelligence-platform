@@ -1,4 +1,5 @@
-"""Gold streaming job: lakehouse.silver.* -> dashboard tables (windowed append queries, plus G3 MERGE by event date).
+"""Gold streaming job: lakehouse.silver.* -> dashboard tables (windowed append queries, G1-live in
+update mode, G3 MERGE by event date).
 
     spark-submit /opt/app/streaming/gold_pipeline.py                  # live: micro-batch every 10 s
     spark-submit /opt/app/streaming/gold_pipeline.py --available-now  # process the backlog, then exit
@@ -7,6 +8,7 @@ Design: docs/transformation_plan.md section 5. One streaming query per Gold tabl
 own checkpoint. Implemented so far:
 
     gold_events_15m           G1  silver.events            -> gold.events_15m
+    gold_events_15m_live      G1L silver.events            -> gold.events_15m_live (update mode, MERGE)
     gold_events_hourly_sliding G2 silver.events            -> gold.events_hourly_sliding
     gold_data_quality_15m     G8  silver.events + quarantine -> gold.data_quality_15m
     gold_daily_by_event_date  G3  silver.events            -> gold.daily_by_event_date (+ _log,
@@ -20,8 +22,13 @@ end. These rows are never modified (append mode); rows arriving after their wind
 dropped (numRowsDroppedByWatermark). G3 instead has no watermark and updates its tables by MERGE
 (see gold_event_date.py).
 
-Where rows go: each micro-batch is written by a foreachBatch sink (GoldSink in streaming/serving.py;
-G3's DailyByEventDateSink in gold_event_date.py) to the Gold Iceberg table and, when
+G1-live is G1's aggregation in update output mode: every micro-batch re-emits the windows whose
+counts changed, so the dashboard sees the current window filling up instead of waiting for the
+watermark (30 min of GDELT time) to close it. Its rows are provisional until the window closes;
+the last version of a closed window equals G1's row. Same watermark, so state is still cleaned up.
+
+Where rows go: each micro-batch is written by a foreachBatch sink (GoldSink or, for G1-live,
+MergeSink in streaming/serving.py; G3's DailyByEventDateSink in gold_event_date.py) to the Gold Iceberg table and, when
 CLICKHOUSE_HOST is set, to the ClickHouse serving copy. Both writes are retry-safe.
 """
 from __future__ import annotations
@@ -38,7 +45,7 @@ from streaming.common import (ProgressLogger, add_streaming_args, await_queries,
                               trigger_description, wait_for_tables, with_trigger)
 from streaming.gold_event_date import (WATERMARKS_DAYS, DailyByEventDateSink, daily_by_event_date_wm,
                                       daily_partials, top_countries, totals_from_log)
-from streaming.serving import ClickHouseConfig, GoldSink, sync_dimensions
+from streaming.serving import ClickHouseConfig, GoldSink, MergeSink, sync_dimensions
 
 log = logging.getLogger("gold")
 
@@ -144,8 +151,9 @@ def data_quality_15m(silver: DataFrame, quarantine: DataFrame, watermark: str = 
 # Job
 # ---------------------------------------------------------------------------
 
-def start_foreach(name: str, df: DataFrame, sink, args: argparse.Namespace) -> StreamingQuery:
-    writer = (df.writeStream.outputMode("append").queryName(name)
+def start_foreach(name: str, df: DataFrame, sink, args: argparse.Namespace,
+                  output_mode: str = "append") -> StreamingQuery:
+    writer = (df.writeStream.outputMode(output_mode).queryName(name)
               .option("checkpointLocation", f"{args.checkpoint_root}/{name}")
               .foreachBatch(sink))
     return with_trigger(writer, args).start()   # not toTable(): that would replace foreachBatch with a direct Iceberg sink
@@ -156,6 +164,16 @@ def start_query(name: str, df: DataFrame, table: str, partitioned_by: list[Colum
                 serving: ClickHouseConfig | None) -> StreamingQuery:
     ensure_table(spark, table, df, partitioned_by)
     return start_foreach(name, df, GoldSink(table, serving), args)
+
+
+def start_live_query(spark: SparkSession, silver: DataFrame, args: argparse.Namespace,
+                     serving: ClickHouseConfig | None) -> StreamingQuery:
+    """G1-live: G1's aggregation in update mode, upserted (MERGE) by window and country."""
+    table = f"{NAMESPACE}.events_15m_live"
+    df = events_15m(silver, args.watermark)
+    ensure_table(spark, table, df, [F.days("window_start")])
+    return start_foreach("gold_events_15m_live", df, MergeSink(table, ["window_start", "country_iso3"], serving),
+                         args, output_mode="update")
 
 
 def start_event_date_queries(spark: SparkSession, stream, args: argparse.Namespace,
@@ -208,6 +226,7 @@ def main(argv: list[str] | None = None) -> int:
         start_query("gold_data_quality_15m",
                     data_quality_15m(stream(SILVER_EVENTS), stream(SILVER_QUARANTINE), args.watermark),
                     f"{NAMESPACE}.data_quality_15m", [F.days("window_start")], args, spark, serving),
+        start_live_query(spark, stream(SILVER_EVENTS), args, serving),
         *start_event_date_queries(spark, stream, args, serving),
     ]
     log.info("started %d queries (%s)", len(queries), trigger_description(args))

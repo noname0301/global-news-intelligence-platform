@@ -102,6 +102,33 @@ SELECT
 FROM gnip.events_15m AS e FINAL
 LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c ON c.iso3 = e.country_iso3;
 
+-- G1-live: G1's aggregation in update mode. Rows of windows that are still open are re-sent on
+-- every micro-batch with their running counts (provisional); the newest version wins, and once
+-- the watermark closes a window its last version equals G1's row.
+CREATE TABLE IF NOT EXISTS gnip.events_15m_live AS gnip.events_15m
+ENGINE = ReplacingMergeTree(_gold_processed_at)
+PARTITION BY toYYYYMM(window_start)
+ORDER BY (window_start, country_iso3);
+
+-- status: 'final' once Gold's watermark (latest event time - 30 min) has passed the window's end,
+-- the same rule that makes G1 write the window; 'provisional' while it can still change.
+-- Approximate by one micro-batch: Spark applies a new watermark from the next batch on.
+CREATE OR REPLACE VIEW gnip.v_events_15m_live AS
+SELECT
+    v.*,
+    if(v.window_end <= (SELECT max(window_start) FROM gnip.events_15m_live) - INTERVAL 30 MINUTE,
+       'final', 'provisional') AS status
+FROM
+(
+    SELECT
+        e.window_start, e.window_end, e.country_iso3,
+        if(e.country_iso3 = '', 'Unknown location', if(c.name = '', e.country_iso3, c.name)) AS country_name,
+        e.events, e.conflict_events, e.articles, e.weighted_tone,
+        e.weighted_tone * e.articles AS tone_x_articles
+    FROM gnip.events_15m_live AS e FINAL
+    LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c ON c.iso3 = e.country_iso3
+) AS v;
+
 CREATE OR REPLACE VIEW gnip.v_data_quality_15m AS
 SELECT window_start, window_end, category, code,
        if(code = '', category, concat(category, ': ', code)) AS outcome,

@@ -1,7 +1,8 @@
 """Gold sink: each Gold micro-batch goes to Iceberg (system of record) and to ClickHouse (serving).
 
-GoldSink is the foreachBatch function of every windowed Gold query (G1, G2, G4, G8); G3's sink
-(gold_event_date.py) reuses iceberg_append_once and insert_served. Gold rows are computed once and
+GoldSink is the foreachBatch function of every append-mode windowed Gold query (G1, G2, G4, G8);
+MergeSink upserts the update-mode query (G1-live); G3's sink (gold_event_date.py) reuses
+iceberg_append_once and insert_served. Gold rows are computed once and
 both stores get exactly the same rows. Nothing streams *from* Gold (Kappa rule in PROGRESS.md).
 
 Retry safety (Spark may run a micro-batch again after a failure, with the same batch id):
@@ -48,6 +49,7 @@ SERVED_TABLES: dict[str, ServedTable] = {
                                                       "event_date"),
     "lakehouse.gold.top_countries_daily": ServedTable("top_countries_daily", (), "event_date"),
     "lakehouse.gold.daily_by_event_date_wm": ServedTable("daily_by_event_date_wm", ("country_iso3",), "event_date"),
+    "lakehouse.gold.events_15m_live": ServedTable("events_15m_live", ("country_iso3",), "window_start"),
 }
 
 
@@ -189,5 +191,39 @@ class GoldSink:
                 pdf = batch_df.toPandas()
                 insert_served(self.serving, self.table, pdf)
                 log.info("%s batch %s: %d rows -> Iceberg + ClickHouse", self.table, batch_id, len(pdf))
+        finally:
+            batch_df.unpersist()
+
+
+class MergeSink:
+    """foreachBatch for update-mode queries: MERGE (upsert) into Iceberg on `keys`, then ClickHouse.
+
+    In update mode a micro-batch holds the latest values of every key that changed in it, and the
+    same key comes again in later batches while it is still open (e.g. a window before the
+    watermark closes it). An append would therefore pile up versions; MERGE keeps one row per key.
+    Retry-safe: a retried batch sets the same values again (MERGE sets, never adds), and
+    ClickHouse's ReplacingMergeTree keeps the newest version of each key."""
+
+    def __init__(self, table: str, keys: list[str], serving: ClickHouseConfig | None):
+        self.table, self.keys, self.serving = table, keys, serving
+        self.view = "merge_src_" + table.replace(".", "_")
+        if serving:
+            served(table)   # fail at start-up, not at the first batch, if the table isn't registered
+
+    def __call__(self, batch_df: DataFrame, batch_id: int) -> None:
+        batch_df = batch_df.persist()   # used for MERGE and ClickHouse: compute (and timestamp) once
+        try:
+            if batch_df.isEmpty():
+                return
+            batch_df.createOrReplaceTempView(self.view)
+            on = " AND ".join(f"t.{k} <=> s.{k}" for k in self.keys)   # <=>: keys may be NULL
+            batch_df.sparkSession.sql(f"""
+                MERGE INTO {self.table} t USING {self.view} s ON {on}
+                WHEN MATCHED THEN UPDATE SET *
+                WHEN NOT MATCHED THEN INSERT *""")
+            if self.serving:
+                pdf = batch_df.toPandas()
+                insert_served(self.serving, self.table, pdf)
+                log.info("%s batch %s: %d rows upserted -> Iceberg + ClickHouse", self.table, batch_id, len(pdf))
         finally:
             batch_df.unpersist()
