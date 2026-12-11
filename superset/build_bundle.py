@@ -288,6 +288,20 @@ DATASETS.update({
         "description": "A6 join / pruning / caching study, latest run (one row per experiment).",
         "columns": STUDY_COLUMNS, "metrics": [metric("a6_rows", "COUNT(*)", "Experiments", ",d")],
     },
+    "a2_latest": {
+        "table_name": "v_analytics_model_latest", "main_dttm_col": "run_at",
+        "description": "A2 conflict classifier (MLlib), latest run: test metrics vs the always-'no conflict' baseline.",
+        "columns": [col("run_at", "DateTime64(3, 'UTC')", True, "Run at (UTC)"), col("model", STR, label="Model"),
+                    col("train_rows", INT, label="Training events"), col("test_rows", INT, label="Test events"),
+                    col("test_from", "DateTime64(3, 'UTC')", True, "Test data from (GDELT time)"),
+                    col("conflict_share_test", "Float64", label="Conflict share (test)"),
+                    col("baseline_accuracy", "Float64", label="Baseline accuracy"),
+                    col("accuracy", "Float64", label="Accuracy"), col("auc", "Float64", label="AUC"),
+                    col("precision", "Float64", label="Precision (conflict)"),
+                    col("recall", "Float64", label="Recall (conflict)"), col("f1", "Float64", label="F1 (conflict)"),
+                    col("features", STR, label="Features")],
+        "metrics": [metric("a2_runs", "COUNT(*)", "Models", ",d")],
+    },
     "a6_pivot": {
         "table_name": "v_analytics_pivot_latest", "main_dttm_col": "run_at",
         "description": "A6 pivot: events per country x CAMEO root code, latest run.",
@@ -304,6 +318,12 @@ ANALYTICS_CHARTS = [
               ["step", "strategy", "description", "join_operators", "shuffle_exchanges", "files_read",
                "rows_out", "seconds_min"],
               [("step", True)], {"seconds_min": ".3f", "rows_out": ",d"}, row_limit=50),
+    raw_table("A2: conflict classifier (latest run)", "a2_latest",
+              ["model", "train_rows", "test_rows", "conflict_share_test", "baseline_accuracy", "accuracy", "auc",
+               "precision", "recall", "f1"],
+              [("model", True)],
+              {"train_rows": ",d", "test_rows": ",d", "conflict_share_test": ".1%", "baseline_accuracy": ".1%",
+               "accuracy": ".1%", "auc": ".3f", "precision": ".1%", "recall": ".1%", "f1": ".3f"}, row_limit=10),
     raw_table("A6: events by country and CAMEO root code (pivot, latest run)", "a6_pivot",
               ["country_name", "events", *[f"root_{c}" for c in ROOT_LABELS]],
               [("events", False)], {"events": ",d"}, row_limit=300),
@@ -312,8 +332,10 @@ CHARTS += ANALYTICS_CHARTS
 
 ANALYTICS_NOTES = {
     "a6_about": (
-        "**Spark study (analytics job A6).** Batch job, run on demand: "
-        "`docker compose run --rm spark-analytics a6`. Stop the streaming jobs first for clean timings "
+        "**Analytics (batch jobs, run on demand).** A6, the Spark study: "
+        "`docker compose run --rm spark-analytics a6`; A2, the MLlib conflict classifier: "
+        "`docker compose run --rm spark-analytics a2` (useful only if it beats the baseline, always "
+        "predicting *no conflict*). Stop the streaming jobs first for clean timings "
         "(`docker compose stop spark-bronze spark-silver spark-gold`). **Empty until A6 has run**; then "
         "the tables show the latest run. Every run is kept in ClickHouse, to compare data volumes: "
         "`SELECT run_at, events_rows, experiment, seconds_min FROM gnip.v_analytics_join_runs`. "
@@ -326,6 +348,7 @@ ANALYTICS_NOTES = {
 ANALYTICS_LAYOUT = [
     [("note:a6_about", 12, 14)],
     [("A6: join strategies, pruning and caching (latest run)", 12, 60)],
+    [("A2: conflict classifier (latest run)", 12, 22)],
     [("A6: events by country and CAMEO root code (pivot, latest run)", 12, 60)],
 ]
 
@@ -357,7 +380,7 @@ LAYOUT = [
 DASHBOARDS = [
     {"key": "overview", "title": "GDELT global news: live overview", "slug": "gnip-overview",
      "layout": LAYOUT, "notes": NOTES, "refresh": 10},   # live demo: Gold emits a window per 15 GDELT minutes
-    {"key": "analytics", "title": "GNIP analytics: Spark study (A6)", "slug": "gnip-analytics",
+    {"key": "analytics", "title": "GNIP analytics: Spark study (A6) and conflict classifier (A2)", "slug": "gnip-analytics",
      "layout": ANALYTICS_LAYOUT, "notes": ANALYTICS_NOTES, "refresh": 0},   # batch results: no auto-refresh
 ]
 

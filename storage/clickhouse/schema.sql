@@ -343,3 +343,30 @@ SELECT
 FROM gnip.analytics_country_root_pivot AS p FINAL
 LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c ON c.iso3 = p.country_iso3
 WHERE p.run_id = (SELECT argMax(run_id, run_at) FROM gnip.analytics_country_root_pivot);
+
+-- A2 (analytics/a2_conflict_classifier.py): MLlib conflict classifier, one row per run (and model).
+CREATE TABLE IF NOT EXISTS gnip.analytics_model_metrics
+(
+    run_id              String,
+    run_at              DateTime64(3, 'UTC'),
+    model               LowCardinality(String),
+    features            String,
+    train_rows          Int64,
+    test_rows           Int64,
+    test_from           DateTime64(3, 'UTC'),
+    conflict_share_test Float64,
+    baseline_accuracy   Float64,
+    accuracy            Float64,
+    auc                 Float64,
+    precision           Float64,
+    recall              Float64,
+    f1                  Float64,
+    seconds_train       Float64
+)
+ENGINE = ReplacingMergeTree
+ORDER BY (run_id, model);
+
+CREATE OR REPLACE VIEW gnip.v_analytics_model_latest AS
+SELECT *
+FROM gnip.analytics_model_metrics FINAL
+WHERE run_id = (SELECT argMax(run_id, run_at) FROM gnip.analytics_model_metrics);

@@ -2,6 +2,7 @@
 
     docker compose run --rm spark-analytics a6            # join, pivot and plan study
     docker compose run --rm spark-analytics a6 --repeat 3
+    docker compose run --rm spark-analytics a2            # MLlib conflict classifier
 
 Analytics jobs read the Silver / Gold / ref Iceberg tables and write lakehouse.analytics.*.
 They are downstream only (Kappa rule 6): nothing they write feeds the dashboard's event counts.
@@ -14,6 +15,7 @@ import sys
 
 JOBS = {
     "a6": "analytics.a6_join_study",
+    "a2": "analytics.a2_conflict_classifier",
 }
 
 

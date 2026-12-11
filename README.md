@@ -86,6 +86,7 @@ For transformation changes, the Spark unit tests are faster still: one file take
 | Re-import the dashboard after editing `superset/build_bundle.py` (overwrites UI-only changes) | `docker compose restart superset` |
 | Recovery: copy Gold Iceberg → ClickHouse (e.g. after losing its volume; safe to re-run) | `docker compose run --rm spark-serving-reload` |
 | Analytics A6: pivot, unpivot, join strategies, partition pruning, caching → `lakehouse.analytics.*` and the Superset dashboard *GNIP analytics: Spark study (A6)* (http://127.0.0.1:8088/superset/dashboard/gnip-analytics/; empty until A6 has run). Stop the streaming jobs first for clean timings: `docker compose stop spark-bronze spark-silver spark-gold` | `docker compose run --rm spark-analytics a6` |
+| Analytics A2: MLlib conflict classifier (logistic regression, trained on the earlier 80% of the data, tested on the rest) → `lakehouse.analytics.model_metrics` and the analytics dashboard | `docker compose run --rm spark-analytics a2` |
 | Spark ↔ Iceberg ↔ MinIO ↔ Kafka connectivity check | `docker exec gnip-spark-master /opt/spark/bin/spark-submit /opt/app/streaming/jobs/smoke_test.py --cleanup` |
 | Spark transformation tests (inside the Spark image) | `docker compose run --rm --no-deps spark-master python3 -m pytest -q /opt/app/tests/streaming` |
 

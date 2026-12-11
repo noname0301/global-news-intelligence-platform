@@ -47,12 +47,12 @@ from pyspark.sql import DataFrame, Observation, SparkSession, functions as F
 from pyspark.sql.types import (ArrayType, DoubleType, IntegerType, LongType, StringType, StructField,
                                StructType, TimestampType)
 
-from streaming.common import TABLE_PROPERTIES, setup_logging
+from analytics.common import NAMESPACE, write_table
+from streaming.common import setup_logging
 from streaming.serving import ClickHouseConfig, insert
 
 log = logging.getLogger("a6")
 
-NAMESPACE = "lakehouse.analytics"
 SILVER_EVENTS = "lakehouse.silver.events"
 G3_DAILY = "lakehouse.gold.daily_by_event_date"
 ISO_COUNTRIES = "lakehouse.ref.iso_countries"
@@ -182,20 +182,6 @@ class Study:
                  name, strategy, rows, row["seconds_min"], row["join_operators"], row["shuffle_exchanges"],
                  row["broadcast_exchanges"], row["cached_scans"])
         return row
-
-
-def write_table(spark: SparkSession, df: DataFrame, table: str, partitioned_by=None, replace: bool = True) -> None:
-    writer = df.writeTo(table).using("iceberg")
-    if partitioned_by:
-        writer = writer.partitionedBy(*partitioned_by)
-    for k, v in TABLE_PROPERTIES.items():
-        writer = writer.tableProperty(k, v)
-    if replace:
-        writer.createOrReplace()
-    elif spark.catalog.tableExists(table):
-        df.writeTo(table).append()
-    else:
-        writer.create()
 
 
 def files_for_day(spark: SparkSession, day) -> tuple[int, int]:

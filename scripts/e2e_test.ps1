@@ -367,12 +367,12 @@ try {
     $broken = @(Get-BrokenCharts @($charts.result) $h2 $ss)
     Test-Check 'superset charts return data' ($broken.Count -eq 0 -and @($charts.result).Count -gt 0) `
         "$(@($charts.result).Count - $broken.Count) of $(@($charts.result).Count) charts OK$(if ($broken) { '; failing: ' + ($broken -join ' | ') })"
-    # Analytics dashboard (batch job A6): the e2e test never runs A6, so its tables are empty here.
-    # Its charts must still load (empty result, no error), which is the "A6 hasn't run yet" case.
+    # Analytics dashboard (batch jobs A6, A2): the e2e test never runs them, so its tables are empty here.
+    # Its charts must still load (empty result, no error): the "analytics haven't run yet" case.
     $aDash = Invoke-RestMethod -Uri 'http://127.0.0.1:8088/api/v1/dashboard/gnip-analytics' -Headers $h
     $aCharts = Invoke-RestMethod -Uri 'http://127.0.0.1:8088/api/v1/dashboard/gnip-analytics/charts' -Headers $h
     $aBroken = @(Get-BrokenCharts @($aCharts.result) $h2 $ss)
-    Test-Check 'superset analytics dashboard loads (A6 not run)' ($aDash.result.slug -eq 'gnip-analytics' -and @($aCharts.result).Count -eq 2 -and $aBroken.Count -eq 0) `
+    Test-Check 'superset analytics dashboard loads (analytics not run)' ($aDash.result.slug -eq 'gnip-analytics' -and @($aCharts.result).Count -eq 3 -and $aBroken.Count -eq 0) `
         "$(@($aCharts.result).Count) charts, $(@($aCharts.result).Count - $aBroken.Count) load$(if ($aBroken) { '; failing: ' + ($aBroken -join ' | ') })"
 } catch { Test-Check 'superset' $false $_.Exception.Message }
 

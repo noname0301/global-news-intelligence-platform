@@ -302,7 +302,7 @@ A short watermark gives results early but drops late reports; a longer one keeps
   - the top country pairs (who acts on whom);
   - data quality: valid vs quarantined rows, flags and reasons;
   - late data: totals by event date with and without watermarks, and the top 10 countries per event date.
-- **A separate analytics dashboard**, *GNIP analytics: Spark study (A6)*, shows the batch job A6's results: the join-strategy, pruning and caching experiments of the latest run, and the country × CAMEO root code pivot. Every run is kept in ClickHouse, so runs on different data volumes can be compared with one query. A6 copies its results to ClickHouse at the end of each run, keyed by run ID, so a re-run adds a run and the views show the newest; before A6 has run, the charts are empty rather than broken. It is kept apart from the main dashboard because batch results never feed the live event counts (Kappa rule 6).
+- **A separate analytics dashboard**, *GNIP analytics: Spark study (A6) and conflict classifier (A2)*, shows the batch jobs' results: the A2 classifier's test metrics against its baseline, and from A6 the join-strategy, pruning and caching experiments of the latest run, and the country × CAMEO root code pivot. Every run is kept in ClickHouse, so runs on different data volumes can be compared with one query. A6 copies its results to ClickHouse at the end of each run, keyed by run ID, so a re-run adds a run and the views show the newest; before A6 has run, the charts are empty rather than broken. It is kept apart from the main dashboard because batch results never feed the live event counts (Kappa rule 6).
 
 ---
 
@@ -331,7 +331,8 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 | Structured Streaming, output modes | Append (G2, G4, G8), update (G1, G5) |
 | Watermarking, late data | Silver deduplication; Gold windows; G3 vs G4 |
 | State management, exactly-once | RocksDB state stores; checkpoints; idempotent sinks |
-| MLlib, GraphFrames | Planned: A2 (classifier), A4 (country graph from G5) |
+| MLlib | A2: MLlib pipeline (indexers, one-hot encoding, logistic regression) predicting conflict from event context, time-based split, compared with a baseline |
+| GraphFrames | Planned: A4 (country graph from G5) |
 
 ---
 
@@ -342,7 +343,7 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 **Next:**
 1. Run the full 10 days of both feeds through the current code (the last full run, before several simplifications, was on the English feed only: 979,990 events, all checks passed).
 2. Download and backfill about 16 months of data to reach 30 GB.
-3. Batch analytics: A6 is built (its report numbers need the 10-day run); A2 (MLlib) and A4 (GraphFrames) remain.
+3. Batch analytics: A6 and A2 are built (their report numbers need the 10-day run); A4 (GraphFrames) remains.
 4. Kubernetes deployment (Minikube), with Apache Polaris as the catalog.
 5. Monitoring with Prometheus and Grafana.
 

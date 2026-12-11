@@ -15,7 +15,7 @@ Last updated: 2026-12-10
 | 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ✅ Done |
 | 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1 (update mode), G2, G3, G4, G5, G8 → ClickHouse → Superset done; G6 optional, G7 dropped |
 | 6 | GDELT download / backfill mode (30 GB) | 🟡 Downloader done (10 days fetched, English + translated, 1,920 files); full backfill todo |
-| 7 | Advanced Spark: analytics jobs A6 (pivot/unpivot, joins, plans), A2 (MLlib), A4 (GraphFrames) | 🟡 A6 done; A2, A4 next (A1, A3, A5, A8 dropped 2026-12-10; A7 dropped 2026-12-11) |
+| 7 | Advanced Spark: analytics jobs A6 (pivot/unpivot, joins, plans), A2 (MLlib), A4 (GraphFrames) | 🟡 A6, A2 done; A4 next (A1, A3, A5, A8 dropped 2026-12-10; A7 dropped 2026-12-11) |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
 | 9 | Monitoring (Prometheus + Grafana), tests, performance | ⬜ Todo |
 | 10 | Demo replay, live producer controls, reprocessing demo (Kappa rule 4) and report | ⬜ Todo |
@@ -510,9 +510,23 @@ G1-live's closed windows equalled G1 row for row, so the append-mode G1 only sto
 - **Dashboard trimmed to what it needs (2026-12-11):** the latest-run table shows #, strategy, what it shows, join operators, shuffles, files read ("16 of 160", pruning rows only), rows out, seconds. Dropped from it: the experiment code name (repeats the strategy), broadcasts (visible as `BroadcastHashJoin`), cached scans (the description and timing show it), and the pivot's continent. The `cache_build` step is no longer recorded (a preparation, not a comparison): **9 experiments**. Everything stays in `join_study` (Iceberg) and the ClickHouse table, including the full plans.
 - Finding: on small data Spark broadcast the 25k-row locations table in the multi-join (it was under the 10 MB threshold), so the plan depended on data size; hence the `merge` hint.
 
+## 7b. Analytics A2: MLlib conflict classifier (done, 2026-12-11)
+
+**Built:** [analytics/a2_conflict_classifier.py](analytics/a2_conflict_classifier.py), `docker compose run --rm spark-analytics a2`.
+- Question: does an event's context (actor types and countries, action country, feed, news outlet, tone, coverage) predict whether it is a conflict (QuadClass 3-4)?
+- MLlib `Pipeline`: `StringIndexer` (unseen test values kept) → `OneHotEncoder` → `VectorAssembler` → `LogisticRegression`.
+- **No label leakage:** `is_conflict` comes from QuadClass, which comes from the event code, so event codes, QuadClass, `is_material`, labels and the **Goldstein score** (fixed per event code) are not features (a test checks the feature list).
+- **Time split, not random:** train on the earliest 80% of publication time, test on the rest (one article yields ~3.5 events sharing tone and source; a random split would leak them across). The cut time belongs to the training side; a test caught `>=` putting two of four batches into the test set.
+- Source: the top 200 `registered_domain` values of the training data (the Silver UDF's first consumer), the rest "other"; article counts as `log(1 + n)`.
+- Compared with the **baseline** of always predicting "no conflict". The model is not saved (nothing uses it).
+- Output: `lakehouse.analytics.model_metrics` (appended per run) + ClickHouse `analytics_model_metrics` and view `v_analytics_model_latest`; a third table on the analytics dashboard (renamed *Spark study (A6) and conflict classifier (A2)*). `write_table` moved to [analytics/common.py](analytics/common.py) for A2 and A6.
+- Tests: 5 Spark tests (no leakage, missing values, time split, domain buckets, a real fit + evaluation). Spark tests 58. e2e: the analytics dashboard now has 3 tables, still loading empty on fresh volumes (40/40 with `-Quick`).
+
+**Result on the 2-hour sample** (train 9,827 events, test 832 = the last batch; reproducible): accuracy **79.0% vs 78.4% baseline**, AUC **0.690**, conflict precision 52.6%, recall 28.3%, F1 0.368. Context without the event type carries some signal (AUC well above 0.5) but barely beats the baseline on accuracy. Retrain on the 10 days for the report's numbers.
+
 ## Next steps
 
-1. Run the full 10 days of both feeds through the pipeline, then A6 on that data (report numbers).
-2. Analytics A2 (MLlib classifier, uses `registered_domain`) and A4 (GraphFrames on G5; needs GraphFrames in the Spark image).
+1. Run the full 10 days of both feeds through the pipeline, then A6 and A2 on that data (report numbers).
+2. Analytics A4 (GraphFrames on G5; needs GraphFrames in the Spark image). A2 is done (7b).
 3. 30 GB backfill, Kubernetes, monitoring.
 4. Optional: G6 `country_alerts` (`applyInPandasWithState`).
