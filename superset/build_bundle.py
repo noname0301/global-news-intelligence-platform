@@ -266,6 +266,9 @@ CHARTS += [
      "viz_type": "echarts_timeseries_bar", "params": {
         "x_axis": "country_name", "metrics": ["tone_weighted"], "groupby": [],
         "adhoc_filters": [KNOWN_COUNTRY, MIN_EVENTS], "time_range": "No filter",
+        # The SQL ORDER BY + LIMIT come from the sort metric and order_desc (default: descending, which
+        # fetched the 15 MOST positive); x_axis_sort only orders the bars in the browser.
+        "timeseries_limit_metric": "tone_weighted", "series_limit_metric": "tone_weighted", "order_desc": False,
         "x_axis_sort": "tone_weighted", "x_axis_sort_asc": True, "row_limit": 15,
         "orientation": "vertical", "xAxisLabelRotation": 45, "y_axis_format": ".2f", "show_legend": False,
         "show_value": True,
