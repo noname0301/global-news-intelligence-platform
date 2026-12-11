@@ -85,6 +85,7 @@ For transformation changes, the Spark unit tests are faster still: one file take
 | Query ClickHouse | `docker exec gnip-clickhouse clickhouse client --user gnip_admin --password <CLICKHOUSE_ADMIN_PASSWORD> -q "SELECT ..."` |
 | Re-import the dashboard after editing `superset/build_bundle.py` (overwrites UI-only changes) | `docker compose restart superset` |
 | Recovery: copy Gold Iceberg → ClickHouse (e.g. after losing its volume; safe to re-run) | `docker compose run --rm spark-serving-reload` |
+| Analytics A6: pivot, unpivot, join strategies, partition pruning, caching → `lakehouse.analytics.*` (stop the streaming jobs first for clean timings: `docker compose stop spark-bronze spark-silver spark-gold`) | `docker compose run --rm spark-analytics a6` |
 | Spark ↔ Iceberg ↔ MinIO ↔ Kafka connectivity check | `docker exec gnip-spark-master /opt/spark/bin/spark-submit /opt/app/streaming/jobs/smoke_test.py --cleanup` |
 | Spark transformation tests (inside the Spark image) | `docker compose run --rm --no-deps spark-master python3 -m pytest -q /opt/app/tests/streaming` |
 

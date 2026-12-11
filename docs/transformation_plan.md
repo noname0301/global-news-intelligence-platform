@@ -240,7 +240,7 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 
 | Job | Technique (course requirement) | Input | Output |
 |---|---|---|---|
-| A6 Join, pivot and plan study | **`pivot`** (country × CAMEO root code) and **unpivot** (`stack` of the 3 location groups, §4.4, written as a scratch table with `bucket(16, global_event_id)`); **sort-merge vs broadcast vs bucketed join** of `silver.events` ⋈ that unpivot; **partition pruning**; **cache/persist**; `explain()` plans and timings | Silver, G3 | report material |
+| A6 Join, pivot and plan study (**built 2026-12-11**, [analytics/a6_join_study.py](../analytics/a6_join_study.py)) | **`pivot`** (country × CAMEO root code) and **unpivot** (`stack` of the 3 location groups, §4.4, written as a scratch table with `bucket(16, global_event_id)`); **sort-merge vs broadcast vs bucketed join** of `silver.events` ⋈ that unpivot; **partition pruning**; **cache/persist**; `explain()` plans and timings | Silver, G3 | report material |
 | A2 Conflict classifier | **MLlib** pipeline (indexers, encoder, assembler, LogisticRegression / RandomForest) predicting `is_conflict` from actor types, countries, source (`registered_domain`, the Silver UDF; top-N + "other") and tone; metrics. Event code and QuadClass are **not** features (they define `is_conflict`) | `silver.events` | `analytics.model_metrics` + saved model |
 | A4 Country relations graph | **GraphFrames**: PageRank, connected components, conflict-weighted edges (needs the GraphFrames package in the Spark image) | G5 | `analytics.country_graph_*` |
 
@@ -257,7 +257,7 @@ G1 is in update mode: analytics read only its **final** windows (`window_end` �
 | Requirement (guidelines) | Where |
 |---|---|
 | Window functions, advanced aggregations | G1, G2 (time windows); G3 `foreachBatch` (`rank`, `row_number`, windowed share) |
-| Pivot / unpivot | A6 (`pivot` and `stack` unpivot, §4.4, planned); G1 (conditional sums, the streaming stand-in for pivot) |
+| Pivot / unpivot | A6 (`pivot` → `analytics.country_root_pivot`, `stack` unpivot → `analytics.event_locations`); G1 (conditional sums, the streaming stand-in for pivot) |
 | Custom aggregation functions | Weighted-tone pandas UDAF `weighted_mean` (implemented in G3) |
 | Multi-stage transformations, chaining, UDFs | Silver §4.1; `registered_domain` pandas UDF |
 | Broadcast joins | Silver ⋈ `ref.*` (11 broadcast joins on 5 tables) |

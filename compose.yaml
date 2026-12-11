@@ -33,6 +33,7 @@ x-spark-common: &spark-common
   environment: *spark-env
   volumes:
     - ./streaming:/opt/app/streaming:ro
+    - ./analytics:/opt/app/analytics:ro
     - ./tests:/opt/app/tests:ro
     - ./data/lookups:/opt/app/data/lookups:ro
 
@@ -217,6 +218,24 @@ services:
     profiles: ["jobs"]          # not started by a plain `docker compose up`
     command: ["/opt/spark/bin/spark-submit", "--conf", "spark.cores.max=1",
               "/opt/app/streaming/ref_seed.py"]
+    depends_on:
+      spark-worker:
+        condition: service_started
+      iceberg-rest:
+        condition: service_healthy
+
+  # Batch analytics jobs (downstream only, Kappa rule 6): the job name is the argument, e.g.
+  #   docker compose run --rm spark-analytics a6
+  # For meaningful timings stop the streaming jobs first (they share the worker's cores):
+  #   docker compose stop spark-bronze spark-silver spark-gold
+  spark-analytics:
+    <<: *spark-common
+    container_name: gnip-spark-analytics
+    hostname: spark-analytics
+    profiles: ["jobs"]
+    # entrypoint, not command: `docker compose run ... a6` appends the job name to it
+    entrypoint: ["/opt/entrypoint.sh", "/opt/spark/bin/spark-submit", "--conf", "spark.cores.max=4",
+                 "/opt/app/analytics/run.py"]
     depends_on:
       spark-worker:
         condition: service_started

@@ -320,13 +320,13 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 | Requirement | Where |
 |---|---|
 | Window functions, advanced aggregations | G1, G2 time windows; `rank`, `row_number`, windowed share in G3 |
-| Pivot / unpivot | Conditional sums in G1 (streaming); `pivot` and `stack` unpivot planned in the analytics job A6 |
+| Pivot / unpivot | Conditional sums in G1 (streaming); `pivot` and `stack` unpivot in the analytics job A6 |
 | Custom aggregation functions | Weighted-tone pandas UDAF in G3 |
 | Multi-stage transformations, chaining, custom UDFs | Silver; `registered_domain` pandas UDF |
 | Broadcast joins, multi-join | 11 broadcast joins in Silver |
-| Sort-merge joins | Planned in A6 |
-| Partition pruning, bucketing | Day/month partitions; `bucket(16, global_event_id)` in Silver; demonstration planned in A6 |
-| Caching, execution plans | Cached reference tables; `persist` in the sinks; `explain()` study planned in A6 |
+| Sort-merge joins | A6: sort-merge vs broadcast vs storage-partitioned (bucketed) join, with plans |
+| Partition pruning, bucketing | Day/month partitions; `bucket(16, global_event_id)` in Silver; A6 measures files pruned and a join without shuffle on the shared layout |
+| Caching, execution plans | Cached reference tables; `persist` in the sinks; A6 records executed plans and a cached vs uncached run |
 | Structured Streaming, output modes | Append (G2, G4, G8), update (G1, G5) |
 | Watermarking, late data | Silver deduplication; Gold windows; G3 vs G4 |
 | State management, exactly-once | RocksDB state stores; checkpoints; idempotent sinks |
@@ -341,7 +341,7 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 **Next:**
 1. Run the full 10 days of both feeds through the current code (the last full run, before several simplifications, was on the English feed only: 979,990 events, all checks passed).
 2. Download and backfill about 16 months of data to reach 30 GB.
-3. Batch analytics: A6 (pivot/unpivot, join strategies, plans), A2 (MLlib), A4 (GraphFrames).
+3. Batch analytics: A6 is built (its report numbers need the 10-day run); A2 (MLlib) and A4 (GraphFrames) remain.
 4. Kubernetes deployment (Minikube), with Apache Polaris as the catalog.
 5. Monitoring with Prometheus and Grafana.
 

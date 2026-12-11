@@ -15,7 +15,7 @@ Last updated: 2026-12-10
 | 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ✅ Done |
 | 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1 (update mode), G2, G3, G4, G5, G8 → ClickHouse → Superset done; G6 optional, G7 dropped |
 | 6 | GDELT download / backfill mode (30 GB) | 🟡 Downloader done (10 days fetched, English + translated, 1,920 files); full backfill todo |
-| 7 | Advanced Spark: analytics jobs A6 (pivot/unpivot, joins, plans), A2 (MLlib), A4 (GraphFrames) | ⬜ Todo (A1, A3, A5, A8 dropped 2026-12-10; A7 dropped 2026-12-11) |
+| 7 | Advanced Spark: analytics jobs A6 (pivot/unpivot, joins, plans), A2 (MLlib), A4 (GraphFrames) | 🟡 A6 done; A2, A4 next (A1, A3, A5, A8 dropped 2026-12-10; A7 dropped 2026-12-11) |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
 | 9 | Monitoring (Prometheus + Grafana), tests, performance | ⬜ Todo |
 | 10 | Demo replay, live producer controls, reprocessing demo (Kappa rule 4) and report | ⬜ Todo |
@@ -490,9 +490,24 @@ G1-live's closed windows equalled G1 row for row, so the append-mode G1 only sto
 - The `status` label is exact, not approximate: the newest window in the table carries the latest event time, and from the next micro-batch on Spark rejects rows older than that minus 30 min, so a `final` window can't change (Spark only frees its state one batch later, which isn't visible). The Gold job's `--watermark` option was removed so the 30 minutes live in one constant (`WATERMARK`), repeated only in the view.
 - Verified (2-hour folder, e2e 47/47): G1 10,659 events in 591 rows; ClickHouse 376 final rows (7,215 events, = G8 valid and Silver in closed windows) + 215 provisional rows (3,444); 14 of 14 charts return data; `events_15m_live` no longer exists.
 
-## Next step: stage 5, Gold part 2b
+## 7a. Analytics A6: join, pivot and plan study (done, 2026-12-11)
 
-1. ~~G5~~ done (5g). G7 `sources_daily` is dropped; the `registered_domain` UDF's planned consumer is the A2 MLlib job (source as a feature).
-2. Optional: G6 `country_alerts` (`applyInPandasWithState`).
+**Built:**
+- [analytics/a6_join_study.py](analytics/a6_join_study.py), run through [analytics/run.py](analytics/run.py) and the new Compose service `spark-analytics` (profile `jobs`, 4 cores max): `docker compose run --rm spark-analytics a6 [--repeat N]`. The `analytics/` folder is mounted read-only into the Spark containers.
+- Outputs in `lakehouse.analytics`:
+  - `country_root_pivot`: **`pivot`** of G3's totals, one row per country, one column per CAMEO root code (`root_01` … `root_20`) plus `events`.
+  - `event_locations`: **unpivot** (`stack`) of Silver's 3 location groups, written with `silver.events`' layout (`days(dateadded_ts)` + `bucket(16, global_event_id)`).
+  - `join_study`: one row per experiment and run (appended): strategy, join operators, shuffles, broadcasts, cached scans, files planned / total, rows, durations, executed plan.
+- Experiments: broadcast vs sort-merge on an unbalanced join (locations × countries); sort-merge vs **storage-partitioned join** (Iceberg's bucketed join) on events × locations, joined on `(global_event_id, dateadded_ts)` so the keys cover both partition transforms; a multi-join (one partitioned join + two broadcasts; `merge` hint so the plan doesn't change with data size); **partition pruning** (all days vs one day, files from the `.files` metadata table); **caching** (the same aggregation without cache, cache build, cached).
+- AQE is off during the study, so the recorded plan is the executed plan; each experiment runs with a `noop` write and counts rows with an `Observation` (no extra pass).
+- Tests: 4 Spark tests (pivot, unpivot, plan parsing, and a storage-partitioned join on a local Iceberg catalog: **0 shuffles with the settings, 2 without**). Spark tests 52.
 
-Each new Gold table gets an entry in `SERVED_TABLES` (`streaming/serving.py`), a table in `storage/clickhouse/schema.sql`, and charts in `superset/build_bundle.py`.
+**Verified on the 2-hour sample** (10,659 events, 25,379 locations): broadcast join 0 shuffles / 1 broadcast; sort-merge 2 shuffles; storage-partitioned join **0 shuffles**, same 25,379 rows; multi-join `SortMergeJoin` without shuffle + 2 `BroadcastHashJoin`; cached aggregation reads `InMemoryTableScan` (0.10–0.16 s vs 0.19–0.40 s). Pruning shows 16 of 16 files because the sample is one day. Timings at this size are dominated by overhead: **run A6 on the 10-day data (and the backfill), with the streaming jobs stopped, for the report's numbers.**
+- Finding: on small data Spark broadcast the 25k-row locations table in the multi-join (it was under the 10 MB threshold), so the plan depended on data size; hence the `merge` hint.
+
+## Next steps
+
+1. Run the full 10 days of both feeds through the pipeline, then A6 on that data (report numbers).
+2. Analytics A2 (MLlib classifier, uses `registered_domain`) and A4 (GraphFrames on G5; needs GraphFrames in the Spark image).
+3. 30 GB backfill, Kubernetes, monitoring.
+4. Optional: G6 `country_alerts` (`applyInPandasWithState`).
