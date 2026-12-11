@@ -330,7 +330,7 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 | Structured Streaming, output modes | Append (G2, G4, G8), update (G1, G5) |
 | Watermarking, late data | Silver deduplication; Gold windows; G3 vs G4 |
 | State management, exactly-once | RocksDB state stores; checkpoints; idempotent sinks |
-| MLlib, GraphFrames, statistics | Planned: A2 (classifier), A4 (country graph from G5), A7 (statistics, time series) |
+| MLlib, GraphFrames | Planned: A2 (classifier), A4 (country graph from G5) |
 
 ---
 
@@ -341,7 +341,7 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 **Next:**
 1. Run the full 10 days of both feeds through the current code (the last full run, before several simplifications, was on the English feed only: 979,990 events, all checks passed).
 2. Download and backfill about 16 months of data to reach 30 GB.
-3. Batch analytics: A6 (pivot/unpivot, join strategies, plans), A2 (MLlib), A4 (GraphFrames), A7 (statistics).
+3. Batch analytics: A6 (pivot/unpivot, join strategies, plans), A2 (MLlib), A4 (GraphFrames).
 4. Kubernetes deployment (Minikube), with Apache Polaris as the catalog.
 5. Monitoring with Prometheus and Grafana.
 

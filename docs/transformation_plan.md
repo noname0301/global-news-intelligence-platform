@@ -243,11 +243,10 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 | A6 Join, pivot and plan study | **`pivot`** (country × CAMEO root code) and **unpivot** (`stack` of the 3 location groups, §4.4, written as a scratch table with `bucket(16, global_event_id)`); **sort-merge vs broadcast vs bucketed join** of `silver.events` ⋈ that unpivot; **partition pruning**; **cache/persist**; `explain()` plans and timings | Silver, G3 | report material |
 | A2 Conflict classifier | **MLlib** pipeline (indexers, encoder, assembler, LogisticRegression / RandomForest) predicting `is_conflict` from actor types, countries, source (`registered_domain`, the Silver UDF; top-N + "other") and tone; metrics. Event code and QuadClass are **not** features (they define `is_conflict`) | `silver.events` | `analytics.model_metrics` + saved model |
 | A4 Country relations graph | **GraphFrames**: PageRank, connected components, conflict-weighted edges (needs the GraphFrames package in the Spark image) | G5 | `analytics.country_graph_*` |
-| A7 Statistics / time series | correlations (e.g. tone vs Goldstein), per-country **z-score anomalies**, **`lag` and rolling 7-day windows**, seasonality | G2, G3 | `analytics.anomalies` |
 
 G1 is in update mode: analytics read only its **final** windows (`window_end` ≤ newest window − 30 min), or the event-date tables.
 
-**Dropped 2026-12-10:** A1 Country profiles (its `pivot` moved to A6, its `lag` / rolling windows to A7), A3 Country clusters (MLlib already covered by A2), A5 Actor network (GraphFrames already covered by A4; actor names are noisy), A8 Table maintenance (not a course requirement; see the note below).
+**Dropped 2026-12-10:** A1 Country profiles (its `pivot` moved to A6), A3 Country clusters (MLlib already covered by A2), A5 Actor network (GraphFrames already covered by A4; actor names are noisy), A7 Statistics / time series (dropped 2026-12-11: window functions are already covered by Gold; *statistics / time series* is listed under Advanced Analytics with MLlib and GraphFrames, which A2 and A4 cover), A8 Table maintenance (not a course requirement; see the note below).
 
 **Known limitation, no maintenance job:** every micro-batch commits an Iceberg snapshot (wall-clock driven), and the MERGE tables (G1, G5, G3) leave the files they replace on disk until snapshots expire; Iceberg never expires them by itself. Fine for the short, regularly reset runs of this project. For the 30 GB backfill, use few large micro-batches (unpaced or high `--speed`). If disk runs low, expire by hand from `spark-sql`: `CALL lakehouse.system.expire_snapshots(table => '<ns.table>', older_than => TIMESTAMP '<...>', retain_last => 100)`, never past what Silver / Gold have already read (they read Bronze / Silver by snapshot). Report material for the Data Storage and Fault Tolerance lessons.
 
@@ -257,7 +256,7 @@ G1 is in update mode: analytics read only its **final** windows (`window_end` �
 
 | Requirement (guidelines) | Where |
 |---|---|
-| Window functions, advanced aggregations | G1, G2 (time windows); G3 `foreachBatch` (`rank`, `row_number`, windowed share); A7 (`lag`, rolling 7-day, planned) |
+| Window functions, advanced aggregations | G1, G2 (time windows); G3 `foreachBatch` (`rank`, `row_number`, windowed share) |
 | Pivot / unpivot | A6 (`pivot` and `stack` unpivot, §4.4, planned); G1 (conditional sums, the streaming stand-in for pivot) |
 | Custom aggregation functions | Weighted-tone pandas UDAF `weighted_mean` (implemented in G3) |
 | Multi-stage transformations, chaining, UDFs | Silver §4.1; `registered_domain` pandas UDF |
@@ -268,7 +267,7 @@ G1 is in update mode: analytics read only its **final** windows (`window_end` �
 | Structured Streaming, output modes | every Silver and Gold query; **append** (G2, G4, G8), **update** (G1, G5, upserted by `MERGE`); G3 runs in append mode with a `MERGE` inside `foreachBatch` |
 | Watermarks, late data | Silver deduplication; G1, G2, G4–G8; late-data scenarios 1, 2, 4, 5 |
 | State management, exactly-once | deduplication state, window state, `applyInPandasWithState` (G6); checkpoints with the Iceberg sink; idempotent `MERGE` (G3) |
-| MLlib, GraphFrames, statistics, time series | A2, A4, A7 |
+| MLlib, GraphFrames, statistics, time series | A2 (MLlib), A4 (GraphFrames); statistics / time series not built (A7 dropped) |
 
 ---
 
@@ -339,4 +338,4 @@ G1 is in update mode: analytics read only its **final** windows (`window_end` �
    - G3 (`MERGE`), G4;
    - G5 (built 2026-12-10; G7 dropped);
    - G6 (stateful alerts).
-5. **Analytics A6, A2, A4, A7**, after the backfill provides meaningful volume.
+5. **Analytics A6, A2, A4**, after the backfill provides meaningful volume.

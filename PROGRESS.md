@@ -15,7 +15,7 @@ Last updated: 2026-12-10
 | 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ✅ Done |
 | 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1 (update mode), G2, G3, G4, G5, G8 → ClickHouse → Superset done; G6 optional, G7 dropped |
 | 6 | GDELT download / backfill mode (30 GB) | 🟡 Downloader done (10 days fetched, English + translated, 1,920 files); full backfill todo |
-| 7 | Advanced Spark: analytics jobs A6 (pivot/unpivot, joins, plans), A2 (MLlib), A4 (GraphFrames), A7 (statistics) | ⬜ Todo (A1, A3, A5, A8 dropped 2026-12-10) |
+| 7 | Advanced Spark: analytics jobs A6 (pivot/unpivot, joins, plans), A2 (MLlib), A4 (GraphFrames) | ⬜ Todo (A1, A3, A5, A8 dropped 2026-12-10; A7 dropped 2026-12-11) |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
 | 9 | Monitoring (Prometheus + Grafana), tests, performance | ⬜ Todo |
 | 10 | Demo replay, live producer controls, reprocessing demo (Kappa rule 4) and report | ⬜ Todo |
@@ -472,7 +472,7 @@ Why: every streaming query used `append`, while the guidelines ask for *various 
 ## 5h. Gold column trim (2026-12-10)
 
 Rule for every Gold table: store counts, sums and article-weighted means only; shares and plain means are computed downstream from the counts (they can't be combined across windows, days, countries or pairs). Applied after G1 (5f):
-- **G2:** `conflict_share` removed. `material_conflict_events`, `articles`, weighted tone and stability stay for the planned statistics job (A7).
+- **G2:** `conflict_share` removed. `material_conflict_events`, `articles`, weighted tone and stability stay (planned for A7, which was dropped on 2026-12-11; left in place, harmless).
 - **G3:** `conflict_share`, `mentions`, `avg_goldstein` removed (a plain mean, unlike the weighted stability index of G1/G5), and the log's `mentions`, `goldstein_sum`, `goldstein_n`. `weighted_tone` stays: it's the custom UDAF's output.
 - **G4:** keeps only `events` (it measures completeness against G3); `conflict_events`, `articles` removed, so less aggregate state is held for 1 and 7 days.
 - Kept on purpose: G1 and G1-live side by side (final vs provisional), G2 (sliding-window demo, derivable from G1), the top-10 table (`rank`/`row_number` in Spark), G5's `material_conflict_events` (A4's conflict-weighted edges).
