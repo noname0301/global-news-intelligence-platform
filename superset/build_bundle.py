@@ -48,9 +48,48 @@ def metric(name: str, expr: str, label: str, fmt: str | None = None, desc: str |
 
 INT, FLOAT, STR, TS = "Int64", "Nullable(Float64)", "String", "DateTime('UTC')"
 
+# Dashboard Period filter. GDELT data is replayed, so "last hour" means the last hour OF DATA: periods
+# are counted back from the newest window end in G1, not from the wall clock. The window datasets are
+# virtual datasets whose SQL reads the selected period with Jinja (filter_values(..., remove_filter=True))
+# and keeps the windows that overlap it. No row is duplicated, so no selection (or "Clear all") is
+# simply all data. The filter's options come from the small "periods" dataset. Needs
+# ENABLE_TEMPLATE_PROCESSING (superset_config.py). The ClickHouse views stay one row per window.
+PERIODS = [("Last hour", 1, 3600), ("Last 24 hours", 2, 86_400), ("Last week", 3, 7 * 86_400),
+           ("Last month", 4, 30 * 86_400), ("Last year", 5, 365 * 86_400), ("All time", 6, 0)]
+ALL_TIME = "All time"
+
+
+def period_sql(view: str) -> str:
+    """SQL of a virtual dataset: the view, restricted to the windows overlapping the selected period.
+    The selected value is only used as a key into a fixed map, never pasted into the SQL as is."""
+    seconds = ", ".join(f"'{name}': {secs}" for name, _, secs in PERIODS)
+    return (
+        "{% set selected = filter_values('period', remove_filter=True) %}\n"
+        f"{{% set seconds = {{{seconds}}} %}}\n"
+        f"{{% set label = selected[0] if selected and selected[0] in seconds else '{ALL_TIME}' %}}\n"
+        "WITH (SELECT max(window_end) FROM gnip.events_15m) AS latest\n"
+        "SELECT v.*, '{{ label }}' AS period\n"
+        f"FROM gnip.{view} AS v\n"
+        "{% if seconds[label] %}WHERE v.window_end > latest - {{ seconds[label] }}{% endif %}"
+    )
+
+
+PERIODS_SQL = ("SELECT p.1 AS period, p.2 AS period_order FROM (SELECT arrayJoin(["
+               + ", ".join(f"('{name}', {order})" for name, order, _ in PERIODS) + "]) AS p)")
+PERIOD_COLUMNS = [col("period", STR, label="Period")]
+
 DATASETS = {
+    "periods": {   # options of the Period filter only; no chart uses it
+        "table_name": "dashboard_periods",
+        "sql": PERIODS_SQL,
+        "main_dttm_col": None,
+        "description": "The Period filter's options, in order.",
+        "columns": [col("period", STR, label="Period"), col("period_order", "UInt8", label="Order")],
+        "metrics": [metric("period_rank", "MIN(period_order)", "Period order")],
+    },
     "events": {
         "table_name": "v_events_15m",
+        "by_period": True,
         "main_dttm_col": "window_start",
         "description": "Gold G1: events per 15-minute window (DATEADDED) and action country. Update mode: "
                        "the newest windows are still filling (status 'provisional').",
@@ -82,6 +121,7 @@ DATASETS = {
     },
     "dyads": {
         "table_name": "v_dyads_daily",
+        "by_period": True,
         "main_dttm_col": "window_start",
         "description": "Gold G5: country -> country relations per publication day (directed, cross-border, "
                        "both actors with a known country).",
@@ -101,6 +141,7 @@ DATASETS = {
     },
     "dq": {
         "table_name": "v_data_quality_15m",
+        "by_period": True,
         "main_dttm_col": "window_start",
         "description": "Gold G6: data-quality outcomes per 15-minute GDELT batch window.",
         "columns": [col("window_start", TS, True, "Batch window (UTC)"), col("window_end", TS, True),
@@ -110,6 +151,7 @@ DATASETS = {
     },
     "sliding": {
         "table_name": "v_events_hourly_sliding",
+        "by_period": True,
         "main_dttm_col": "window_start",
         "description": "Gold G2: events per 1-hour window sliding every 15 minutes, by action country. "
                        "Windows overlap: compare windows, never sum them.",
@@ -336,10 +378,12 @@ NOTES = {
         "**How to read this dashboard.** The cards, map and time charts count events by **when GDELT "
         "published them** (`DATEADDED`), live: the newest 15-minute windows are still filling and their "
         "numbers can grow for about 30 minutes of GDELT time (they are *provisional* until then). The "
-        "hourly chart and the data-quality charts show only windows that have closed. The two tables at "
-        "the bottom group events by **when they happened** (event date) and include every report, also "
-        "those published days later. *Late data* compares that with what a 1-day and a 7-day watermark "
-        "would have kept."
+        "hourly chart and the data-quality charts show only windows that have closed. The *Late data* table "
+        "at the bottom groups events by **when they happened** (event date), including reports published "
+        "days later, and compares that with what a 1-day and a 7-day watermark would have kept. "
+        "**Period** (bar at the top; pick a value, then click *Apply*): the latest hour, 24 hours, week, month or year *of data* (counted back "
+        "from the newest GDELT window, so it follows the replay), or all time. It applies to every chart "
+        "except *Late data*. A window or day counts when it overlaps the period."
     ),
 }
 
@@ -356,7 +400,10 @@ LAYOUT = [
 # key -> uuid ("dashboard:<key>"), file name and slug. The main dashboard keeps key "overview".
 DASHBOARDS = [
     {"key": "overview", "title": "GDELT global news: live overview", "slug": "gnip-overview",
-     "layout": LAYOUT, "notes": NOTES, "refresh": 10},   # live demo: Gold emits a window per 15 GDELT minutes
+     "layout": LAYOUT, "notes": NOTES, "refresh": 10,   # live demo: Gold emits a window per 15 GDELT minutes
+     # One Period filter for the whole dashboard (default: all time). The late-data table is by EVENT
+     # date, a different clock, and has no period column, so it is left out.
+     "period_filter_excluded": ["Late data: totals by event date, all reports vs watermark"]},
     {"key": "analytics", "title": "GNIP analytics: Spark study (A1) and conflict classifier (A2)", "slug": "gnip-analytics",
      "layout": ANALYTICS_LAYOUT, "notes": ANALYTICS_NOTES, "refresh": 0},   # batch results: no auto-refresh
 ]
@@ -374,12 +421,17 @@ def database(password: str) -> dict:
 
 
 def dataset(key: str, spec: dict) -> dict:
-    return {"table_name": spec["table_name"], "main_dttm_col": spec["main_dttm_col"],
+    by_period = spec.get("by_period", False)
+    return {"table_name": f"{spec['table_name']}_by_period" if by_period else spec["table_name"],
+            "main_dttm_col": spec["main_dttm_col"],
             "description": spec["description"], "default_endpoint": None, "offset": 0, "cache_timeout": None,
-            "catalog": None, "schema": "gnip", "sql": None, "params": None, "template_params": None,
+            "catalog": None, "schema": "gnip",
+            "sql": period_sql(spec["table_name"]) if by_period else spec.get("sql"),
+            "params": None, "template_params": None,
             "filter_select_enabled": True, "fetch_values_predicate": None, "extra": None,
             "normalize_columns": False, "always_filter_main_dttm": False, "uuid": uid(f"dataset:{key}"),
-            "metrics": spec["metrics"], "columns": spec["columns"], "version": VERSION,
+            "metrics": spec["metrics"], "columns": spec["columns"] + (PERIOD_COLUMNS if by_period else []),
+            "version": VERSION,
             "database_uuid": DB_UUID}
 
 
@@ -398,8 +450,25 @@ def chart(spec: dict) -> dict:
             "version": VERSION, "dataset_uuid": uid(f"dataset:{spec['dataset']}")}
 
 
+def period_filter(excluded_ids: list[int]) -> dict:
+    """The Period select filter at the top of the dashboard (see PERIODS). Default "All time"; clearing it
+    also means all time. excluded_ids are the bundle's chartIds; Superset remaps them on import."""
+    default = ALL_TIME
+    return {"id": "NATIVE_FILTER-period", "name": "Period", "filterType": "filter_select",
+            "type": "NATIVE_FILTER", "description": "Latest hour / day / week / month / year of data, or all "
+            "of it. Counted back from the newest GDELT window, so it follows the replay.",
+            "targets": [{"datasetUuid": uid("dataset:periods"), "column": {"name": "period"}}],
+            "controlValues": {"enableEmptyFilter": False, "defaultToFirstItem": False, "multiSelect": False,
+                              "searchAllOptions": False, "inverseSelection": False, "sortAscending": True},
+            "sortMetric": "period_rank",
+            "defaultDataMask": {"extraFormData": {"filters": [{"col": "period", "op": "IN", "val": [default]}]},
+                                "filterState": {"value": [default], "label": default}, "ownState": {}},
+            "cascadeParentIds": [], "scope": {"rootPath": ["ROOT_ID"], "excluded": excluded_ids}}
+
+
 def dashboard(spec: dict) -> dict:
     by_name = {c["name"]: c for c in CHARTS}
+    chart_ids: dict[str, int] = {}   # bundle-local chart ids, so the filter can name the charts it skips
     position = {"DASHBOARD_VERSION_KEY": "v2",
                 "ROOT_ID": {"id": "ROOT_ID", "type": "ROOT", "children": ["GRID_ID"]},
                 "GRID_ID": {"id": "GRID_ID", "type": "GRID", "children": [], "parents": ["ROOT_ID"]},
@@ -418,14 +487,20 @@ def dashboard(spec: dict) -> dict:
                                    "meta": {"width": width, "height": height, "code": spec["notes"][name[5:]]}}
                 continue
             chart_id = f"CHART-{i}-{j}"
+            chart_ids[name] = len(chart_ids) + 1
             position[row_id]["children"].append(chart_id)
             position[chart_id] = {"id": chart_id, "type": "CHART", "children": [],
                                   "parents": ["ROOT_ID", "GRID_ID", row_id],
-                                  "meta": {"chartId": 0, "uuid": chart_uuid(by_name[name]), "sliceName": name,
+                                  "meta": {"chartId": chart_ids[name], "uuid": chart_uuid(by_name[name]), "sliceName": name,
                                            "width": width, "height": height}}
+    filters = []
+    if "period_filter_excluded" in spec:
+        filters.append(period_filter([chart_ids[name] for name in spec["period_filter_excluded"]]))
     metadata = {"refresh_frequency": spec["refresh"], "timed_refresh_immune_slices": [], "expanded_slices": {},
                 "default_filters": "{}", "color_scheme": "", "label_colors": {}, "shared_label_colors": [],
-                "color_scheme_domain": [], "cross_filters_enabled": True, "native_filter_configuration": [],
+                "color_scheme_domain": [], "cross_filters_enabled": True, "native_filter_configuration": filters,
+                # filter bar above the charts, with its Apply button next to the dropdown
+                "filter_bar_orientation": "HORIZONTAL",
                 "chart_configuration": {}}
     return {"dashboard_title": spec["title"], "description": None, "css": "", "slug": spec["slug"],
             "certified_by": None, "certification_details": None, "published": True,

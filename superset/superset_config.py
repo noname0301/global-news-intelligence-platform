@@ -17,7 +17,9 @@ DATA_CACHE_CONFIG = {"CACHE_TYPE": "SimpleCache", "CACHE_DEFAULT_TIMEOUT": 10}
 
 FEATURE_FLAGS = {
     "DASHBOARD_RBAC": False,
-    "ENABLE_TEMPLATE_PROCESSING": False,
+    # Jinja in dataset SQL: the dashboard's Period filter is applied inside the window datasets
+    # (superset/build_bundle.py, period_sql). Admin-only local stack.
+    "ENABLE_TEMPLATE_PROCESSING": True,
 }
 
 # Only listens on 127.0.0.1 (compose port binding); keep the default security headers.

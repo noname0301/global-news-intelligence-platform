@@ -61,7 +61,7 @@ Gold tables: **G1** `events_15m` (15 min × country), **G2** `events_hourly_slid
 ### Serving and dashboards ([storage/clickhouse/](storage/clickhouse/), [superset/](superset/))
 
 - **ClickHouse:** one `ReplacingMergeTree` table per Gold table (newest version wins), `dim_country`, the analytics results, and `v_*` views (deduplicated, labelled; G1's view marks windows `provisional` / `final`). `clickhouse-init` reapplies the schema on every `up`. Users: `gnip_writer` (Spark: SELECT, INSERT) and `superset` (read-only).
-- **Superset**, defined in code with stable IDs: *GDELT global news: live overview* (13 charts, 10-second refresh) and *GNIP analytics: Spark study (A1) and conflict classifier (A2)* (3 tables, empty until the jobs have run).
+- **Superset**, defined in code with stable IDs: *GDELT global news: live overview* (13 charts, 10-second refresh, a Period filter: latest hour / 24 hours / week / month / year of data, or all time) and *GNIP analytics: Spark study (A1) and conflict classifier (A2)* (3 tables, empty until the jobs have run).
 - **Recovery:** `spark-serving-reload` copies Gold Iceberg → ClickHouse.
 
 ### Batch analytics ([analytics/](analytics/))
