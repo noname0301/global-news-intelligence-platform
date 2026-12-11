@@ -85,8 +85,8 @@ For transformation changes, the Spark unit tests are faster still: one file take
 | Query ClickHouse | `docker exec gnip-clickhouse clickhouse client --user gnip_admin --password <CLICKHOUSE_ADMIN_PASSWORD> -q "SELECT ..."` |
 | Re-import the dashboard after editing `superset/build_bundle.py` (overwrites UI-only changes) | `docker compose restart superset` |
 | Recovery: copy Gold Iceberg → ClickHouse (e.g. after losing its volume; safe to re-run) | `docker compose run --rm spark-serving-reload` |
-| Analytics A6: pivot, unpivot, join strategies, partition pruning, caching → `lakehouse.analytics.*` and the Superset dashboard *GNIP analytics: Spark study (A6)* (http://127.0.0.1:8088/superset/dashboard/gnip-analytics/; empty until A6 has run). Stop the streaming jobs first for clean timings: `docker compose stop spark-bronze spark-silver spark-gold` | `docker compose run --rm spark-analytics a6` |
-| Analytics A2: MLlib conflict classifier (logistic regression, trained on the earlier 80% of the data, tested on the rest) → `lakehouse.analytics.model_metrics` and the analytics dashboard | `docker compose run --rm spark-analytics a2` |
+| Analytics A1: pivot, unpivot, join strategies (broadcast / sort-merge / storage-partitioned), partition pruning, caching, executed plans → `lakehouse.analytics.*` and the analytics dashboard. Stop the streaming jobs first for clean timings: `docker compose stop spark-bronze spark-silver spark-gold` | `docker compose run --rm spark-analytics a1` |
+| Analytics A2: MLlib conflict classifier (logistic regression; trained on the earliest 80% of publication time, tested on the rest; compared with the always-"no conflict" baseline) → `lakehouse.analytics.model_metrics` and the analytics dashboard | `docker compose run --rm spark-analytics a2` |
 | Spark ↔ Iceberg ↔ MinIO ↔ Kafka connectivity check | `docker exec gnip-spark-master /opt/spark/bin/spark-submit /opt/app/streaming/jobs/smoke_test.py --cleanup` |
 | Spark transformation tests (inside the Spark image) | `docker compose run --rm --no-deps spark-master python3 -m pytest -q /opt/app/tests/streaming` |
 
@@ -96,7 +96,7 @@ How the pieces connect: the Gold job writes every micro-batch to its Gold Iceber
 
 ## UIs (localhost only)
 
-- **Superset dashboards: http://localhost:8088** (login `SUPERSET_ADMIN_USER` / `SUPERSET_ADMIN_PASSWORD` from `.env`), dashboard *GDELT global news: live overview*
+- **Superset dashboards: http://localhost:8088** (login `SUPERSET_ADMIN_USER` / `SUPERSET_ADMIN_PASSWORD` from `.env`), dashboards *GDELT global news: live overview* and *GNIP analytics: Spark study (A1) and conflict classifier (A2)* (empty until the analytics jobs have run)
 - Spark jobs (Structured Streaming tab): Bronze http://localhost:4041 · Silver http://localhost:4042 · Gold http://localhost:4043
 - Spark master http://localhost:8080 · worker http://localhost:8081 · ad-hoc driver http://localhost:4040
 - ClickHouse SQL console: http://localhost:8123/play (user `gnip_admin`, or the read-only `superset` user)

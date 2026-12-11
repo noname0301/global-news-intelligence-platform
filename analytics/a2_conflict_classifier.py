@@ -29,7 +29,6 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-import time
 import uuid
 from datetime import datetime, timezone
 
@@ -66,7 +65,6 @@ METRICS_SCHEMA = StructType([
     StructField("conflict_share_test", DoubleType()), StructField("baseline_accuracy", DoubleType()),
     StructField("accuracy", DoubleType()), StructField("auc", DoubleType()),
     StructField("precision", DoubleType()), StructField("recall", DoubleType()), StructField("f1", DoubleType()),
-    StructField("seconds_train", DoubleType()),
 ])
 
 
@@ -181,9 +179,7 @@ def main(argv: list[str] | None = None) -> int:
         log.error("not enough data to split by time")
         return 1
 
-    t0 = time.perf_counter()
     model = build_pipeline().fit(train)
-    seconds = round(time.perf_counter() - t0, 3)
     metrics = evaluate(model.transform(test))
     log.info("logistic regression: accuracy %.3f (baseline %.3f), AUC %.3f, precision %.3f, recall %.3f, F1 %.3f",
              metrics["accuracy"], metrics["baseline_accuracy"], metrics["auc"], metrics["precision"],
@@ -191,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
 
     row = {"run_id": uuid.uuid4().hex[:12], "run_at": datetime.now(timezone.utc).replace(tzinfo=None),
            "model": "logistic regression", "features": ", ".join(CATEGORICAL + NUMERIC),
-           "train_rows": n_train, "test_rows": n_test, "test_from": test_from, "seconds_train": seconds, **metrics}
+           "train_rows": n_train, "test_rows": n_test, "test_from": test_from, **metrics}
     write_table(spark, spark.createDataFrame([row], METRICS_SCHEMA), f"{NAMESPACE}.model_metrics", replace=False)
     serving = ClickHouseConfig.from_env()
     if serving:

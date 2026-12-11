@@ -34,7 +34,7 @@ def test_events_15m_windows_and_counts(silver):
     assert r.window_end == w1
     assert (r.events, r.events_material_coop, r.events_material_conflict) == (2, 1, 1)
     assert (r.events_verbal_coop, r.events_verbal_conflict) == (0, 0)
-    assert r.conflict_events == 1 and r.articles == 40
+    assert r.conflict_events == 1 and r.articles == 40 and "late_events" not in r.asDict()
     assert not {"conflict_share", "material_conflict_share", "avg_tone", "avg_goldstein", "mentions"} & set(r.asDict())
 
 
@@ -78,8 +78,8 @@ def test_events_hourly_sliding_each_event_in_four_windows(silver):
     assert chn == {"23:15": 2, "23:30": 3, "23:45": 3, "00:00": 3, "00:15": 1}
     assert sum(chn.values()) == 3 * 4                                  # every event in exactly 4 windows
     r = g[(datetime(2026, 1, 1, 0, 0), "CHN")]
-    assert r.window_end == datetime(2026, 1, 1, 1, 0) and r.conflict_events == 1
-    assert r.events == 3 and "conflict_share" not in r.asDict()                # share = 1/3, computed downstream
+    assert r.window_end == datetime(2026, 1, 1, 1, 0) and r.events == 3
+    assert set(r.asDict()) == {"window_start", "window_end", "country_iso3", "events", "_gold_processed_at"}
 
 
 def test_dyads_daily_directed_cross_border_pairs(spark, refs):
@@ -98,7 +98,7 @@ def test_dyads_daily_directed_cross_border_pairs(spark, refs):
     assert set(g) == {(d1, "USA", "CHN"), (d1, "CHN", "USA"), (d2, "USA", "CHN")}
     r = g[(d1, "USA", "CHN")]
     assert r.window_end == d2
-    assert (r.events, r.conflict_events, r.material_conflict_events, r.articles) == (2, 1, 1, 40)
+    assert (r.events, r.conflict_events, r.articles) == (2, 1, 40)
     assert r.weighted_tone == pytest.approx((-2.0 * 10 + -6.0 * 30) / 40)
     assert r.stability_index == pytest.approx((7.0 * 10 + -10.0 * 30) / 40)
     assert g[(d1, "CHN", "USA")].events == 1 and g[(d2, "USA", "CHN")].events == 1

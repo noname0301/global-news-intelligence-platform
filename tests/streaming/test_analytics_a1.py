@@ -1,4 +1,4 @@
-"""A6 (join, pivot and plan study) tests (Spark image). The storage-partitioned join test runs on a
+"""A1 (join, pivot and plan study) tests (Spark image). The storage-partitioned join test runs on a
 local Iceberg Hadoop catalog, so it proves the configuration removes the shuffle without the stack."""
 from datetime import datetime
 
@@ -8,7 +8,7 @@ pytest.importorskip("pyspark")
 
 from pyspark.sql import functions as F  # noqa: E402
 
-from analytics.a6_join_study import (JOIN_KEYS, NO_BROADCAST, ROOT_CODES, SERVED_STUDY_COLUMNS,  # noqa: E402
+from analytics.a1_join_study import (JOIN_KEYS, NO_BROADCAST, ROOT_CODES, SERVED_STUDY_COLUMNS,  # noqa: E402
                                      SPJ_OFF, SPJ_ON, country_root_pivot, event_locations, executed_plan,
                                      plan_summary, served_study_rows, temp_conf)
 from sample_rows import bronze, line  # noqa: E402
@@ -37,12 +37,9 @@ def test_event_locations_unpivot(spark, refs):
 def test_plan_summary():
     smj = ("SortMergeJoin [k#1], [k#2], Inner\n:- Sort\n:  +- Exchange hashpartitioning(k#1, 8)\n"
            "+- Sort\n   +- Exchange hashpartitioning(k#2, 8)")
-    assert plan_summary(smj) == {"join_operators": "SortMergeJoin", "shuffle_exchanges": 2,
-                                 "broadcast_exchanges": 0, "cached_scans": 0}
+    assert plan_summary(smj) == {"join_operators": "SortMergeJoin", "shuffle_exchanges": 2}
     bhj = "BroadcastHashJoin [k#1], [k#2]\n+- BroadcastExchange HashedRelationBroadcastMode\n+- InMemoryTableScan"
-    s = plan_summary(bhj)
-    assert (s["join_operators"], s["shuffle_exchanges"], s["broadcast_exchanges"], s["cached_scans"]) == \
-        ("BroadcastHashJoin", 0, 1, 1)
+    assert plan_summary(bhj) == {"join_operators": "BroadcastHashJoin", "shuffle_exchanges": 0}
 
 
 def test_storage_partitioned_join_removes_the_shuffle(spark, iceberg):
@@ -50,14 +47,14 @@ def test_storage_partitioned_join_removes_the_shuffle(spark, iceberg):
     the sort-merge join has no Exchange; without them both sides are shuffled."""
     layout = "PARTITIONED BY (days(dateadded_ts), bucket(4, global_event_id))"
     for t in ("ev", "loc"):
-        spark.sql(f"CREATE TABLE {iceberg}.a6.{t} (global_event_id BIGINT, dateadded_ts TIMESTAMP, x STRING) "
+        spark.sql(f"CREATE TABLE {iceberg}.a1.{t} (global_event_id BIGINT, dateadded_ts TIMESTAMP, x STRING) "
                   f"USING iceberg {layout}")
     rows = [(i, datetime(2026, 1, 1 + i % 2), f"v{i}") for i in range(40)]
     df = spark.createDataFrame(rows, "global_event_id BIGINT, dateadded_ts TIMESTAMP, x STRING")
     for t in ("ev", "loc"):
-        df.writeTo(f"{iceberg}.a6.{t}").append()
+        df.writeTo(f"{iceberg}.a1.{t}").append()
 
-    join = lambda: spark.table(f"{iceberg}.a6.ev").join(spark.table(f"{iceberg}.a6.loc"), JOIN_KEYS)
+    join = lambda: spark.table(f"{iceberg}.a1.ev").join(spark.table(f"{iceberg}.a1.loc"), JOIN_KEYS)
     with temp_conf(spark, {"spark.sql.adaptive.enabled": "false", **NO_BROADCAST, **SPJ_ON}):
         on = plan_summary(executed_plan(join()))
         assert join().count() == 40

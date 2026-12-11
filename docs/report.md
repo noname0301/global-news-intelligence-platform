@@ -2,7 +2,7 @@
 
 A Kappa-architecture streaming platform for GDELT 2.0 news events, built with Kafka, Spark Structured Streaming, Apache Iceberg on MinIO, ClickHouse and Superset.
 
-**Status of this report:** written on 2026-12-10, after the streaming layers (ingestion, Bronze, Silver, Gold, serving, dashboard) were completed. The batch analytics jobs, the Kubernetes deployment, monitoring and the 30 GB backfill are not built yet; [section 11](#11-status-and-next-steps) lists what remains. All numbers come from runs of the pipeline or from the exploratory data analysis ([eda/EDA_SUMMARY.md](../eda/EDA_SUMMARY.md)); the detailed engineering log is [PROGRESS.md](../PROGRESS.md) and the design is [transformation_plan.md](transformation_plan.md).
+**Status of this report:** updated on 2026-12-11, after the streaming layers (ingestion, Bronze, Silver, Gold, serving, dashboards) and the batch analytics were completed. The 30 GB backfill, the Kubernetes deployment and monitoring are not built yet; [section 12](#12-status-and-next-steps) lists what remains. All numbers come from runs of the pipeline or from the exploratory data analysis ([eda/EDA_SUMMARY.md](../eda/EDA_SUMMARY.md)); the detailed engineering log is [PROGRESS.md](../PROGRESS.md) and the design is [transformation_plan.md](transformation_plan.md).
 
 ## Contents
 
@@ -14,10 +14,11 @@ A Kappa-architecture streaming platform for GDELT 2.0 news events, built with Ka
 6. [Bronze layer](#6-bronze-layer)
 7. [Silver layer](#7-silver-layer)
 8. [Gold layer](#8-gold-layer)
-9. [Serving and dashboard](#9-serving-and-dashboard)
-10. [Testing and verification](#10-testing-and-verification)
-11. [Status and next steps](#11-status-and-next-steps)
-12. [Lessons learned](#12-lessons-learned)
+9. [Batch analytics](#9-batch-analytics)
+10. [Serving and dashboards](#10-serving-and-dashboards)
+11. [Testing and verification](#11-testing-and-verification)
+12. [Status and next steps](#12-status-and-next-steps)
+13. [Lessons learned](#13-lessons-learned)
 
 ---
 
@@ -84,7 +85,8 @@ flowchart LR
     H --> J[("ClickHouse<br/>serving copy")]
     J --> K["Superset<br/>dashboard"]
     R["ref.* lookup tables<br/>(batch seed)"] -.-> F
-    I -.-> L["Batch analytics<br/>(planned)"]
+    I -.-> L["Batch analytics<br/>A1, A2 (on demand)"]
+    G -.-> L
 ```
 
 Iceberg tables live in **MinIO** as **Parquet** files, registered in an **Iceberg REST catalog**. Every arrow between Kafka and Gold is a Spark Structured Streaming query with its own checkpoint in MinIO.
@@ -255,21 +257,21 @@ Code: [gold_pipeline.py](../streaming/gold_pipeline.py), [gold_event_date.py](..
 
 ### 8.1 Tables
 
-| # | Table | Grain | Technique | Output mode |
-|---|---|---|---|---|
-| G1 | `events_15m` | 15-min window (`DATEADDED`) × action country | Tumbling window, 30-min watermark; per-QuadClass counts as conditional sums (the streaming stand-in for `pivot`); article-weighted tone and stability index | **update**, upserted by `MERGE` |
-| G2 | `events_hourly_sliding` | 1-h window sliding every 15 min × country | Sliding window | append |
-| G3 | `daily_by_event_date` (+ log, `top_countries_daily`) | event date × country × CAMEO root code | `foreachBatch`: batch totals appended to a log, touched dates recomputed and `MERGE`d; top 10 per day with `rank` / `row_number`; the custom **pandas UDAF** computes the weighted tone | append + `MERGE` in the sink |
-| G4 | `daily_by_event_date_wm` | event date × country, per watermark | Watermark on the event date: 1 day and 7 days | append |
-| G5 | `dyads_daily` | day × actor-1 country → actor-2 country | Directed cross-border country pairs (who acts on whom) | **update**, upserted by `MERGE` |
-| G8 | `data_quality_15m` | 15-min batch window × category × code | Union of the Silver and quarantine streams | append |
+| # | Table | Grain | Columns | Technique | Output mode |
+|---|---|---|---|---|---|
+| G1 | `events_15m` | 15-min window (`DATEADDED`) × action country | events, one count per QuadClass, conflict events, articles, article-weighted tone, stability index | tumbling window, 30-min watermark; per-QuadClass counts as conditional sums (the streaming stand-in for `pivot`) | **update**, upserted by `MERGE` |
+| G2 | `events_hourly_sliding` | 1-h window sliding every 15 min × action country | events | sliding window | append |
+| G3 | `daily_by_event_date` (+ log, `top_countries_daily`) | event date × action country × CAMEO root code | events, conflict events, late events, weighted tone | `foreachBatch`: batch totals appended to a log once, touched dates recomputed and `MERGE`d; top 10 per day with `row_number` and the share of the day; the custom **pandas UDAF** computes the weighted tone | append + `MERGE` in the sink |
+| G4 | `daily_by_event_date_wm` | event date × action country, per watermark | events | watermark on the event date: 1 day and 7 days | append |
+| G5 | `dyads_daily` | day × actor-1 country → actor-2 country | events, conflict events, articles, article-weighted tone, stability index | directed cross-border country pairs (who acts on whom) | **update**, upserted by `MERGE` |
+| G6 | `data_quality_15m` | 15-min batch window × category × code | rows | union of the Silver and quarantine streams | append |
 
-**Column rule:** Gold stores counts, sums and article-weighted means only. Shares and plain averages cannot be combined across windows, days or countries, so the dashboard computes them from the counts.
+**Column rule:** Gold stores counts, sums and article-weighted means only, and only what a dashboard or check reads. Shares and plain averages cannot be combined across windows, days or countries, so the dashboard computes them from the counts.
 
 ### 8.2 Output modes
 
 - **Update mode (G1, G5):** Spark re-emits a window every time its counts change, so the dashboard shows the current 15-minute window filling up instead of waiting 30 minutes for the watermark. The sink **upserts** by key, so each window is one row. A window is *provisional* until the watermark passes its end, then *final*; the ClickHouse view labels it accordingly.
-- **Append mode (G2, G4, G8):** a window is written once, after the watermark closes it, and never changes.
+- **Append mode (G2, G4, G6):** a window is written once, after the watermark closes it, and never changes.
 - **G3:** the streaming query itself is stateless (append); the updating behaviour is a `MERGE` written in `foreachBatch`. This lets G3 accept reports of **any** lateness without unbounded streaming state, because its running totals live in an Iceberg table instead of Spark's state store.
 
 ### 8.3 Writing to two stores
@@ -292,59 +294,95 @@ A short watermark gives results early but drops late reports; a longer one keeps
 
 ---
 
-## 9. Serving and dashboard
+## 9. Batch analytics
 
-- **ClickHouse** holds one table per Gold table (`ReplacingMergeTree`, newest version wins), a country dimension, and views that deduplicate (`FINAL`), add country names, and provide additive helper columns so weighted means can be recombined over any range. Two users: a writer for Spark and a read-only user for Superset. The schema ([schema.sql](../storage/clickhouse/schema.sql)) is reapplied idempotently on every start.
-- **Superset:** one dashboard, *GDELT global news: live overview*, with 14 charts, refreshed every 10 seconds, defined in code ([build_bundle.py](../superset/build_bundle.py)) with stable IDs so a re-import updates instead of duplicating:
-  - cards: events, conflict share, article-weighted tone, countries;
-  - a world map of conflict share and a table of top countries;
-  - events per 15 minutes by QuadClass, conflict share by continent, events per hour for the top countries (sliding window);
-  - the top country pairs (who acts on whom);
-  - data quality: valid vs quarantined rows, flags and reasons;
-  - late data: totals by event date with and without watermarks, and the top 10 countries per event date.
-- **A separate analytics dashboard**, *GNIP analytics: Spark study (A6) and conflict classifier (A2)*, shows the batch jobs' results: the A2 classifier's test metrics against its baseline, and from A6 the join-strategy, pruning and caching experiments of the latest run, and the country × CAMEO root code pivot. Every run is kept in ClickHouse, so runs on different data volumes can be compared with one query. A6 copies its results to ClickHouse at the end of each run, keyed by run ID, so a re-run adds a run and the views show the newest; before A6 has run, the charts are empty rather than broken. It is kept apart from the main dashboard because batch results never feed the live event counts (Kappa rule 6).
+Two batch Spark jobs run on demand (`docker compose run --rm spark-analytics a1|a2`). They read the Silver, Gold and reference tables and write `lakehouse.analytics.*`; they never feed the main dashboard (Kappa rule 6). Each run also copies its results to ClickHouse for the analytics dashboard.
+
+### 9.1 A1: join, pivot and plan study
+
+[a1_join_study.py](../analytics/a1_join_study.py) produces the evidence for the Spark requirements that streaming does not cover:
+
+- **pivot**: events per country × CAMEO root code (one column per root code), from G3;
+- **unpivot**: the three location groups of every event stacked into rows (`stack`), written with the same partition layout as `silver.events` (`days(dateadded_ts)` + `bucket(16, global_event_id)`);
+- **joins**, each run with Spark's adaptive execution off so the recorded plan is the plan that ran:
+
+| Experiment | Plan | Shuffles |
+|---|---|---|
+| locations × countries, broadcast | `BroadcastHashJoin` | 0 |
+| the same join, broadcast disabled | `SortMergeJoin` | 2 |
+| events × locations, sort-merge | `SortMergeJoin` | 2 |
+| events × locations, **storage-partitioned** (bucketed) | `SortMergeJoin` | **0** |
+| events × locations × countries × event codes | one partitioned `SortMergeJoin` + 2 `BroadcastHashJoin` | 0 |
+
+- **partition pruning**: the same aggregation over all days and over one day, with the number of files Iceberg plans to read;
+- **caching**: the same aggregation without and with a cached input (`InMemoryTableScan`).
+
+The plans above were recorded on the 2-hour sample; every strategy returned the same 25,379 rows. Timings and pruning ratios need the full dataset (the sample is a single day) and are measured with the streaming jobs stopped.
+
+### 9.2 A2: conflict classifier (MLlib)
+
+[a2_conflict_classifier.py](../analytics/a2_conflict_classifier.py) asks whether an event's **context** (actor types and countries, the action country, the feed, the news outlet, tone and coverage) predicts whether it is a conflict.
+
+- **MLlib pipeline:** `StringIndexer` (unseen values kept) → `OneHotEncoder` → `VectorAssembler` → `LogisticRegression` (L2-regularised).
+- **No label leakage:** conflict is defined by QuadClass, which the event code defines; event codes, QuadClass, `is_material` and the Goldstein score (fixed per event code) are not features.
+- **Split by time:** trained on the earliest 80% of publication time, tested on the rest. A random split would put events from the same article (about 3.5 per article, sharing tone and source) on both sides.
+- **Baseline:** always predicting "no conflict".
+
+| Sample | Training / test events | Baseline accuracy | Accuracy | AUC | Precision | Recall | F1 |
+|---|---|---|---|---|---|---|---|
+| 2 hours | 9,827 / 832 | 78.4% | 79.0% | 0.690 | 52.6% | 28.3% | 0.368 |
+
+Context carries real signal (AUC well above 0.5) but barely beats the baseline on accuracy and finds only 28% of conflicts at the default threshold: the event type matters, and context only partly substitutes for it. The numbers come from a small test set and will be replaced by a run on the full data.
 
 ---
 
-## 10. Testing and verification
+## 10. Serving and dashboards
+
+- **ClickHouse** holds one table per Gold table (`ReplacingMergeTree`, newest version wins), a country dimension, the analytics results, and views that deduplicate (`FINAL`), add country names, and provide additive helper columns so weighted means can be recombined over any range. Two users: a writer for Spark and a read-only user for Superset. The schema ([schema.sql](../storage/clickhouse/schema.sql)) is reapplied idempotently on every start.
+- **Superset**, defined in code ([build_bundle.py](../superset/build_bundle.py)) with stable IDs so a re-import updates instead of duplicating:
+  - *GDELT global news: live overview*, 14 charts, refreshed every 10 seconds: cards (events, conflict share, article-weighted tone, countries); a world map of conflict share and a table of top countries; events per 15 minutes by QuadClass, conflict share by continent, events per hour for the top countries (sliding window); the top country pairs; data quality (valid vs quarantined rows, flags and reasons); late data (totals by event date with and without watermarks) and the top 10 countries per event date.
+  - *GNIP analytics: Spark study (A1) and conflict classifier (A2)*, 3 tables: A1's experiments and its pivot, and A2's test metrics against the baseline, each for the latest run. Every run is kept in ClickHouse (keyed by run ID), so runs on different data volumes can be compared with one query. Before the jobs have run, the tables are empty rather than broken.
+
+---
+
+## 11. Testing and verification
 
 | Level | What it covers | Result |
 |---|---|---|
 | Unit tests (host) | Parser, pacing, lookup builders | 35 passed |
-| Unit tests (Spark image) | Every Bronze rule, every Silver hard rule and soft flag, deduplication, enrichment, every Gold table, the sinks (including retries and a real update-mode stream over two micro-batches) | 48 passed |
-| End-to-end test ([e2e_test.ps1](../scripts/e2e_test.ps1)) | From empty volumes: files → producer → Kafka → Bronze → Silver → Gold → ClickHouse → Superset; then restart from checkpoints, a producer re-run (ledger) and a full re-send (deduplication). Every dashboard chart's own query is executed. | **48 checks** in about 5 minutes on a 2-hour sample (10,659 events); a `-Quick` mode runs 40 checks in about 2.5 minutes |
+| Unit tests (Spark image) | Every Bronze rule, every Silver hard rule and soft flag, deduplication, enrichment, every Gold table, the sinks (including retries and a real update-mode stream over two micro-batches), A1 (including a storage-partitioned join with 0 shuffles) and A2 (no leakage, time split, a real fit) | 58 passed |
+| End-to-end test ([e2e_test.ps1](../scripts/e2e_test.ps1)) | From empty volumes: files → producer → Kafka → Bronze → Silver → Gold → ClickHouse → Superset; then restart from checkpoints, a producer re-run (ledger) and a full re-send (deduplication). Every chart's own query is executed on both dashboards. | **48 checks** in about 5 minutes on a 2-hour sample (10,659 events); a `-Quick` mode runs 40 checks in about 2.5 minutes |
 
-Examples of what the end-to-end test asserts: Kafka = Bronze = expected count computed from the files; Silver + quarantine = distinct event IDs; Silver IDs unique; no unknown codes; G1 = all Silver events and its final windows = Silver events in closed windows; G3 = all Silver events with one row per key; G5 = Silver cross-border events; ClickHouse = Iceberg for every served table; nothing changes after a restart or a full re-send.
+Examples of what the end-to-end test asserts: Kafka = Bronze = expected count computed from the files; Silver + quarantine = distinct event IDs; Silver IDs unique; no unknown codes; G1 = all Silver events and its final windows = Silver events in closed windows; G3 = all Silver events with one row per key; G5 = Silver cross-border events; ClickHouse = Iceberg for every served table; nothing changes after a restart or a full re-send; the analytics dashboard loads before any job has run.
 
-### 10.1 Coverage of the course's Spark requirements
+### 11.1 Coverage of the course's Spark requirements
 
 | Requirement | Where |
 |---|---|
-| Window functions, advanced aggregations | G1, G2 time windows; `rank`, `row_number`, windowed share in G3 |
-| Pivot / unpivot | Conditional sums in G1 (streaming); `pivot` and `stack` unpivot in the analytics job A6 |
+| Window functions, advanced aggregations | G1, G2, G5 time windows; `row_number` and the windowed share of the day in G3 |
+| Pivot / unpivot | Conditional sums in G1 (streaming); `pivot` and `stack` unpivot in A1 |
 | Custom aggregation functions | Weighted-tone pandas UDAF in G3 |
 | Multi-stage transformations, chaining, custom UDFs | Silver; `registered_domain` pandas UDF |
-| Broadcast joins, multi-join | 11 broadcast joins in Silver |
-| Sort-merge joins | A6: sort-merge vs broadcast vs storage-partitioned (bucketed) join, with plans |
-| Partition pruning, bucketing | Day/month partitions; `bucket(16, global_event_id)` in Silver; A6 measures files pruned and a join without shuffle on the shared layout |
-| Caching, execution plans | Cached reference tables; `persist` in the sinks; A6 records executed plans and a cached vs uncached run |
-| Structured Streaming, output modes | Append (G2, G4, G8), update (G1, G5) |
+| Broadcast joins, multi-join | 11 broadcast joins in Silver; A1 |
+| Sort-merge joins | A1: sort-merge vs broadcast vs storage-partitioned (bucketed) join, with plans |
+| Partition pruning, bucketing | Day/month partitions; `bucket(16, global_event_id)` in Silver; A1 measures files pruned and a join without shuffle on the shared layout |
+| Caching, execution plans | Cached reference tables; `persist` in the sinks; A1 records executed plans and a cached vs uncached run |
+| Structured Streaming, output modes | Append (Bronze, Silver, G2, G4, G6), update (G1, G5) |
 | Watermarking, late data | Silver deduplication; Gold windows; G3 vs G4 |
 | State management, exactly-once | RocksDB state stores; checkpoints; idempotent sinks |
-| MLlib | A2: MLlib pipeline (indexers, one-hot encoding, logistic regression) predicting conflict from event context, time-based split, compared with a baseline |
+| Machine learning (MLlib) | A2 |
 
 ---
 
-## 11. Status and next steps
+## 12. Status and next steps
 
-**Done:** ingestion, Bronze, Silver, Gold (G1, G2, G3, G4, G5, G8), the ClickHouse serving copy, the dashboard, and the test suites. Optional G6 (anomaly alerts) and G7 (news sources) were left out.
+**Done:** ingestion, Bronze, Silver, Gold (G1–G6), the ClickHouse serving copy, both dashboards, the batch analytics (A1, A2) and the test suites.
 
 **Next:**
-1. Run the full 10 days of both feeds through the current code (the last full run, before several simplifications, was on the English feed only: 979,990 events, all checks passed).
+1. Run the full 10 days of both feeds through the current code, then A1 and A2 on that data, for the final numbers (the last full run, on the English feed only, processed 979,990 events with all checks passing).
 2. Download and backfill about 16 months of data to reach 30 GB.
-3. Batch analytics: A6 and A2 are built; their report numbers need the 10-day run. (A GraphFrames country graph was planned and dropped: MLlib covers the advanced-analytics requirement.)
-4. Kubernetes deployment (Minikube), with Apache Polaris as the catalog.
-5. Monitoring with Prometheus and Grafana.
+3. Kubernetes deployment (Minikube), with Apache Polaris as the catalog.
+4. Monitoring with Prometheus and Grafana.
 
 **Known limitations:**
 - DLQ messages stay in Kafka (14-day retention) and do not reach the lakehouse.
@@ -354,7 +392,7 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 
 ---
 
-## 12. Lessons learned
+## 13. Lessons learned
 
 ### Lesson 1: Two clocks, and where late data really comes from
 
@@ -429,7 +467,7 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 - An extra update-mode copy of G1 (G1-live) next to the append-mode G1. It worked, but its final windows equalled G1 row for row: the same data stored twice.
 
 #### Final Solution
-- G1 itself runs in update mode, upserted by a generic `MergeSink`; a `status` column in ClickHouse labels windows provisional or final. G5 uses the same pattern. Append mode remains in G2, G4 and G8.
+- G1 itself runs in update mode, upserted by a generic `MergeSink`; a `status` column in ClickHouse labels windows provisional or final. G5 uses the same pattern. Append mode remains in G2, G4 and G6.
 - Verified: G1 holds all 10,659 events of the sample; its final windows hold 7,215, equal to Silver in closed windows; 42 windows were re-emitted with new counts and resolved to one row each.
 
 #### Key Takeaways
@@ -448,7 +486,7 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 - Keeping the query and trimming its joins: still duplicates deduplication.
 
 #### Final Solution
-- The table was removed. The same unpivot is one `stack(...)` query on `silver.events` (verified: 25,379 rows, identical to the old table) and moves to the analytics job A6.
+- The table was removed. The same unpivot is one `stack(...)` query on `silver.events` (verified: 25,379 rows, identical to the old table) and moved to the analytics job A1.
 
 #### Key Takeaways
 - A left join can change the row count when keys are not unique, and Spark does not know the lookup keys are unique, so it must run every join. Check `explain()` rather than assuming dead code is pruned.
@@ -465,7 +503,7 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 - Keeping them "just in case". Rejected after checking every view, chart and test.
 
 #### Final Solution
-- Gold stores counts, sums and article-weighted means; ClickHouse views add helper columns (`tone × articles`); Superset metrics are ratios of sums. Unused columns were removed from G1, G2, G3 and G4.
+- Gold stores counts, sums and article-weighted means; ClickHouse views add helper columns (`tone × articles`); Superset metrics are ratios of sums. Every Gold column that no dashboard or check read was removed (G2 now holds only event counts, G4 too), along with unused dashboard metrics.
 - A related bug: a Superset metric named `events` (`SUM(events)`) clashed with the column name, and ClickHouse applies aliases across the whole query, which produced a nested aggregate error. Metric names now never equal column names, enforced by a check in the bundle builder.
 
 #### Key Takeaways
@@ -501,7 +539,7 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 - Fixed sleeps to let the jobs catch up.
 
 #### Final Solution
-- Per-step timings; a `-Quick` mode that skips the restart and re-send steps (2.5 minutes, 39 checks); cheap progress signals (the jobs' own progress logs for Bronze and Silver, ClickHouse for Gold), with `spark-sql` only for the final confirmation.
+- Per-step timings; a `-Quick` mode that skips the restart and re-send steps (2.5 minutes, 40 checks); cheap progress signals (the jobs' own progress logs for Bronze and Silver, ClickHouse for Gold), with `spark-sql` only for the final confirmation.
 - A check that runs every chart's own query through Superset's API. It would have caught the sub-query filter and a chart referencing a removed column (both verified by deliberately broken queries).
 - An earlier false alarm (2 "duplicate" rows) came from 32-bit hash collisions in a distinct count over ~100k keys; checks now use 64-bit `xxhash64`.
 

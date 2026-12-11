@@ -9,7 +9,7 @@ G3  gold.daily_by_event_date      event_date x action country x CAMEO root code
          once per batch (snapshot tagged with query id + batch id, like G1);
       2. the totals of the event dates touched by the batch are recomputed from that log and
          MERGEd into gold.daily_by_event_date (update or insert);
-      3. gold.top_countries_daily (rank per event date) is recomputed for the same dates and
+      3. gold.top_countries_daily (position per event date) is recomputed for the same dates and
          MERGEd, deleting rows that dropped out of the top N.
     Every step is retry-safe: the log append is skipped if already committed, and steps 2-3 set
     values (never add), so running them twice gives the same result. Earlier days' totals keep
@@ -45,7 +45,7 @@ TOP_N = 10
 WATERMARKS_DAYS = (1, 7)   # D6
 
 # Additive measures kept per batch in the log and summed into the totals.
-SUM_COLUMNS = ["events", "conflict_events", "material_conflict_events", "late_events", "articles", "tone_weight"]
+SUM_COLUMNS = ["events", "conflict_events", "late_events", "tone_weight"]
 
 
 def _null_safe_join(left: DataFrame, right: DataFrame, keys: list[str]) -> DataFrame:
@@ -63,55 +63,48 @@ def _null_safe_join(left: DataFrame, right: DataFrame, keys: list[str]) -> DataF
 def daily_partials(silver: DataFrame) -> DataFrame:
     """Partial totals of one micro-batch per (event_date, country, root code)."""
     base = silver.select("event_date", F.col("action_geo_country_iso3").alias("country_iso3"),
-                         "event_root_code", "event_root_label", "quad_class", "is_conflict", "is_late",
-                         "num_articles", "avg_tone")
+                         "event_root_code", "is_conflict", "is_late", "num_articles", "avg_tone")
     has_tone = F.col("avg_tone").isNotNull() & F.col("num_articles").isNotNull()
     sums = base.groupBy(*KEY).agg(
-        F.max("event_root_label").alias("event_root_label"),
         F.count("*").alias("events"),
         F.count_if("is_conflict").alias("conflict_events"),
-        F.count_if(F.col("quad_class") == 4).alias("material_conflict_events"),
         F.count_if("is_late").alias("late_events"),
-        F.coalesce(F.sum("num_articles"), F.lit(0)).cast("long").alias("articles"),
         F.coalesce(F.sum(F.when(has_tone, F.col("num_articles"))), F.lit(0)).cast("long").alias("tone_weight"),
     )
     # UDAF in its own aggregation (INVALID_PANDAS_UDF_PLACEMENT otherwise), joined back on the key
     tone = base.groupBy(*KEY).agg(weighted_mean("avg_tone", "num_articles").alias("weighted_tone"))
     return (_null_safe_join(sums, tone, KEY)
-            .select(*KEY, "event_root_label", *SUM_COLUMNS, "weighted_tone",
+            .select(*KEY, *SUM_COLUMNS, "weighted_tone",
                     F.current_timestamp().alias("_gold_processed_at")))
 
 
 def totals_from_log(log_df: DataFrame) -> DataFrame:
     """Combine any number of batch partials into totals (exact, including the weighted tone)."""
     agg = log_df.groupBy(*KEY).agg(
-        F.max("event_root_label").alias("event_root_label"),
         *[F.sum(c).alias(c) for c in SUM_COLUMNS],
         F.sum(F.col("weighted_tone") * F.col("tone_weight")).alias("_tone_x_weight"),
     )
     return agg.select(
         # counts and the UDAF's weighted tone only: shares are computed from the counts downstream
-        *KEY, "event_root_label", "events", "conflict_events", "material_conflict_events", "late_events",
-        "articles",
+        *KEY, "events", "conflict_events", "late_events",
         F.when(F.col("tone_weight") > 0, F.col("_tone_x_weight") / F.col("tone_weight")).alias("weighted_tone"),
         F.current_timestamp().alias("_gold_processed_at"),
     )
 
 
 def top_countries(totals: DataFrame, n: int = TOP_N) -> DataFrame:
-    """Top n countries per event date. Window functions: rank (ties share a rank), row_number
-    (the stable position used as the key) and each country's share of the day's events."""
+    """Top n countries per event date. Window functions: row_number (the position, also the key)
+    and each country's share of the day's events (sum over the day's window)."""
     by_country = (totals.filter(F.col("country_iso3").isNotNull())
                   .groupBy("event_date", "country_iso3")
                   .agg(F.sum("events").alias("events"), F.sum("conflict_events").alias("conflict_events")))
     day = Window.partitionBy("event_date")
     ordered = day.orderBy(F.desc("events"), F.asc("country_iso3"))
     return (by_country
-            .withColumn("rank", F.rank().over(day.orderBy(F.desc("events"))))
             .withColumn("position", F.row_number().over(ordered))
             .withColumn("share_of_day", F.col("events") / F.sum("events").over(day))
             .filter(F.col("position") <= n)
-            .select("event_date", "position", "rank", "country_iso3", "events", "conflict_events",
+            .select("event_date", "position", "country_iso3", "events",
                     (F.col("conflict_events") / F.col("events")).alias("conflict_share"), "share_of_day",
                     F.current_timestamp().alias("_gold_processed_at")))
 

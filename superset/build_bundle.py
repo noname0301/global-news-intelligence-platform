@@ -60,28 +60,23 @@ DATASETS = {
             col("continent", STR, label="Continent"), col("status", STR, label="Window status"),
             *[col(c, INT) for c in ("events", "events_verbal_coop", "events_material_coop",
                                     "events_verbal_conflict", "events_material_conflict",
-                                    "conflict_events", "late_events")],
+                                    "conflict_events")],
             *[col(c, FLOAT) for c in ("weighted_tone", "stability_index",
                                       "tone_x_articles", "goldstein_x_articles")],
             col("articles", "Nullable(Int64)"),
         ],
         "metrics": [
             metric("total_events", "SUM(events)", "Events", ",d"),
-            metric("total_articles", "SUM(articles)", "Articles", ",d"),
             metric("total_verbal_coop", "SUM(events_verbal_coop)", "Verbal cooperation", ",d"),
             metric("total_material_coop", "SUM(events_material_coop)", "Material cooperation", ",d"),
             metric("total_verbal_conflict", "SUM(events_verbal_conflict)", "Verbal conflict", ",d"),
             metric("total_material_conflict", "SUM(events_material_conflict)", "Material conflict", ",d"),
             metric("conflict_ratio", "SUM(conflict_events) / nullIf(SUM(events), 0)", "Conflict share",
                    ".1%", "Share of events in QuadClass 3-4 (verbal + material conflict)"),
-            metric("material_conflict_ratio", "SUM(events_material_conflict) / nullIf(SUM(events), 0)",
-                   "Material conflict share", ".1%"),
             metric("tone_weighted", "SUM(tone_x_articles) / nullIf(SUM(articles), 0)",
                    "Article-weighted tone", ".2f", "Average tone weighted by number of articles"),
             metric("stability_weighted", "SUM(goldstein_x_articles) / nullIf(SUM(articles), 0)",
                    "Stability index", ".2f", "Goldstein scale weighted by number of articles (-10..10)"),
-            metric("total_late_events", "SUM(late_events)", "Late events", ",d",
-                   "Events reported more than a day after the event date"),
             metric("country_count", "uniqExactIf(country_iso3, country_iso3 != '')", "Countries", ",d"),
         ],
     },
@@ -94,7 +89,7 @@ DATASETS = {
                     col("actor1_iso3", STR, label="From (ISO3)"), col("actor2_iso3", STR, label="To (ISO3)"),
                     col("actor1_country", STR, label="From"), col("actor2_country", STR, label="To"),
                     col("pair", STR, label="Country pair"),
-                    *[col(c, INT) for c in ("events", "conflict_events", "material_conflict_events")],
+                    *[col(c, INT) for c in ("events", "conflict_events")],
                     col("articles", "Nullable(Int64)"),
                     col("tone_x_articles", FLOAT), col("goldstein_x_articles", FLOAT)],
         "metrics": [metric("pair_events", "SUM(events)", "Events", ",d"),
@@ -107,7 +102,7 @@ DATASETS = {
     "dq": {
         "table_name": "v_data_quality_15m",
         "main_dttm_col": "window_start",
-        "description": "Gold G8: data-quality outcomes per 15-minute GDELT batch window.",
+        "description": "Gold G6: data-quality outcomes per 15-minute GDELT batch window.",
         "columns": [col("window_start", TS, True, "Batch window (UTC)"), col("window_end", TS, True),
                     col("category", STR, label="Category"), col("code", STR, label="Code"),
                     col("outcome", STR, label="Outcome"), col("rows", INT)],
@@ -120,13 +115,9 @@ DATASETS = {
                        "Windows overlap: compare windows, never sum them.",
         "columns": [col("window_start", TS, True, "Window start (UTC)"), col("window_end", TS, True),
                     col("country_iso3", STR, label="Country (ISO3)"), col("country_name", STR, label="Country"),
-                    col("events", INT), col("conflict_events", INT), col("material_conflict_events", INT),
-                    col("articles", "Nullable(Int64)"),
-                    col("weighted_tone", FLOAT), col("stability_index", FLOAT)],
+                    col("events", INT)],
         # one row per (window, country): SUM over a point = that window's value for the country/total
-        "metrics": [metric("events_in_hour", "SUM(events)", "Events in the hour", ",d"),
-                    metric("conflict_ratio_hour", "SUM(conflict_events) / nullIf(SUM(events), 0)",
-                           "Conflict share in the hour", ".1%")],
+        "metrics": [metric("events_in_hour", "SUM(events)", "Events in the hour", ",d")],
     },
     "late": {
         "table_name": "v_late_data_completeness",
@@ -145,11 +136,11 @@ DATASETS = {
     "top": {
         "table_name": "v_top_countries_daily",
         "main_dttm_col": "event_date",
-        "description": "Gold G3: top 10 countries per event date (rank / row_number window functions).",
+        "description": "Gold G3: top 10 countries per event date (row_number / windowed share).",
         "columns": [col("event_date", "Date", True, "Event date"), col("position", "Int32", label="#"),
-                    col("rank", "Int32", label="Rank"), col("country_iso3", STR, label="ISO3"),
+                    col("country_iso3", STR, label="ISO3"),
                     col("country_name", STR, label="Country"), col("events", INT, label="Events"),
-                    col("conflict_events", INT), col("conflict_share", "Float64", label="Conflict share"),
+                    col("conflict_share", "Float64", label="Conflict share"),
                     col("share_of_day", "Float64", label="Share of the day")],
         "metrics": [metric("sum_top_events", "SUM(events)", "Events", ",d")],
     },
@@ -264,8 +255,8 @@ CHARTS += [
 ]
 
 # ---------------------------------------------------------------------------
-# Analytics dashboard (batch job A6). Separate from the main dashboard (Kappa rule 6); its tables
-# are empty until `docker compose run --rm spark-analytics a6` has run, and then show the latest run.
+# Analytics dashboard (batch job A1). Separate from the main dashboard (Kappa rule 6); its tables
+# are empty until `docker compose run --rm spark-analytics a1` has run, and then show the latest run.
 # ---------------------------------------------------------------------------
 
 # CAMEO root codes, labelled as in ref.cameo_event_codes
@@ -283,10 +274,19 @@ STUDY_COLUMNS = [col("run_at", "DateTime64(3, 'UTC')", True, "Run at (UTC)"), co
                  col("files_read", STR, label="Files read"), col("rows_out", INT, label="Rows out"),
                  col("seconds_min", "Float64", label="Seconds (best run)"), col("plan", STR, label="Executed plan")]
 DATASETS.update({
-    "a6_latest": {
+    "a1_latest": {
         "table_name": "v_analytics_join_latest", "main_dttm_col": "run_at",
-        "description": "A6 join / pruning / caching study, latest run (one row per experiment).",
-        "columns": STUDY_COLUMNS, "metrics": [metric("a6_rows", "COUNT(*)", "Experiments", ",d")],
+        "description": "A1 join / pruning / caching study, latest run (one row per experiment).",
+        "columns": STUDY_COLUMNS, "metrics": [metric("a1_rows", "COUNT(*)", "Experiments", ",d")],
+    },
+    "a1_pivot": {
+        "table_name": "v_analytics_pivot_latest", "main_dttm_col": "run_at",
+        "description": "A1 pivot: events per country x CAMEO root code, latest run.",
+        "columns": [col("run_at", "DateTime64(3, 'UTC')", True, "Run at (UTC)"),
+                    col("country_iso3", STR, label="ISO3"), col("country_name", STR, label="Country"),
+                    col("events", INT, label="Events"),
+                    *[col(f"root_{c}", INT, label=f"{c} {l}") for c, l in ROOT_LABELS.items()]],
+        "metrics": [metric("a1_countries", "COUNT(*)", "Countries", ",d")],
     },
     "a2_latest": {
         "table_name": "v_analytics_model_latest", "main_dttm_col": "run_at",
@@ -302,41 +302,32 @@ DATASETS.update({
                     col("features", STR, label="Features")],
         "metrics": [metric("a2_runs", "COUNT(*)", "Models", ",d")],
     },
-    "a6_pivot": {
-        "table_name": "v_analytics_pivot_latest", "main_dttm_col": "run_at",
-        "description": "A6 pivot: events per country x CAMEO root code, latest run.",
-        "columns": [col("run_at", "DateTime64(3, 'UTC')", True, "Run at (UTC)"),
-                    col("country_iso3", STR, label="ISO3"), col("country_name", STR, label="Country"),
-                    col("events", INT, label="Events"),
-                    *[col(f"root_{c}", INT, label=f"{c} {l}") for c, l in ROOT_LABELS.items()]],
-        "metrics": [metric("a6_countries", "COUNT(*)", "Countries", ",d")],
-    },
 })
 
 ANALYTICS_CHARTS = [
-    raw_table("A6: join strategies, pruning and caching (latest run)", "a6_latest",
+    raw_table("A1: join strategies, pruning and caching (latest run)", "a1_latest",
               ["step", "strategy", "description", "join_operators", "shuffle_exchanges", "files_read",
                "rows_out", "seconds_min"],
               [("step", True)], {"seconds_min": ".3f", "rows_out": ",d"}, row_limit=50),
+    raw_table("A1: events by country and CAMEO root code (pivot, latest run)", "a1_pivot",
+              ["country_name", "events", *[f"root_{c}" for c in ROOT_LABELS]],
+              [("events", False)], {"events": ",d"}, row_limit=300),
     raw_table("A2: conflict classifier (latest run)", "a2_latest",
               ["model", "train_rows", "test_rows", "conflict_share_test", "baseline_accuracy", "accuracy", "auc",
                "precision", "recall", "f1"],
               [("model", True)],
               {"train_rows": ",d", "test_rows": ",d", "conflict_share_test": ".1%", "baseline_accuracy": ".1%",
                "accuracy": ".1%", "auc": ".3f", "precision": ".1%", "recall": ".1%", "f1": ".3f"}, row_limit=10),
-    raw_table("A6: events by country and CAMEO root code (pivot, latest run)", "a6_pivot",
-              ["country_name", "events", *[f"root_{c}" for c in ROOT_LABELS]],
-              [("events", False)], {"events": ",d"}, row_limit=300),
 ]
 CHARTS += ANALYTICS_CHARTS
 
 ANALYTICS_NOTES = {
-    "a6_about": (
-        "**Analytics (batch jobs, run on demand).** A6, the Spark study: "
-        "`docker compose run --rm spark-analytics a6`; A2, the MLlib conflict classifier: "
+    "a1_about": (
+        "**Analytics (batch jobs, run on demand).** A1, the Spark study: "
+        "`docker compose run --rm spark-analytics a1`; A2, the MLlib conflict classifier: "
         "`docker compose run --rm spark-analytics a2` (useful only if it beats the baseline, always "
         "predicting *no conflict*). Stop the streaming jobs first for clean timings "
-        "(`docker compose stop spark-bronze spark-silver spark-gold`). **Empty until A6 has run**; then "
+        "(`docker compose stop spark-bronze spark-silver spark-gold`). **Empty until A1 has run**; then "
         "the tables show the latest run. Every run is kept in ClickHouse, to compare data volumes: "
         "`SELECT run_at, events_rows, experiment, seconds_min FROM gnip.v_analytics_join_runs`. "
         "The plans are the evidence: a storage-partitioned join has **0 shuffles**, a sort-merge join 2. "
@@ -346,10 +337,10 @@ ANALYTICS_NOTES = {
     ),
 }
 ANALYTICS_LAYOUT = [
-    [("note:a6_about", 12, 14)],
-    [("A6: join strategies, pruning and caching (latest run)", 12, 60)],
+    [("note:a1_about", 12, 14)],
+    [("A1: join strategies, pruning and caching (latest run)", 12, 60)],
+    [("A1: events by country and CAMEO root code (pivot, latest run)", 12, 60)],
     [("A2: conflict classifier (latest run)", 12, 22)],
-    [("A6: events by country and CAMEO root code (pivot, latest run)", 12, 60)],
 ]
 
 # Dashboard rows: (chart name, width of 12, height)
@@ -380,7 +371,7 @@ LAYOUT = [
 DASHBOARDS = [
     {"key": "overview", "title": "GDELT global news: live overview", "slug": "gnip-overview",
      "layout": LAYOUT, "notes": NOTES, "refresh": 10},   # live demo: Gold emits a window per 15 GDELT minutes
-    {"key": "analytics", "title": "GNIP analytics: Spark study (A6) and conflict classifier (A2)", "slug": "gnip-analytics",
+    {"key": "analytics", "title": "GNIP analytics: Spark study (A1) and conflict classifier (A2)", "slug": "gnip-analytics",
      "layout": ANALYTICS_LAYOUT, "notes": ANALYTICS_NOTES, "refresh": 0},   # batch results: no auto-refresh
 ]
 

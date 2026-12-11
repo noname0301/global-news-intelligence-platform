@@ -31,7 +31,7 @@ def test_partials_counts_and_udaf_tone(spark, refs):
     a = p[(D1, "CHN", "08")]
     assert (a.events, a.conflict_events, a.tone_weight, a.weighted_tone) == (1, 0, 10, -2.0)
     b = p[(D1, "CHN", "19")]
-    assert (b.events, b.conflict_events, b.material_conflict_events) == (1, 1, 1)
+    assert (b.events, b.conflict_events) == (1, 1)
     assert not {"mentions", "goldstein_sum", "goldstein_n"} & set(b.asDict())
     n = p[(D1, None, "08")]                                                     # NULL key kept, UDAF joined
     assert n.events == 1 and n.weighted_tone == pytest.approx(-0.86207961268171)
@@ -48,12 +48,12 @@ def test_totals_recombine_batches_exactly(spark, refs):
     assert two_batches[k].weighted_tone == pytest.approx(0.25) == one_pass[k].weighted_tone  # (-20+30)/40
 
 
-def test_top_countries_rank_position_share(spark, refs):
+def test_top_countries_position_and_share(spark, refs):
     lines = [line(GlobalEventID=str(i), ActionGeo_CountryCode=c)
              for i, c in enumerate(["CH", "CH", "CH", "US", "US", "UK", "UK"])]
     top = top_countries(totals_from_log(daily_partials(silver(spark, refs, *lines))), n=2).collect()
-    assert [(r.position, r.rank, r.country_iso3, r.events) for r in top] == [(1, 1, "CHN", 3), (2, 2, "GBR", 2)]
-    assert top[0].share_of_day == pytest.approx(3 / 7)                       # USA tied at rank 2, position 3: cut
+    assert [(r.position, r.country_iso3, r.events) for r in top] == [(1, "CHN", 3), (2, "GBR", 2)]
+    assert top[0].share_of_day == pytest.approx(3 / 7)        # USA ties GBR at 2 events: position 3 (by name), cut
 
 
 @pytest.fixture

@@ -225,7 +225,7 @@ services:
         condition: service_healthy
 
   # Batch analytics jobs (downstream only, Kappa rule 6): the job name is the argument, e.g.
-  #   docker compose run --rm spark-analytics a6
+  #   docker compose run --rm spark-analytics a1
   # For meaningful timings stop the streaming jobs first (they share the worker's cores):
   #   docker compose stop spark-bronze spark-silver spark-gold
   spark-analytics:
@@ -233,7 +233,7 @@ services:
     container_name: gnip-spark-analytics
     hostname: spark-analytics
     profiles: ["jobs"]
-    # entrypoint, not command: `docker compose run ... a6` appends the job name to it
+    # entrypoint, not command: `docker compose run ... a1` appends the job name to it
     entrypoint: ["/opt/entrypoint.sh", "/opt/spark/bin/spark-submit", "--conf", "spark.cores.max=4",
                  "/opt/app/analytics/run.py"]
     depends_on:
@@ -243,7 +243,7 @@ services:
         condition: service_healthy
       clickhouse-init:
         condition: service_completed_successfully
-    environment:   # ClickHouse writer: A6 copies its results for the analytics dashboard
+    environment:   # ClickHouse writer: A1 copies its results for the analytics dashboard
       <<: [*lakehouse-s3-env, *clickhouse-writer-env]
 
   # Silver streaming job: bronze.events -> silver.events / events_quarantine.
@@ -264,7 +264,7 @@ services:
     ports:
       - "127.0.0.1:4042:4040"   # this job's Spark UI
 
-  # Gold streaming job: silver.* -> gold.*. Closed windows are appended (G1, G2, G4, G8; window
+  # Gold streaming job: silver.* -> gold.*. Closed windows are appended (G1, G2, G4, G6; window
   # state in RocksDB); totals by event date are merged (G3, MERGE).
   # Each micro-batch is written to the Gold Iceberg table and to the ClickHouse serving copy.
   spark-gold:

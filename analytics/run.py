@@ -1,7 +1,7 @@
 """Entry point for the batch analytics jobs: one Compose service, the job name as argument.
 
-    docker compose run --rm spark-analytics a6            # join, pivot and plan study
-    docker compose run --rm spark-analytics a6 --repeat 3
+    docker compose run --rm spark-analytics a1            # join, pivot and plan study
+    docker compose run --rm spark-analytics a1 --repeat 3
     docker compose run --rm spark-analytics a2            # MLlib conflict classifier
 
 Analytics jobs read the Silver / Gold / ref Iceberg tables and write lakehouse.analytics.*.
@@ -14,7 +14,7 @@ from __future__ import annotations
 import sys
 
 JOBS = {
-    "a6": "analytics.a6_join_study",
+    "a1": "analytics.a1_join_study",
     "a2": "analytics.a2_conflict_classifier",
 }
 

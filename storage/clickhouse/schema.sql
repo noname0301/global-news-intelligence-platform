@@ -1,7 +1,7 @@
 -- Serving copy of the Gold tables (Gold Iceberg tables are the system of record).
 -- Applied on every `docker compose up` by the one-shot clickhouse-init service (init.sh), so it must stay
--- idempotent: CREATE TABLE IF NOT EXISTS, CREATE OR REPLACE VIEW. Changing an existing table's
--- columns needs an ALTER statement here (or a reset + replay).
+-- idempotent: CREATE TABLE IF NOT EXISTS, CREATE OR REPLACE VIEW. Changing a table's columns needs
+-- a reset and replay (docker compose down -v), as for the Gold Iceberg tables.
 --
 -- Retry safety: the Gold job may write the same micro-batch twice after a failure, and a replay
 -- rewrites rows that already exist. ReplacingMergeTree keeps one row per ORDER BY key (the newest
@@ -24,7 +24,6 @@ CREATE TABLE IF NOT EXISTS gnip.events_15m
     events_verbal_conflict   Int64,
     events_material_conflict Int64,
     conflict_events          Int64,
-    late_events              Int64,
     articles                 Nullable(Int64),
     weighted_tone            Nullable(Float64),
     stability_index          Nullable(Float64),
@@ -33,11 +32,6 @@ CREATE TABLE IF NOT EXISTS gnip.events_15m
 ENGINE = ReplacingMergeTree(_gold_processed_at)
 PARTITION BY toYYYYMM(window_start)
 ORDER BY (window_start, country_iso3);
--- Removed 2026-12-10 (never read: ratios and plain means don't combine across windows). Kept
--- idempotent for volumes created before that.
-ALTER TABLE gnip.events_15m
-    DROP COLUMN IF EXISTS conflict_share, DROP COLUMN IF EXISTS material_conflict_share,
-    DROP COLUMN IF EXISTS mentions, DROP COLUMN IF EXISTS avg_tone, DROP COLUMN IF EXISTS avg_goldstein;
 
 -- G2: events per 1-hour window sliding every 15 minutes x action country. Windows overlap: never
 -- sum events across windows (each event is in 4 of them); compare windows instead.
@@ -47,19 +41,13 @@ CREATE TABLE IF NOT EXISTS gnip.events_hourly_sliding
     window_end               DateTime('UTC'),
     country_iso3             LowCardinality(String),
     events                   Int64,
-    conflict_events          Int64,
-    material_conflict_events Int64,
-    articles                 Nullable(Int64),
-    weighted_tone            Nullable(Float64),
-    stability_index          Nullable(Float64),
     _gold_processed_at       DateTime64(3, 'UTC')
 )
 ENGINE = ReplacingMergeTree(_gold_processed_at)
 PARTITION BY toYYYYMM(window_start)
 ORDER BY (window_start, country_iso3);
-ALTER TABLE gnip.events_hourly_sliding DROP COLUMN IF EXISTS conflict_share;   -- removed 2026-12-10
 
--- G8: data-quality outcomes per 15-minute window (GDELT batch time)
+-- G6: data-quality outcomes per 15-minute window (GDELT batch time)
 CREATE TABLE IF NOT EXISTS gnip.data_quality_15m
 (
     window_start       DateTime('UTC'),
@@ -107,7 +95,7 @@ FROM
         if(e.country_iso3 = '', 'Unknown location', if(c.name = '', e.country_iso3, c.name)) AS country_name,
         if(e.country_iso3 = '', 'Unknown', if(c.continent_name = '', 'Other', c.continent_name)) AS continent,
         e.events, e.events_verbal_coop, e.events_material_coop, e.events_verbal_conflict,
-        e.events_material_conflict, e.conflict_events, e.late_events,
+        e.events_material_conflict, e.conflict_events,
         e.articles, e.weighted_tone, e.stability_index,
         -- additive helpers, so dashboards can re-aggregate weighted means correctly over any range
         e.weighted_tone * e.articles   AS tone_x_articles,
@@ -115,10 +103,6 @@ FROM
     FROM gnip.events_15m AS e FINAL
     LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c ON c.iso3 = e.country_iso3
 ) AS v;
-
--- G1-live (a separate update-mode copy of G1) was merged into G1 on 2026-12-10.
-DROP VIEW IF EXISTS gnip.v_events_15m_live;
-DROP TABLE IF EXISTS gnip.events_15m_live;
 
 CREATE OR REPLACE VIEW gnip.v_data_quality_15m AS
 SELECT window_start, window_end, category, code,
@@ -133,30 +117,23 @@ CREATE TABLE IF NOT EXISTS gnip.daily_by_event_date
     event_date               Date,
     country_iso3             LowCardinality(String),
     event_root_code          LowCardinality(String),
-    event_root_label         Nullable(String),
     events                   Int64,
     conflict_events          Int64,
-    material_conflict_events Int64,
     late_events              Int64,
-    articles                 Int64,
-    weighted_tone            Nullable(Float64),
+    weighted_tone            Nullable(Float64),   -- the custom pandas UDAF's output
     _gold_processed_at       DateTime64(3, 'UTC')
 )
 ENGINE = ReplacingMergeTree(_gold_processed_at)
 PARTITION BY toYear(event_date)
 ORDER BY (event_date, country_iso3, event_root_code);
-ALTER TABLE gnip.daily_by_event_date   -- removed 2026-12-10 (never read)
-    DROP COLUMN IF EXISTS conflict_share, DROP COLUMN IF EXISTS mentions, DROP COLUMN IF EXISTS avg_goldstein;
 
--- G3: top countries per event date (window functions rank/row_number in Gold)
+-- G3: top countries per event date (window functions row_number and sum over the day in Gold)
 CREATE TABLE IF NOT EXISTS gnip.top_countries_daily
 (
     event_date         Date,
     position           Int32,
-    rank               Int32,
     country_iso3       String,
     events             Int64,
-    conflict_events    Int64,
     conflict_share     Float64,
     share_of_day       Float64,
     _gold_processed_at DateTime64(3, 'UTC')
@@ -177,8 +154,6 @@ CREATE TABLE IF NOT EXISTS gnip.daily_by_event_date_wm
 ENGINE = ReplacingMergeTree(_gold_processed_at)
 PARTITION BY toYear(event_date)
 ORDER BY (watermark_days, event_date, country_iso3);
-ALTER TABLE gnip.daily_by_event_date_wm   -- removed 2026-12-10 (G4 only measures completeness)
-    DROP COLUMN IF EXISTS conflict_events, DROP COLUMN IF EXISTS articles;
 
 -- Late data: G3 (accepts any lateness) vs G4 (1-day / 7-day watermark) per event date.
 -- A day counts as closed for a watermark once G4 has written that day or any later day for it
@@ -208,9 +183,9 @@ LEFT JOIN wm ON wm.event_date = g3.event_date
 CROSS JOIN closed;
 
 CREATE OR REPLACE VIEW gnip.v_top_countries_daily AS
-SELECT t.event_date, t.position, t.rank, t.country_iso3,
+SELECT t.event_date, t.position, t.country_iso3,
        if(c.name = '', t.country_iso3, c.name) AS country_name,
-       t.events, t.conflict_events, t.conflict_share, t.share_of_day
+       t.events, t.conflict_share, t.share_of_day
 FROM gnip.top_countries_daily AS t FINAL
 LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c ON c.iso3 = t.country_iso3;
 
@@ -218,8 +193,7 @@ LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c ON c.iso3 = t.country_iso3
 CREATE OR REPLACE VIEW gnip.v_events_hourly_sliding AS
 SELECT s.window_start, s.window_end, s.country_iso3,
        if(s.country_iso3 = '', 'Unknown location', if(c.name = '', s.country_iso3, c.name)) AS country_name,
-       s.events, s.conflict_events, s.material_conflict_events, s.articles,
-       s.weighted_tone, s.stability_index
+       s.events
 FROM gnip.events_hourly_sliding AS s FINAL
 LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c ON c.iso3 = s.country_iso3;
 
@@ -233,7 +207,6 @@ CREATE TABLE IF NOT EXISTS gnip.dyads_daily
     actor2_iso3              LowCardinality(String),
     events                   Int64,
     conflict_events          Int64,
-    material_conflict_events Int64,
     articles                 Nullable(Int64),
     weighted_tone            Nullable(Float64),
     stability_index          Nullable(Float64),
@@ -249,7 +222,7 @@ SELECT
     if(c1.name = '', d.actor1_iso3, c1.name) AS actor1_country,
     if(c2.name = '', d.actor2_iso3, c2.name) AS actor2_country,
     concat(if(c1.name = '', d.actor1_iso3, c1.name), ' → ', if(c2.name = '', d.actor2_iso3, c2.name)) AS pair,
-    d.events, d.conflict_events, d.material_conflict_events, d.articles,
+    d.events, d.conflict_events, d.articles,
     -- additive helpers, so weighted means re-aggregate correctly over any range
     d.weighted_tone * d.articles   AS tone_x_articles,
     d.stability_index * d.articles AS goldstein_x_articles
@@ -258,10 +231,10 @@ LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c1 ON c1.iso3 = d.actor1_iso
 LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c2 ON c2.iso3 = d.actor2_iso3;
 
 -- ---------------------------------------------------------------------------
--- Analytics (batch job A6, analytics/a6_join_study.py): copied here at the end of each run for the
+-- Analytics (batch job A1, analytics/a1_join_study.py): copied here at the end of each run for the
 -- separate "analytics" dashboard. Never part of the main dashboard (Kappa rule 6). Every run is
 -- kept, keyed by run_id (a retried insert replaces the same rows); the views show the latest run.
--- Empty until A6 has run: the views then return no rows (no error).
+-- Empty until A1 has run: the views then return no rows (no error).
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS gnip.analytics_join_study
@@ -272,14 +245,10 @@ CREATE TABLE IF NOT EXISTS gnip.analytics_join_study
     strategy            String,
     description         String,
     events_rows         Int64,
-    locations_rows      Int64,
     rows_out            Int64,
     seconds_min         Float64,
-    seconds_runs        Array(Float64),
     join_operators      String,
     shuffle_exchanges   Int32,
-    broadcast_exchanges Int32,
-    cached_scans        Int32,
     files_planned       Nullable(Int64),
     files_total         Nullable(Int64),
     plan                String
@@ -317,13 +286,13 @@ CREATE TABLE IF NOT EXISTS gnip.analytics_country_root_pivot
 ENGINE = ReplacingMergeTree
 ORDER BY (run_id, country_iso3);
 
--- step: the experiments in the order A6 runs them (for sorting the dashboard tables)
+-- step: the experiments in the order A1 runs them (for sorting the dashboard tables)
 CREATE OR REPLACE VIEW gnip.v_analytics_join_runs AS
 SELECT
     run_id, run_at, experiment,
     transform(CAST(experiment AS String), ['broadcast_join', 'sort_merge_same_join', 'sort_merge_large', 'storage_partitioned', 'multi_join', 'scan_all_days', 'scan_one_day', 'aggregate_no_cache', 'aggregate_cached'], [1, 2, 3, 4, 5, 6, 7, 8, 9], 99) AS step,
-    strategy, description, events_rows, locations_rows, rows_out, seconds_min, seconds_runs,
-    join_operators, shuffle_exchanges, broadcast_exchanges, cached_scans, files_planned, files_total,
+    strategy, description, events_rows, rows_out, seconds_min,
+    join_operators, shuffle_exchanges, files_planned, files_total,
     -- partition pruning rows only: "16 of 160"
     if(files_total IS NULL, '', concat(toString(files_planned), ' of ', toString(files_total))) AS files_read,
     plan
@@ -359,8 +328,7 @@ CREATE TABLE IF NOT EXISTS gnip.analytics_model_metrics
     auc                 Float64,
     precision           Float64,
     recall              Float64,
-    f1                  Float64,
-    seconds_train       Float64
+    f1                  Float64
 )
 ENGINE = ReplacingMergeTree
 ORDER BY (run_id, model);

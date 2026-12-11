@@ -1,5 +1,5 @@
 """Gold streaming job: lakehouse.silver.* -> dashboard tables (update-mode G1 and G5, append-mode
-windowed G2, G4, G8, G3 MERGE by event date).
+windowed G2, G4, G6, G3 MERGE by event date).
 
     spark-submit /opt/app/streaming/gold_pipeline.py                  # live: micro-batch every 10 s
     spark-submit /opt/app/streaming/gold_pipeline.py --available-now  # process the backlog, then exit
@@ -10,18 +10,18 @@ own checkpoint. Implemented so far:
     gold_events_15m           G1  silver.events            -> gold.events_15m (update mode, MERGE)
     gold_dyads_daily          G5  silver.events            -> gold.dyads_daily (update mode, MERGE)
     gold_events_hourly_sliding G2 silver.events            -> gold.events_hourly_sliding
-    gold_data_quality_15m     G8  silver.events + quarantine -> gold.data_quality_15m
+    gold_data_quality_15m     G6  silver.events + quarantine -> gold.data_quality_15m
     gold_daily_by_event_date  G3  silver.events            -> gold.daily_by_event_date (+ _log,
                                                               gold.top_countries_daily), MERGE
     gold_daily_wm_1d / _7d    G4  silver.events            -> gold.daily_by_event_date_wm
 G3 and G4 are in streaming/gold_event_date.py.
 
 How rows are produced: Spark keeps each open window's running aggregates in state (RocksDB),
-bounded by the watermark (latest event time - 30 min for G1/G2/G5/G8).
+bounded by the watermark (latest event time - 30 min for G1/G2/G5/G6).
 - Update mode (G1, G5): every micro-batch re-emits the windows whose counts changed, so the
   dashboard sees the current 15-minute window filling up. A window's row is provisional until the
   watermark passes its end; then it is final and its state is dropped.
-- Append mode (G2, G4, G8): a window's row is written once, when the watermark passes its end,
+- Append mode (G2, G4, G6): a window's row is written once, when the watermark passes its end,
   and never modified.
 In both modes rows arriving after their window closed are dropped (numRowsDroppedByWatermark).
 G3 instead has no watermark and updates its tables by MERGE (see gold_event_date.py).
@@ -78,7 +78,6 @@ def events_15m(silver: DataFrame) -> DataFrame:
            .agg(F.count("*").alias("events"),
                 *quad_counts,
                 F.count_if("is_conflict").alias("conflict_events"),
-                F.count_if("is_late").alias("late_events"),
                 F.sum("num_articles").alias("articles"),
                 weighted_avg("avg_tone", "num_articles").alias("weighted_tone"),
                 weighted_avg("goldstein_scale", "num_articles").alias("stability_index")))
@@ -86,7 +85,7 @@ def events_15m(silver: DataFrame) -> DataFrame:
         F.col("w.start").alias("window_start"),
         F.col("w.end").alias("window_end"),
         "country_iso3",
-        "events", *QUAD_COLUMNS.values(), "conflict_events", "late_events",
+        "events", *QUAD_COLUMNS.values(), "conflict_events",
         # Only additive measures and article-weighted means: ratios (conflict share) and plain means
         # can't be combined across windows, so dashboards compute them from these sums instead.
         "articles", "weighted_tone", "stability_index",
@@ -99,23 +98,16 @@ def events_15m(silver: DataFrame) -> DataFrame:
 # ---------------------------------------------------------------------------
 
 def events_hourly_sliding(silver: DataFrame) -> DataFrame:
-    """Sliding window on dateadded_ts: a smoothed version of G1 (each 15-minute batch counts in four
-    overlapping hourly windows), the input for trend and anomaly views. Windows overlap, so their
-    values must never be summed across windows; shares are computed from the counts downstream."""
+    """Sliding window on dateadded_ts: events per hour, recomputed every 15 minutes (each 15-minute
+    batch counts in four overlapping hourly windows), a smoothed trend of G1. Windows overlap, so
+    their values must never be summed across windows."""
     agg = (silver
            .withWatermark("dateadded_ts", WATERMARK)
            .groupBy(F.window("dateadded_ts", SLIDING_WINDOW, SLIDE).alias("w"),
                     F.col("action_geo_country_iso3").alias("country_iso3"))
-           .agg(F.count("*").alias("events"),
-                F.count_if("is_conflict").alias("conflict_events"),
-                F.count_if(F.col("quad_class") == 4).alias("material_conflict_events"),
-                F.sum("num_articles").alias("articles"),
-                weighted_avg("avg_tone", "num_articles").alias("weighted_tone"),
-                weighted_avg("goldstein_scale", "num_articles").alias("stability_index")))
+           .agg(F.count("*").alias("events")))
     return agg.select(
-        F.col("w.start").alias("window_start"), F.col("w.end").alias("window_end"), "country_iso3",
-        "events", "conflict_events", "material_conflict_events",
-        "articles", "weighted_tone", "stability_index",
+        F.col("w.start").alias("window_start"), F.col("w.end").alias("window_end"), "country_iso3", "events",
         F.current_timestamp().alias("_gold_processed_at"),
     )
 
@@ -140,19 +132,18 @@ def dyads_daily(silver: DataFrame) -> DataFrame:
                     F.col("actor2_country_iso3").alias("actor2_iso3"))
            .agg(F.count("*").alias("events"),
                 F.count_if("is_conflict").alias("conflict_events"),
-                F.count_if(F.col("quad_class") == 4).alias("material_conflict_events"),
                 F.sum("num_articles").alias("articles"),
                 weighted_avg("avg_tone", "num_articles").alias("weighted_tone"),
                 weighted_avg("goldstein_scale", "num_articles").alias("stability_index")))
     return agg.select(
         F.col("w.start").alias("window_start"), F.col("w.end").alias("window_end"), "actor1_iso3", "actor2_iso3",
-        "events", "conflict_events", "material_conflict_events", "articles", "weighted_tone", "stability_index",
+        "events", "conflict_events", "articles", "weighted_tone", "stability_index",
         F.current_timestamp().alias("_gold_processed_at"),
     )
 
 
 # ---------------------------------------------------------------------------
-# G8: data quality per 15-minute window (union of two streams)
+# G6: data quality per 15-minute window (union of two streams)
 # ---------------------------------------------------------------------------
 
 def data_quality_15m(silver: DataFrame, quarantine: DataFrame) -> DataFrame:

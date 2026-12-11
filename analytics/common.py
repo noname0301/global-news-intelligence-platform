@@ -1,4 +1,4 @@
-"""Helpers shared by the batch analytics jobs (A2, A6)."""
+"""Helpers shared by the batch analytics jobs (A1, A2)."""
 from __future__ import annotations
 
 from pyspark.sql import DataFrame, SparkSession

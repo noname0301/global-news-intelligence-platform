@@ -62,7 +62,7 @@ DEDUP_WATERMARK = "1 day"      # D2: how long (in GDELT event time) an event ID 
 LATE_THRESHOLD_DAYS = 1        # D3: is_late = report lag > 1 day
 TONE_NEGATIVE = -1.5           # D5: avg_tone below this -> tone_category "negative"
 TONE_POSITIVE = 1.5            # D5: avg_tone above this -> tone_category "positive"
-BUCKETS = 16                   # D9: hash buckets on global_event_id in the table partitioning
+BUCKETS = 16                   # D8: hash buckets on global_event_id in the table partitioning
 
 BRONZE_TABLE = "lakehouse.bronze.events"
 NAMESPACE = "lakehouse.silver"
@@ -287,7 +287,7 @@ def enrich(df: DataFrame, refs: dict[str, DataFrame]) -> DataFrame:
 # Steps 5b + 8: soft flags, derived columns, custom UDF, final schema
 #
 # Soft flags mark rows that are usable but unusual. Unlike hard rules they never remove a row:
-# they are listed in `dq_flags`, and Gold G8 counts them per 15 minutes.
+# they are listed in `dq_flags`, and Gold G6 counts them per 15 minutes.
 # ---------------------------------------------------------------------------
 
 # One tldextract instance per Python worker process, created on first use (see below).

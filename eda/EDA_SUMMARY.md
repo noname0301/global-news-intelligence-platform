@@ -71,7 +71,7 @@ docker run --rm -v "${PWD}:/w:ro" -w /w gnip/spark:3.5.9-iceberg1.10.1 python3 e
 - **GDELT rounds vague past dates.** 97.8% of reports more than 31 days late have the same day of month as their publication date: "last month" becomes exactly one month earlier, "last year" exactly one year earlier. That explains the few distinct `Day` values.
 - `MonthYear` and `Year` always agree with `Day`. `FractionDate` is approximate (error up to 0.011); don't use it.
 
-**Consequence for the design:** windows use `DATEADDED` (G1, G2) or the batch time `_batch_ts` (G8, so quarantined rows count too), with a 30-minute watermark. Totals by `Day` either accept any lateness by updating earlier days (G3, `MERGE`) or use a watermark measured in days (G4: 1 vs 7 days). About 1.5% of events are reported more than a day late.
+**Consequence for the design:** windows use `DATEADDED` (G1, G2, G5) or the batch time `_batch_ts` (G6, so quarantined rows count too), with a 30-minute watermark. Totals by `Day` either accept any lateness by updating earlier days (G3, `MERGE`) or use a watermark measured in days (G4: 1 vs 7 days). About 1.5% of events are reported more than a day late.
 
 ## 5. Content (both feeds)
 
@@ -125,7 +125,7 @@ NumSources ≤ NumArticles ≤ NumMentions;  NumArticles ≈ NumMentions
 SOURCEURL 1 : N events (an article yields ~3.5 events); no article in both feeds
 ```
 
-**Natural graph:** countries are vertices, and a directed edge Actor1Country → Actor2Country carries a count, average Goldstein and average tone (7,764 edges in 10 days). This is the planned G5 table and the GraphFrames input.
+**Natural graph:** countries are vertices, and a directed edge Actor1Country → Actor2Country carries a count, average Goldstein and average tone (7,764 edges in 10 days). This is the G5 table (country pairs per day).
 
 ## 7. Lookup coverage: codes in the data that GDELT's lookup files lack
 
@@ -155,31 +155,26 @@ The translated feed adds **no new unknown codes**, only more of the same. All ar
 
 | Metric | Definition | Where |
 |---|---|---|
-| Event volume | count(events) | G1 (15 min), G2 (1 h sliding), G3 (event date) |
-| Conflict share | (Q3 + Q4) / all | G1, G2, G3 |
-| Material conflict share | Q4 / all | G1 (G3 stores the Q4 count) |
-| Article-weighted tone | Σ(AvgTone · NumArticles) / Σ NumArticles | G1, G2, G3 (UDAF) |
-| Stability index | Σ(Goldstein · NumArticles) / Σ NumArticles | G1, G2 |
+| Event volume | count(events) | G1 (15 min), G2 (1 h sliding), G3 (event date), G5 (country pair) |
+| Conflict share | (Q3 + Q4) / all, computed from the counts | G1, G3 (top 10), G5 |
+| Article-weighted tone | Σ(AvgTone · NumArticles) / Σ NumArticles | G1, G5; G3 (the custom UDAF) |
+| Stability index | Σ(Goldstein · NumArticles) / Σ NumArticles | G1, G5 |
 | Late reports / completeness | lag > 1 day; G4 kept ÷ G3 all | G3, G4 |
-| Data quality | valid / flagged / quarantined per batch | G8 |
-| Translated share | translated events / all, per country | candidate (Silver keeps `_source_set`) |
-| Dyad relationship | count, avg Goldstein, avg tone per Actor1Country → Actor2Country | G5 (built; the planned GraphFrames job was dropped) |
-| Source attention | events, tone, conflict share per domain | not built (G7 dropped 2026-12-10); `registered_domain` feeds A2 |
-| Volume anomaly | 15-min count vs rolling baseline per country | G6 (planned) |
+| Data quality | valid / flagged / quarantined per batch | G6 |
 
 ## 10. How the data maps to the Spark requirements
 
 | Requirement | Use on this data |
 |---|---|
-| Window functions | `rank` / `row_number` of top countries per event date (G3); `lag` and rolling 7-day averages (analytics) |
-| Pivot / unpivot | Pivot country × QuadClass (conditional sums in streaming, `pivot` in analytics); **unpivot** the three geo groups with `stack` at query time (transformation plan §4.4; `silver.event_locations` removed 2026-12-10) |
+| Window functions | Time windows (G1, G2, G5); `row_number` and the share of the day for the top countries per event date (G3) |
+| Pivot / unpivot | Per-QuadClass counts as conditional sums in streaming (G1); `pivot` country × CAMEO root code and `stack` unpivot of the three location groups in analytics (A1) |
 | Custom aggregation | Article-weighted tone as a pandas UDAF (G3) |
-| UDFs | Domain from `SOURCEURL` (pandas UDF, tldextract) |
+| UDFs | Registered domain from `SOURCEURL` (pandas UDF, tldextract) |
 | Broadcast joins | 11 broadcast joins on 5 small lookup tables in Silver (≤ 311 rows each) |
-| Sort-merge joins | Large-to-large joins in analytics (e.g. events × events by dyad over time; English vs translated coverage) |
+| Sort-merge joins | Events × location rows in A1: sort-merge vs broadcast vs storage-partitioned join |
 | Partitioning / bucketing | Silver `days(dateadded_ts)` + `bucket(16, global_event_id)`; Gold by day / month |
-| Streaming | Watermarks on `DATEADDED` (30 min) and on `Day` (1 vs 7 days); deduplication state; append and `MERGE` outputs |
-| MLlib / GraphFrames / statistics | Built: an MLlib conflict classifier (A2). Ideas not built: clustering countries by event mix; dyad graph (PageRank, communities); hourly seasonality (2.1× daily cycle) and anomalies |
+| Streaming | Watermarks on `DATEADDED` (30 min) and on `Day` (1 vs 7 days); deduplication state; append, update and `MERGE` outputs |
+| MLlib | Conflict classifier from event context (A2) |
 
 ## 11. Validation rules derived from the EDA (implemented in Silver)
 

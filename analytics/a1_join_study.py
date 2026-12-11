@@ -1,6 +1,6 @@
-"""A6: join, pivot and plan study (batch, on demand). Evidence for the report's Spark requirements.
+"""A1: join, pivot and plan study (batch, on demand). Evidence for the report's Spark requirements.
 
-    docker compose run --rm spark-analytics a6 [--repeat N]
+    docker compose run --rm spark-analytics a1 [--repeat N]
 
 Outputs (namespace lakehouse.analytics):
 - country_root_pivot   pivot: one row per country, one column per CAMEO root code (events).
@@ -44,14 +44,14 @@ from datetime import datetime, timezone
 
 import pandas as pd
 from pyspark.sql import DataFrame, Observation, SparkSession, functions as F
-from pyspark.sql.types import (ArrayType, DoubleType, IntegerType, LongType, StringType, StructField,
+from pyspark.sql.types import (DoubleType, IntegerType, LongType, StringType, StructField,
                                StructType, TimestampType)
 
 from analytics.common import NAMESPACE, write_table
 from streaming.common import setup_logging
 from streaming.serving import ClickHouseConfig, insert
 
-log = logging.getLogger("a6")
+log = logging.getLogger("a1")
 
 SILVER_EVENTS = "lakehouse.silver.events"
 G3_DAILY = "lakehouse.gold.daily_by_event_date"
@@ -60,7 +60,7 @@ EVENT_CODES = "lakehouse.ref.cameo_event_codes"
 
 ROOT_CODES = [f"{r:02d}" for r in range(1, 21)]   # CAMEO root codes 01..20
 JOIN_KEYS = ["global_event_id", "dateadded_ts"]  # cover both partition transforms of silver.events
-BUCKETS = 16                                     # same as silver.events (D9)
+BUCKETS = 16                                     # same as silver.events (D8)
 
 # Iceberg + Spark 3.5 storage-partitioned join: both sides report how their data is grouped by
 # partition, and Spark skips the shuffle when the groupings match the join keys.
@@ -78,11 +78,10 @@ STUDY_SCHEMA = StructType([
     StructField("run_id", StringType()), StructField("run_at", TimestampType()),
     StructField("experiment", StringType()), StructField("strategy", StringType()),
     StructField("description", StringType()),
-    StructField("events_rows", LongType()), StructField("locations_rows", LongType()),
+    StructField("events_rows", LongType()),
     StructField("rows_out", LongType()),
-    StructField("seconds_min", DoubleType()), StructField("seconds_runs", ArrayType(DoubleType())),
+    StructField("seconds_min", DoubleType()),
     StructField("join_operators", StringType()), StructField("shuffle_exchanges", IntegerType()),
-    StructField("broadcast_exchanges", IntegerType()), StructField("cached_scans", IntegerType()),
     StructField("files_planned", LongType()), StructField("files_total", LongType()),
     StructField("plan", StringType()),
 ])
@@ -113,13 +112,12 @@ def event_locations(events: DataFrame) -> DataFrame:
 
 
 def plan_summary(plan: str) -> dict:
-    """What a physical plan does, from its text: join operators, shuffles, broadcasts, cached scans."""
+    """What a physical plan does, from its text: the join operators and the number of shuffles.
+    (Broadcasts show as BroadcastHashJoin, a cached input as InMemoryTableScan in the stored plan.)"""
     joins = re.findall(r"\b(SortMergeJoin|BroadcastHashJoin|ShuffledHashJoin|BroadcastNestedLoopJoin|CartesianProduct)\b", plan)
     return {
         "join_operators": ", ".join(joins) if joins else "none",
         "shuffle_exchanges": len(re.findall(r"\bExchange (hashpartitioning|rangepartitioning|RoundRobinPartitioning|SinglePartition)", plan)),
-        "broadcast_exchanges": len(re.findall(r"\bBroadcastExchange\b", plan)),
-        "cached_scans": len(re.findall(r"\bInMemoryTableScan\b", plan)),
     }
 
 
@@ -150,7 +148,7 @@ def run(df: DataFrame, repeat: int) -> tuple[list[float], int]:
     The row count comes from an Observation, so counting adds no extra pass over the data."""
     seconds, rows = [], 0
     for _ in range(repeat):
-        obs = Observation(f"a6_{uuid.uuid4().hex[:8]}")
+        obs = Observation(f"a1_{uuid.uuid4().hex[:8]}")
         t0 = time.perf_counter()
         df.observe(obs, F.count(F.lit(1)).alias("rows")).write.format("noop").mode("overwrite").save()
         seconds.append(round(time.perf_counter() - t0, 3))
@@ -159,9 +157,9 @@ def run(df: DataFrame, repeat: int) -> tuple[list[float], int]:
 
 
 class Study:
-    def __init__(self, spark: SparkSession, repeat: int, events_rows: int, locations_rows: int):
+    def __init__(self, spark: SparkSession, repeat: int, events_rows: int):
         self.spark, self.repeat = spark, repeat
-        self.events_rows, self.locations_rows = events_rows, locations_rows
+        self.events_rows = events_rows
         self.run_id = uuid.uuid4().hex[:12]
         self.run_at = datetime.now(timezone.utc).replace(tzinfo=None)
         self.rows: list[dict] = []
@@ -173,14 +171,13 @@ class Study:
             plan = executed_plan(df)
             seconds, rows = run(df, repeat or self.repeat)
         row = {"run_id": self.run_id, "run_at": self.run_at, "experiment": name, "strategy": strategy,
-               "description": description, "events_rows": self.events_rows, "locations_rows": self.locations_rows,
-               "rows_out": rows, "seconds_min": min(seconds), "seconds_runs": seconds,
+               "description": description, "events_rows": self.events_rows,
+               "rows_out": rows, "seconds_min": min(seconds),
                **plan_summary(plan), "files_planned": files[0] if files else None,
                "files_total": files[1] if files else None, "plan": plan}
         self.rows.append(row)
-        log.info("%-22s %-28s rows=%-9d min=%6.2fs joins=[%s] shuffles=%d broadcasts=%d cached=%d",
-                 name, strategy, rows, row["seconds_min"], row["join_operators"], row["shuffle_exchanges"],
-                 row["broadcast_exchanges"], row["cached_scans"])
+        log.info("%-22s %-28s rows=%-9d min=%6.2fs joins=[%s] shuffles=%d",
+                 name, strategy, rows, row["seconds_min"], row["join_operators"], row["shuffle_exchanges"])
         return row
 
 
@@ -232,7 +229,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     setup_logging()
 
-    spark = SparkSession.builder.appName("gnip-a6-join-study").getOrCreate()
+    spark = SparkSession.builder.appName("gnip-a1-join-study").getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
     spark.conf.set("spark.sql.adaptive.enabled", "false")   # recorded plan = executed plan (see docstring)
     spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {NAMESPACE}")
@@ -257,8 +254,8 @@ def main(argv: list[str] | None = None) -> int:
     locs = spark.table(locations_table)
     countries = spark.table(ISO_COUNTRIES).select(F.col("iso3").alias("country_iso3"), "continent")
     codes = spark.table(EVENT_CODES).select(F.col("code").alias("event_root_code"), F.col("label").alias("root_label"))
-    study = Study(spark, args.repeat, events.count(), locs.count())
-    log.info("inputs: silver.events %d rows, event_locations %d rows", study.events_rows, study.locations_rows)
+    study = Study(spark, args.repeat, events.count())
+    log.info("inputs: silver.events %d rows, event_locations %d rows", study.events_rows, locs.count())
 
     # 3. joins
     small_join = lambda: locs.join(countries, "country_iso3", "left")
@@ -312,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
         serve(spark, study, serving)
     else:
         log.warning("CLICKHOUSE_HOST not set: results are in Iceberg only (no analytics dashboard)")
-    log.info("A6 done: run_id=%s, %d experiments -> %s.join_study", study.run_id, len(study.rows), NAMESPACE)
+    log.info("A1 done: run_id=%s, %d experiments -> %s.join_study", study.run_id, len(study.rows), NAMESPACE)
     spark.stop()
     return 0
 

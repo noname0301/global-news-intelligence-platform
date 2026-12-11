@@ -1,6 +1,6 @@
 """Gold sink: each Gold micro-batch goes to Iceberg (system of record) and to ClickHouse (serving).
 
-GoldSink is the foreachBatch function of every append-mode windowed Gold query (G2, G4, G8);
+GoldSink is the foreachBatch function of every append-mode windowed Gold query (G2, G4, G6);
 MergeSink upserts the update-mode queries (G1, G5); G3's sink (gold_event_date.py) reuses
 iceberg_append_once and insert_served. Gold rows are computed once and
 both stores get exactly the same rows. Nothing streams *from* Gold (Kappa rule in PROGRESS.md).
