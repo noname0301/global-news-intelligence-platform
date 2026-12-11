@@ -260,13 +260,15 @@ CHARTS += [
     # Sentiment: both measures are article-weighted means, recomputed from the additive helpers per hour.
     timeseries("Tone and stability over time (hourly, article-weighted)", "events", "echarts_timeseries_line",
                ["tone_weighted", "stability_weighted"], fmt=".2f", grain="PT1H"),
-    # Sentiment by country: lowest weighted tone first; same 20-event minimum as the map.
+    # Sentiment by country: lowest weighted tone first; same 20-event minimum as the map. Vertical bars:
+    # a horizontal bar chart draws categories bottom-up, which put the most negative country last.
     {"name": "Most negative countries (lowest article-weighted tone, 20+ events)", "dataset": "events",
      "viz_type": "echarts_timeseries_bar", "params": {
         "x_axis": "country_name", "metrics": ["tone_weighted"], "groupby": [],
         "adhoc_filters": [KNOWN_COUNTRY, MIN_EVENTS], "time_range": "No filter",
         "x_axis_sort": "tone_weighted", "x_axis_sort_asc": True, "row_limit": 15,
-        "orientation": "horizontal", "y_axis_format": ".2f", "show_legend": False, "show_value": True,
+        "orientation": "vertical", "xAxisLabelRotation": 45, "y_axis_format": ".2f", "show_legend": False,
+        "show_value": True,
         "rich_tooltip": True, "color_scheme": "supersetColors", "annotation_layers": []}},
     # Relationships: directed graph of the strongest country pairs (arrow = actor 1 -> actor 2).
     {"name": "Country relations (strongest pairs, arrow = who acts on whom)", "dataset": "relations",
