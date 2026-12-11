@@ -224,8 +224,7 @@ FROM gnip.events_hourly_sliding AS s FINAL
 LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c ON c.iso3 = s.country_iso3;
 
 -- G5: country -> country relations per publication day (directed, cross-border, ISO3 both sides).
--- Update mode: today's pairs are re-sent as they grow; the newest version wins. Edge list for the
--- country relations graph (A4, GraphFrames).
+-- Update mode: today's pairs are re-sent as they grow; the newest version wins.
 CREATE TABLE IF NOT EXISTS gnip.dyads_daily
 (
     window_start             DateTime('UTC'),

@@ -15,7 +15,7 @@ Last updated: 2026-12-10
 | 4 | Spark Silver job (clean, validate, deduplicate, lookups) | ✅ Done |
 | 5 | Gold aggregates → ClickHouse → Superset | 🟡 G1 (update mode), G2, G3, G4, G5, G8 → ClickHouse → Superset done; G6 optional, G7 dropped |
 | 6 | GDELT download / backfill mode (30 GB) | 🟡 Downloader done (10 days fetched, English + translated, 1,920 files); full backfill todo |
-| 7 | Advanced Spark: analytics jobs A6 (pivot/unpivot, joins, plans), A2 (MLlib), A4 (GraphFrames) | 🟡 A6, A2 done; A4 next (A1, A3, A5, A8 dropped 2026-12-10; A7 dropped 2026-12-11) |
+| 7 | Advanced Spark: analytics jobs A6 (pivot/unpivot, joins, plans), A2 (MLlib) | ✅ Done; report numbers need the 10-day run (A1, A3, A5, A8 dropped 2026-12-10; A4, A7 dropped 2026-12-11) |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
 | 9 | Monitoring (Prometheus + Grafana), tests, performance | ⬜ Todo |
 | 10 | Demo replay, live producer controls, reprocessing demo (Kappa rule 4) and report | ⬜ Todo |
@@ -200,7 +200,7 @@ Design: [docs/transformation_plan.md](docs/transformation_plan.md), **approved 2
 3. **The log is the source of truth.** Raw Kafka topics keep the full history (unlimited retention in dev). If disk space forces shorter retention for the 30 GB backfill, replay from Bronze with a **streaming** read of the Iceberg table using the same job code, never a batch rewrite.
 4. **Reprocessing means replay.** To change logic, deploy a new job version with a new consumer group and checkpoint, read from the earliest offset, and write to versioned tables (`silver_v2`, `gold_v2`). When it has caught up, switch ClickHouse and Superset to the new tables and retire the old version. This is planned as a demo item.
 5. **Event time is never rewritten.** `DATEADDED` drives windows and watermarks, so a replay gives the same results as live processing.
-6. **Batch Spark is downstream only.** MLlib training, GraphFrames and ad-hoc analysis read Iceberg tables as consumers of the stream's output; they never compute the dashboard data. Scoring new events with a trained model runs inside the stream.
+6. **Batch Spark is downstream only.** MLlib training and ad-hoc analysis read Iceberg tables as consumers of the stream's output; they never compute the dashboard data. Scoring new events with a trained model runs inside the stream.
 7. **Bad data stays visible.** Structural rejects go to `gdelt.dlq` (Kafka). Rows failing content checks go to a Silver quarantine table. Nothing is silently dropped.
 
 ## Layer contract
@@ -464,7 +464,7 @@ Why: every streaming query used `append`, while the guidelines ask for *various 
 - **G5 `gold.dyads_daily`** ([streaming/gold_pipeline.py](streaming/gold_pipeline.py) `dyads_daily()`): 1-day window on `dateadded_ts` × `actor1_iso3` → `actor2_iso3` (directed). Only **cross-border pairs of two known countries**: same-country events and region actors (no ISO3) are not relations between countries. Measures: events, conflict and material-conflict counts, articles, article-weighted tone and stability index, all re-aggregatable across days (shares are computed from counts downstream, as for G1).
 - **Update mode + `MergeSink`** (same pattern as G1-live, via a shared `start_update_query`). **Deviation from the plan** (append, 1 h watermark): in append mode a day appears only after midnight + watermark, so the 2-hour development e2e could never see a G5 row; update mode shows today's pairs while they grow, final once the day closes. Same 30-min watermark as the other Gold queries.
 - ClickHouse `dyads_daily` + view `v_dyads_daily` (country names for both sides, `pair` label, additive helpers for weighted means). Superset table *Top country pairs (who acts on whom)*. 15 charts.
-- This is the edge list for **A4** (GraphFrames country graph).
+- It was planned as the edge list for A4 (GraphFrames country graph), dropped on 2026-12-11; G5 stays for the dashboard's country-pairs table.
 - Tests: unit test (aggregation, direction, weighted means, next day, and the three exclusions). e2e: G5 = Silver cross-border events, one row per key, ClickHouse = Iceberg, plus restart and re-send. **49 checks** (41 with `-Quick`).
 
 **Verified** (first 2 hours, 10,659 events; e2e 49/49 in 4:47): 1,089 cross-border events in 286 directed pairs (of 1,725 events with both countries known; 636 are domestic). Top pairs: Russia → Ukraine 73 (conflict share 63%), Ukraine → Russia 50, United States → Israel 30, United States → Somalia 27, Palestinian Territory → Israel 21, Venezuela → United States 18 (tone −8.7).
@@ -475,7 +475,7 @@ Rule for every Gold table: store counts, sums and article-weighted means only; s
 - **G2:** `conflict_share` removed. `material_conflict_events`, `articles`, weighted tone and stability stay (planned for A7, which was dropped on 2026-12-11; left in place, harmless).
 - **G3:** `conflict_share`, `mentions`, `avg_goldstein` removed (a plain mean, unlike the weighted stability index of G1/G5), and the log's `mentions`, `goldstein_sum`, `goldstein_n`. `weighted_tone` stays: it's the custom UDAF's output.
 - **G4:** keeps only `events` (it measures completeness against G3); `conflict_events`, `articles` removed, so less aggregate state is held for 1 and 7 days.
-- Kept on purpose: G1 and G1-live side by side (final vs provisional), G2 (sliding-window demo, derivable from G1), the top-10 table (`rank`/`row_number` in Spark), G5's `material_conflict_events` (A4's conflict-weighted edges).
+- Kept on purpose: G1 and G1-live side by side (final vs provisional), G2 (sliding-window demo, derivable from G1), the top-10 table (`rank`/`row_number` in Spark), G5's `material_conflict_events` (planned for A4's conflict-weighted edges; A4 was dropped on 2026-12-11, the column is left in place, harmless).
 - ClickHouse: table definitions trimmed plus idempotent `DROP COLUMN IF EXISTS`; existing Gold Iceberg tables need a reset and replay.
 - Verified: Spark tests 48, e2e 49/49 (G2 6,263, G3 10,659, G4 no duplicates, ClickHouse = Iceberg, 15 of 15 charts return data).
 
@@ -527,6 +527,6 @@ G1-live's closed windows equalled G1 row for row, so the append-mode G1 only sto
 ## Next steps
 
 1. Run the full 10 days of both feeds through the pipeline, then A6 and A2 on that data (report numbers).
-2. Analytics A4 (GraphFrames on G5; needs GraphFrames in the Spark image). A2 is done (7b).
+2. ~~Analytics~~: done with A6 and A2. A4 (GraphFrames) was dropped on 2026-12-11: one advanced-analytics technique (MLlib) covers the requirement, and GraphFrames would need an extra package in the Spark image.
 3. 30 GB backfill, Kubernetes, monitoring.
 4. Optional: G6 `country_alerts` (`applyInPandasWithState`).

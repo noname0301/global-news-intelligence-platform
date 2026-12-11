@@ -197,7 +197,7 @@ This covers the **unpivot** requirement (in A6).
 | G2 | `gold.events_hourly_sliding` | 1-h window sliding every 15 min × country | **Sliding window** | 30 min / append | append | Smoothed trends, anomaly input |
 | G3 | `gold.daily_by_event_date` | `event_date` × country × root code | `foreachBatch`: append the batch's partial totals to `gold.daily_by_event_date_log` (once per batch id), **recompute** the touched `event_date`s from that log, `MERGE` into Gold. Idempotent, so safe on retry. Also writes `gold.top_countries_daily` using `rank()`. | none / update | `MERGE` | Late-data scenario 2 |
 | G4 | `gold.daily_by_event_date_wm` | `event_date` × country (no root code, to keep state small) | Streaming aggregation **with a watermark on `event_date`** (D6: 1 day vs 7 days) | 1 or 7 days / append | append | Late-data scenario 1, measured against G3 |
-| G5 | `gold.dyads_daily` | 1-day window (`dateadded_ts`) × `actor1_iso3` → `actor2_iso3` (directed; cross-border pairs of two known countries only) | events, conflict and material-conflict counts, Σ articles, article-weighted tone and stability index (additive / re-aggregatable; shares computed downstream). **Built 2026-12-10 in update mode + `MERGE`** (plan: append, 1 h watermark): today's pairs are visible before the day closes, and the 2-hour dev e2e can verify it (an append-mode day never closes in 2 hours) | 30 min / **update** | `MERGE` | Country-pairs table, **GraphFrames** input (A4) |
+| G5 | `gold.dyads_daily` | 1-day window (`dateadded_ts`) × `actor1_iso3` → `actor2_iso3` (directed; cross-border pairs of two known countries only) | events, conflict and material-conflict counts, Σ articles, article-weighted tone and stability index (additive / re-aggregatable; shares computed downstream). **Built 2026-12-10 in update mode + `MERGE`** (plan: append, 1 h watermark): today's pairs are visible before the day closes, and the 2-hour dev e2e can verify it (an append-mode day never closes in 2 hours) | 30 min / **update** | `MERGE` | Country-pairs table (was also planned as the GraphFrames input of A4, dropped 2026-12-11) |
 | G6 | `gold.country_alerts` | one row per alert | **Arbitrary stateful processing** (`applyInPandasWithState`) per country: keeps a rolling baseline of 15-min event counts and emits an alert when a window exceeds it (D7), with an event-time state timeout | event-time timeout / append | append | Alerts panel, Grafana |
 | ~~G7~~ | ~~`gold.sources_daily`~~ | **Dropped 2026-12-10** (out of scope). Was: 1-day window × `registered_domain` | — | — | — | `registered_domain` is now used by A2 (source as a feature) |
 | G8 | `gold.data_quality_15m` | 15-min window of `_batch_ts` × `category` (`valid` / `flag` / `quarantined` / `reason`) × `code` | **Union of streams**: `silver.events` + quarantine | 30 min / append | append | Data-quality dashboard, alerts |
@@ -242,11 +242,10 @@ These read Silver and Gold, never feed the main dashboards' event counts (Kappa 
 |---|---|---|---|
 | A6 Join, pivot and plan study (**built 2026-12-11**, [analytics/a6_join_study.py](../analytics/a6_join_study.py)) | **`pivot`** (country × CAMEO root code) and **unpivot** (`stack` of the 3 location groups, §4.4, written as a scratch table with `bucket(16, global_event_id)`); **sort-merge vs broadcast vs bucketed join** of `silver.events` ⋈ that unpivot; **partition pruning**; **cache/persist**; `explain()` plans and timings | Silver, G3 | report material |
 | A2 Conflict classifier (**built 2026-12-11**, [analytics/a2_conflict_classifier.py](../analytics/a2_conflict_classifier.py): logistic regression, time split, no saved model) | **MLlib** pipeline (indexers, encoder, assembler, LogisticRegression / RandomForest) predicting `is_conflict` from actor types, countries, source (`registered_domain`, the Silver UDF; top-N + "other") and tone; metrics. Event code and QuadClass are **not** features (they define `is_conflict`) | `silver.events` | `analytics.model_metrics` + saved model |
-| A4 Country relations graph | **GraphFrames**: PageRank, connected components, conflict-weighted edges (needs the GraphFrames package in the Spark image) | G5 | `analytics.country_graph_*` |
 
 G1 is in update mode: analytics read only its **final** windows (`window_end` ≤ newest window − 30 min), or the event-date tables.
 
-**Dropped 2026-12-10:** A1 Country profiles (its `pivot` moved to A6), A3 Country clusters (MLlib already covered by A2), A5 Actor network (GraphFrames already covered by A4; actor names are noisy), A7 Statistics / time series (dropped 2026-12-11: window functions are already covered by Gold; *statistics / time series* is listed under Advanced Analytics with MLlib and GraphFrames, which A2 and A4 cover), A8 Table maintenance (not a course requirement; see the note below).
+**Dropped 2026-12-10:** A1 Country profiles (its `pivot` moved to A6), A3 Country clusters (MLlib already covered by A2), A5 Actor network (GraphFrames already covered by A4; actor names are noisy), A7 Statistics / time series (dropped 2026-12-11: window functions are already covered by Gold; *statistics / time series* is listed under Advanced Analytics with MLlib and GraphFrames, which A2 and A4 cover), A8 Table maintenance (not a course requirement; see the note below), A4 Country relations graph (dropped 2026-12-11: GraphFrames needs an extra package in the Spark image, and one advanced-analytics technique, MLlib in A2, covers the requirement).
 
 **Known limitation, no maintenance job:** every micro-batch commits an Iceberg snapshot (wall-clock driven), and the MERGE tables (G1, G5, G3) leave the files they replace on disk until snapshots expire; Iceberg never expires them by itself. Fine for the short, regularly reset runs of this project. For the 30 GB backfill, use few large micro-batches (unpaced or high `--speed`). If disk runs low, expire by hand from `spark-sql`: `CALL lakehouse.system.expire_snapshots(table => '<ns.table>', older_than => TIMESTAMP '<...>', retain_last => 100)`, never past what Silver / Gold have already read (they read Bronze / Silver by snapshot). Report material for the Data Storage and Fault Tolerance lessons.
 
@@ -267,7 +266,7 @@ G1 is in update mode: analytics read only its **final** windows (`window_end` �
 | Structured Streaming, output modes | every Silver and Gold query; **append** (G2, G4, G8), **update** (G1, G5, upserted by `MERGE`); G3 runs in append mode with a `MERGE` inside `foreachBatch` |
 | Watermarks, late data | Silver deduplication; G1, G2, G4–G8; late-data scenarios 1, 2, 4, 5 |
 | State management, exactly-once | deduplication state, window state, `applyInPandasWithState` (G6); checkpoints with the Iceberg sink; idempotent `MERGE` (G3) |
-| MLlib, GraphFrames, statistics, time series | A2 (MLlib), A4 (GraphFrames); statistics / time series not built (A7 dropped) |
+| MLlib, GraphFrames, statistics, time series | A2 (MLlib); GraphFrames and statistics / time series not built (A4, A7 dropped) |
 
 ---
 
@@ -278,7 +277,6 @@ G1 is in update mode: analytics read only its **final** windows (`window_end` �
 | Change | Why |
 |---|---|
 | Spark image: add `pandas`, `pyarrow` (pinned, checked against PySpark 3.5) | `pandas_udf`, `applyInPandasWithState`, UDAF |
-| Spark image: add GraphFrames for Spark 3.5 / Scala 2.12 | A4 |
 | RocksDB state store for Silver and Gold | bounded memory for state |
 | Mount `./data/lookups` into the Spark containers (read-only) | ref seed job |
 | `SPARK_WORKER_CORES` 2 → **6** (or a second worker) | Bronze 1 + Silver 2 + Gold 2 + ad-hoc 1 |
@@ -338,4 +336,4 @@ G1 is in update mode: analytics read only its **final** windows (`window_end` �
    - G3 (`MERGE`), G4;
    - G5 (built 2026-12-10; G7 dropped);
    - G6 (stateful alerts).
-5. **Analytics A6, A2, A4**, after the backfill provides meaningful volume.
+5. **Analytics A6, A2** (built), run on meaningful volume.

@@ -163,7 +163,7 @@ The translated feed adds **no new unknown codes**, only more of the same. All ar
 | Late reports / completeness | lag > 1 day; G4 kept ÷ G3 all | G3, G4 |
 | Data quality | valid / flagged / quarantined per batch | G8 |
 | Translated share | translated events / all, per country | candidate (Silver keeps `_source_set`) |
-| Dyad relationship | count, avg Goldstein, avg tone per Actor1Country → Actor2Country | G5 (planned), GraphFrames |
+| Dyad relationship | count, avg Goldstein, avg tone per Actor1Country → Actor2Country | G5 (built; the planned GraphFrames job was dropped) |
 | Source attention | events, tone, conflict share per domain | not built (G7 dropped 2026-12-10); `registered_domain` feeds A2 |
 | Volume anomaly | 15-min count vs rolling baseline per country | G6 (planned) |
 
@@ -179,7 +179,7 @@ The translated feed adds **no new unknown codes**, only more of the same. All ar
 | Sort-merge joins | Large-to-large joins in analytics (e.g. events × events by dyad over time; English vs translated coverage) |
 | Partitioning / bucketing | Silver `days(dateadded_ts)` + `bucket(16, global_event_id)`; Gold by day / month |
 | Streaming | Watermarks on `DATEADDED` (30 min) and on `Day` (1 vs 7 days); deduplication state; append and `MERGE` outputs |
-| MLlib / GraphFrames / statistics | Clustering countries by event mix; dyad graph (PageRank, communities); hourly volume seasonality (2.1× daily cycle) and anomalies |
+| MLlib / GraphFrames / statistics | Built: an MLlib conflict classifier (A2). Ideas not built: clustering countries by event mix; dyad graph (PageRank, communities); hourly seasonality (2.1× daily cycle) and anomalies |
 
 ## 11. Validation rules derived from the EDA (implemented in Silver)
 

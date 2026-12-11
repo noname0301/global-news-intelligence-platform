@@ -126,7 +126,7 @@ def events_hourly_sliding(silver: DataFrame) -> DataFrame:
 
 def dyads_daily(silver: DataFrame) -> DataFrame:
     """Events per publication day (dateadded_ts) x actor-1 country -> actor-2 country (ISO3, directed):
-    the edge list for the country relations graph (A4, GraphFrames).
+    who acts on whom, for the dashboard's country-pairs table.
     Only cross-border pairs between two known countries: same-country events and region actors
     ("Europe", no ISO3) are not relations between countries. Measures are additive (counts,
     articles) or article-weighted means, so days and pairs can be combined downstream; shares are

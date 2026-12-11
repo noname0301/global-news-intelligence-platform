@@ -261,7 +261,7 @@ Code: [gold_pipeline.py](../streaming/gold_pipeline.py), [gold_event_date.py](..
 | G2 | `events_hourly_sliding` | 1-h window sliding every 15 min × country | Sliding window | append |
 | G3 | `daily_by_event_date` (+ log, `top_countries_daily`) | event date × country × CAMEO root code | `foreachBatch`: batch totals appended to a log, touched dates recomputed and `MERGE`d; top 10 per day with `rank` / `row_number`; the custom **pandas UDAF** computes the weighted tone | append + `MERGE` in the sink |
 | G4 | `daily_by_event_date_wm` | event date × country, per watermark | Watermark on the event date: 1 day and 7 days | append |
-| G5 | `dyads_daily` | day × actor-1 country → actor-2 country | Directed cross-border country pairs; edge list for the planned graph analysis | **update**, upserted by `MERGE` |
+| G5 | `dyads_daily` | day × actor-1 country → actor-2 country | Directed cross-border country pairs (who acts on whom) | **update**, upserted by `MERGE` |
 | G8 | `data_quality_15m` | 15-min batch window × category × code | Union of the Silver and quarantine streams | append |
 
 **Column rule:** Gold stores counts, sums and article-weighted means only. Shares and plain averages cannot be combined across windows, days or countries, so the dashboard computes them from the counts.
@@ -332,7 +332,6 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 | Watermarking, late data | Silver deduplication; Gold windows; G3 vs G4 |
 | State management, exactly-once | RocksDB state stores; checkpoints; idempotent sinks |
 | MLlib | A2: MLlib pipeline (indexers, one-hot encoding, logistic regression) predicting conflict from event context, time-based split, compared with a baseline |
-| GraphFrames | Planned: A4 (country graph from G5) |
 
 ---
 
@@ -343,7 +342,7 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 **Next:**
 1. Run the full 10 days of both feeds through the current code (the last full run, before several simplifications, was on the English feed only: 979,990 events, all checks passed).
 2. Download and backfill about 16 months of data to reach 30 GB.
-3. Batch analytics: A6 and A2 are built (their report numbers need the 10-day run); A4 (GraphFrames) remains.
+3. Batch analytics: A6 and A2 are built; their report numbers need the 10-day run. (A GraphFrames country graph was planned and dropped: MLlib covers the advanced-analytics requirement.)
 4. Kubernetes deployment (Minikube), with Apache Polaris as the catalog.
 5. Monitoring with Prometheus and Grafana.
 
