@@ -220,7 +220,7 @@ function Get-BrokenCharts([object[]]$charts, [hashtable]$headers, $session) {
             # [column, ascending] pairs; built explicitly because PowerShell 5.1 wraps a parsed JSON array
             $orderby = @($fd.order_by_cols | ForEach-Object { $p = $_ | ConvertFrom-Json; ,@([string]$p[0], [bool]$p[1]) })
         } else {
-            $cols = @($fd.x_axis, $fd.entity) + @($fd.groupby)
+            $cols = @($fd.x_axis, $fd.entity, $fd.source, $fd.target) + @($fd.groupby)   # source/target: graph chart
             $mets = @($fd.metrics) + @($fd.metric)
         }
         $q = @{ datasource = @{ id = [int](($fd.datasource -split '__')[0]); type = 'table' }
@@ -352,7 +352,7 @@ try {
     $h = @{ Authorization = "Bearer $token" }
     $dash = Invoke-RestMethod -Uri 'http://127.0.0.1:8088/api/v1/dashboard/gnip-overview' -Headers $h
     $charts = Invoke-RestMethod -Uri 'http://127.0.0.1:8088/api/v1/dashboard/gnip-overview/charts' -Headers $h
-    Test-Check 'superset dashboard imported' ($dash.result.slug -eq 'gnip-overview' -and @($charts.result).Count -eq 10) `
+    Test-Check 'superset dashboard imported' ($dash.result.slug -eq 'gnip-overview' -and @($charts.result).Count -eq 13) `
         "$($dash.result.dashboard_title): $(@($charts.result).Count) charts"
     $dbId = (Invoke-RestMethod -Uri 'http://127.0.0.1:8088/api/v1/database/' -Headers $h).result[0].id
     $sqlBody = @{ database_id = $dbId; sql = 'SELECT sum(events) AS n FROM gnip.v_events_15m'; schema = 'gnip'; runAsync = $false } | ConvertTo-Json

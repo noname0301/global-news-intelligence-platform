@@ -59,18 +59,20 @@ PERIODS = [("Last hour", 1, 3600), ("Last 24 hours", 2, 86_400), ("Last week", 3
 ALL_TIME = "All time"
 
 
-def period_sql(view: str) -> str:
+def period_sql(view: str, select: str = "v.*", suffix: str = "") -> str:
     """SQL of a virtual dataset: the view, restricted to the windows overlapping the selected period.
-    The selected value is only used as a key into a fixed map, never pasted into the SQL as is."""
+    The selected value is only used as a key into a fixed map, never pasted into the SQL as is.
+    select / suffix let a dataset aggregate the filtered rows (e.g. GROUP BY ... LIMIT)."""
     seconds = ", ".join(f"'{name}': {secs}" for name, _, secs in PERIODS)
     return (
         "{% set selected = filter_values('period', remove_filter=True) %}\n"
         f"{{% set seconds = {{{seconds}}} %}}\n"
         f"{{% set label = selected[0] if selected and selected[0] in seconds else '{ALL_TIME}' %}}\n"
         "WITH (SELECT max(window_end) FROM gnip.events_15m) AS latest\n"
-        "SELECT v.*, '{{ label }}' AS period\n"
+        f"SELECT {select}, '{{{{ label }}}}' AS period\n"
         f"FROM gnip.{view} AS v\n"
         "{% if seconds[label] %}WHERE v.window_end > latest - {{ seconds[label] }}{% endif %}"
+        + (f"\n{suffix}" if suffix else "")
     )
 
 
@@ -139,6 +141,19 @@ DATASETS = {
                     metric("pair_stability_weighted", "SUM(goldstein_x_articles) / nullIf(SUM(articles), 0)",
                            "Stability index", ".2f", "Goldstein scale weighted by articles (-10..10)")],
     },
+    "relations": {   # for the graph: Superset's graph chart sends no ORDER BY, so the dataset keeps the top pairs
+        "table_name": "v_dyads_daily",
+        "dataset_name": "country_relations_top40",
+        "by_period": True,
+        "period_sql_args": {"select": "v.actor1_country, v.actor2_country, sum(v.events) AS events",
+                            "suffix": "GROUP BY v.actor1_country, v.actor2_country\n"
+                                      "ORDER BY events DESC, v.actor1_country, v.actor2_country LIMIT 40"},
+        "main_dttm_col": None,
+        "description": "Gold G5: the 40 country pairs with the most events in the selected period.",
+        "columns": [col("actor1_country", STR, label="From"), col("actor2_country", STR, label="To"),
+                    col("events", INT, label="Events")],
+        "metrics": [metric("relation_events", "SUM(events)", "Events", ",d")],
+    },
     "sliding": {
         "table_name": "v_events_hourly_sliding",
         "by_period": True,
@@ -158,6 +173,8 @@ DATASETS = {
 # ---------------------------------------------------------------------------
 
 KNOWN_COUNTRY = {"expressionType": "SQL", "sqlExpression": "country_iso3 != ''", "clause": "WHERE"}
+# Leave out countries with few events, so a 2-of-3 country doesn't look like a hotspot.
+MIN_EVENTS = {"expressionType": "SQL", "sqlExpression": "SUM(events) >= 20", "clause": "HAVING"}
 
 
 def big_number(name: str, metric_name: str, fmt: str, subheader: str) -> dict:
@@ -192,8 +209,7 @@ CHARTS = [
     {"name": "Conflict share by country (countries with 20+ events)", "key": "Events by country",
      "dataset": "events", "viz_type": "world_map", "params": {
         "entity": "country_iso3", "country_fieldtype": "cca3", "metric": "conflict_ratio",
-        "adhoc_filters": [KNOWN_COUNTRY, {"expressionType": "SQL", "sqlExpression": "SUM(events) >= 20",
-                                          "clause": "HAVING"}],
+        "adhoc_filters": [KNOWN_COUNTRY, MIN_EVENTS],
         "time_range": "No filter", "row_limit": 10000, "show_bubbles": False, "color_by": "metric",
         "linear_color_scheme": "oranges", "y_axis_format": ".1%"}},
     {"name": "Top countries", "dataset": "events", "viz_type": "table", "params": {
@@ -241,6 +257,26 @@ CHARTS += [
     timeseries("Events per hour, top countries (1-hour window sliding every 15 min)", "sliding",
                "echarts_timeseries_line", ["events_in_hour"], groupby=["country_name"],
                filters=[KNOWN_COUNTRY], series_limit=8),
+    # Sentiment: both measures are article-weighted means, recomputed from the additive helpers per hour.
+    timeseries("Tone and stability over time (hourly, article-weighted)", "events", "echarts_timeseries_line",
+               ["tone_weighted", "stability_weighted"], fmt=".2f", grain="PT1H"),
+    # Sentiment by country: lowest weighted tone first; same 20-event minimum as the map.
+    {"name": "Most negative countries (lowest article-weighted tone, 20+ events)", "dataset": "events",
+     "viz_type": "echarts_timeseries_bar", "params": {
+        "x_axis": "country_name", "metrics": ["tone_weighted"], "groupby": [],
+        "adhoc_filters": [KNOWN_COUNTRY, MIN_EVENTS], "time_range": "No filter",
+        "x_axis_sort": "tone_weighted", "x_axis_sort_asc": True, "row_limit": 15,
+        "orientation": "horizontal", "y_axis_format": ".2f", "show_legend": False, "show_value": True,
+        "rich_tooltip": True, "color_scheme": "supersetColors", "annotation_layers": []}},
+    # Relationships: directed graph of the strongest country pairs (arrow = actor 1 -> actor 2).
+    {"name": "Country relations (strongest pairs, arrow = who acts on whom)", "dataset": "relations",
+     "viz_type": "graph_chart", "params": {
+        "source": "actor1_country", "target": "actor2_country", "metric": "relation_events",
+        "adhoc_filters": [], "time_range": "No filter", "row_limit": 40,
+        "layout": "force", "edgeSymbol": "none,arrow", "draggable": True, "roam": True,
+        "selectedMode": "single", "showSymbolThreshold": 0, "repulsion": 1000, "gravity": 0.3,
+        "edgeLength": 200, "friction": 0.2, "baseNodeSize": 20, "baseEdgeWidth": 3,
+        "show_legend": False, "color_scheme": "supersetColors"}},
 ]
 
 # ---------------------------------------------------------------------------
@@ -351,8 +387,11 @@ LAYOUT = [
     [("Events", 3, 22), ("Conflict share", 3, 22), ("Article-weighted tone", 3, 22), ("Countries", 3, 22)],
     [("Conflict share by country (countries with 20+ events)", 8, 70), ("Top countries", 4, 70)],
     [("Events per 15 minutes by QuadClass", 6, 55), ("Conflict share by continent (hourly)", 6, 55)],
-    [("Events per hour, top countries (1-hour window sliding every 15 min)", 8, 55),
-     ("Top country pairs (who acts on whom)", 4, 55)],
+    [("Tone and stability over time (hourly, article-weighted)", 6, 55),
+     ("Most negative countries (lowest article-weighted tone, 20+ events)", 6, 55)],
+    [("Events per hour, top countries (1-hour window sliding every 15 min)", 12, 55)],
+    [("Country relations (strongest pairs, arrow = who acts on whom)", 8, 70),
+     ("Top country pairs (who acts on whom)", 4, 70)],
 ]
 # key -> uuid ("dashboard:<key>"), file name and slug. The main dashboard keeps key "overview".
 DASHBOARDS = [
@@ -377,11 +416,13 @@ def database(password: str) -> dict:
 
 def dataset(key: str, spec: dict) -> dict:
     by_period = spec.get("by_period", False)
-    return {"table_name": f"{spec['table_name']}_by_period" if by_period else spec["table_name"],
+    name = spec.get("dataset_name") or (f"{spec['table_name']}_by_period" if by_period else spec["table_name"])
+    return {"table_name": name,
             "main_dttm_col": spec["main_dttm_col"],
             "description": spec["description"], "default_endpoint": None, "offset": 0, "cache_timeout": None,
             "catalog": None, "schema": "gnip",
-            "sql": period_sql(spec["table_name"]) if by_period else spec.get("sql"),
+            "sql": period_sql(spec["table_name"], **spec.get("period_sql_args", {})) if by_period
+                   else spec.get("sql"),
             "params": None, "template_params": None,
             "filter_select_enabled": True, "fetch_values_predicate": None, "extra": None,
             "normalize_columns": False, "always_filter_main_dttm": False, "uuid": uid(f"dataset:{key}"),
@@ -486,7 +527,7 @@ def build(out_path: str, password: str) -> None:
              f"{root}/databases/gnip_clickhouse.yaml": database(password),
              **{f"{root}/dashboards/gnip_{d['key']}.yaml": dashboard(d) for d in DASHBOARDS}}
     for key, spec in DATASETS.items():
-        files[f"{root}/datasets/gnip_clickhouse/{spec['table_name']}.yaml"] = dataset(key, spec)
+        files[f"{root}/datasets/gnip_clickhouse/{key}.yaml"] = dataset(key, spec)   # by key: two datasets may read one view
     for i, spec in enumerate(CHARTS):
         files[f"{root}/charts/chart_{i:02d}.yaml"] = chart(spec)
     with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zf:
