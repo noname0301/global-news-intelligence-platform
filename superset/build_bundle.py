@@ -133,17 +133,6 @@ DATASETS = {
                     col("completeness_7d", FLOAT, label="Completeness 7-day")],
         "metrics": [metric("sum_events_all_reports", "SUM(events_all_reports)", "All reports", ",d")],
     },
-    "top": {
-        "table_name": "v_top_countries_daily",
-        "main_dttm_col": "event_date",
-        "description": "Gold G3: top 10 countries per event date (row_number / windowed share).",
-        "columns": [col("event_date", "Date", True, "Event date"), col("position", "Int32", label="#"),
-                    col("country_iso3", STR, label="ISO3"),
-                    col("country_name", STR, label="Country"), col("events", INT, label="Events"),
-                    col("conflict_share", "Float64", label="Conflict share"),
-                    col("share_of_day", "Float64", label="Share of the day")],
-        "metrics": [metric("sum_top_events", "SUM(events)", "Events", ",d")],
-    },
 }
 
 # ---------------------------------------------------------------------------
@@ -215,8 +204,8 @@ CHARTS = [
         "timeseries_limit_metric": "total_rows", "order_desc": True, "row_limit": 100, "server_pagination": False}},
 ]
 
-# Ordinal columns (a sequence number or position, not a measure): no cell bars in table charts.
-NO_BAR_COLUMNS = {"step", "position"}
+# Ordinal columns (a sequence number, not a measure): no cell bars in table charts.
+NO_BAR_COLUMNS = {"step"}
 
 
 def raw_table(name: str, dataset: str, columns: list[str], order: list[tuple[str, bool]],
@@ -249,9 +238,6 @@ CHARTS += [
               ["event_date", "events_all_reports", "events_reported_late", "events_watermark_1d",
                "completeness_1d", "events_watermark_7d", "completeness_7d"],
               [("event_date", False)], {"completeness_1d": ".1%", "completeness_7d": ".1%"}),
-    raw_table("Top 10 countries per event date", "top",
-              ["event_date", "position", "country_name", "events", "share_of_day", "conflict_share"],
-              [("event_date", False), ("position", True)], {"share_of_day": ".1%", "conflict_share": ".1%"}),
 ]
 
 # ---------------------------------------------------------------------------
@@ -365,7 +351,7 @@ LAYOUT = [
     [("Rows per batch window: valid vs quarantined", 8, 45), ("Data-quality flags and quarantine reasons", 4, 45)],
     [("Events per hour, top countries (1-hour window sliding every 15 min)", 8, 55),
      ("Top country pairs (who acts on whom)", 4, 55)],
-    [("Late data: totals by event date, all reports vs watermark", 7, 60), ("Top 10 countries per event date", 5, 60)],
+    [("Late data: totals by event date, all reports vs watermark", 12, 60)],
 ]
 # key -> uuid ("dashboard:<key>"), file name and slug. The main dashboard keeps key "overview".
 DASHBOARDS = [

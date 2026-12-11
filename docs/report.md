@@ -340,7 +340,7 @@ Context carries real signal (AUC well above 0.5) but barely beats the baseline o
 
 - **ClickHouse** holds one table per Gold table (`ReplacingMergeTree`, newest version wins), a country dimension, the analytics results, and views that deduplicate (`FINAL`), add country names, and provide additive helper columns so weighted means can be recombined over any range. Two users: a writer for Spark and a read-only user for Superset. The schema ([schema.sql](../storage/clickhouse/schema.sql)) is reapplied idempotently on every start.
 - **Superset**, defined in code ([build_bundle.py](../superset/build_bundle.py)) with stable IDs so a re-import updates instead of duplicating:
-  - *GDELT global news: live overview*, 14 charts, refreshed every 10 seconds: cards (events, conflict share, article-weighted tone, countries); a world map of conflict share and a table of top countries; events per 15 minutes by QuadClass, conflict share by continent, events per hour for the top countries (sliding window); the top country pairs; data quality (valid vs quarantined rows, flags and reasons); late data (totals by event date with and without watermarks) and the top 10 countries per event date.
+  - *GDELT global news: live overview*, 13 charts, refreshed every 10 seconds: cards (events, conflict share, article-weighted tone, countries); a world map of conflict share and a table of top countries; events per 15 minutes by QuadClass, conflict share by continent, events per hour for the top countries (sliding window); the top country pairs; data quality (valid vs quarantined rows, flags and reasons); late data (totals by event date with and without watermarks).
   - *GNIP analytics: Spark study (A1) and conflict classifier (A2)*, 3 tables: A1's experiments and its pivot, and A2's test metrics against the baseline, each for the latest run. Every run is kept in ClickHouse (keyed by run ID), so runs on different data volumes can be compared with one query. Before the jobs have run, the tables are empty rather than broken.
 
 ---
@@ -392,158 +392,239 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 
 ---
 
+
 ## 13. Lessons learned
 
-### Lesson 1: Two clocks, and where late data really comes from
+These are the lessons that shaped the project most: two technology choices and the problems that changed the design. Each notes the guideline category it belongs to. Lessons from the later stages (30 GB backfill, Kubernetes, monitoring) will be added when those stages are done.
+
+### Lesson 1: Iceberg instead of plain Parquet folders
+
+*Category: Data Storage*
 
 #### Problem Description
-- **Context:** GDELT records carry `Day` (when the event happened) and `DATEADDED` (when GDELT published it). The design needed a time column for windows and a policy for late data.
-- **Challenges:** It was not obvious which events are "late". The replay producer sends everything in order, yet reports about old events keep arriving.
-- **System impact:** A wrong choice would either drop real data or keep unbounded state.
+- **Context:** Three lake layers (Bronze, Silver, Gold) are written by streaming jobs, and two of them are read by streaming jobs.
+- **Challenges:** A plain folder of Parquet files has no atomic commit: a reader can see a half-written micro-batch. Spark's file sink tracks its commits in its own `_spark_metadata` log, which only Spark readers honour. There is no upsert and no history to read incrementally from.
+- **System impact:** Without a table format, the layers could not safely stream into each other, and update-style Gold tables would need full rewrites.
 
 #### Approaches Tried
-- **Watermark on `Day` everywhere:** simple, but daily totals would lose every report older than the watermark.
-- **Windows on `DATEADDED`, upserts for event dates:** `DATEADDED` always arrives in order, so it is safe for windows; totals by event date need a different mechanism.
+- **Plain Parquet with Spark's file sink:** fewest moving parts, but none of the guarantees above.
+- **Apache Iceberg with a REST catalog** (the architecture's choice): one more service and a strict version set (Spark 3.5.9, Iceberg 1.10.1), in exchange for table semantics.
 
 #### Final Solution
-- Windows and deduplication use `DATEADDED` with a 30-minute watermark (1 day for deduplication).
-- Totals by event date exist twice, on purpose: G3 accepts any lateness through `MERGE`; G4 uses 1-day and 7-day watermarks.
-- Measured: the 1-day watermark kept 0% of reports for Dec 26–30 and 98.4% for Jan 1; the 7-day watermark kept 100% of closed days.
+Iceberg provides, and the project uses:
+- **Atomic commits** per micro-batch: Kafka → Bronze → Silver are exactly-once with the built-in sink.
+- **Incremental streaming reads by snapshot:** Silver reads Bronze and Gold reads Silver as streams.
+- **`MERGE`:** G1 and G5 (update mode) and G3 (unlimited lateness).
+- **Hidden partitioning:** `days(...)` plus `bucket(16, global_event_id)` on Silver. In A1 this lets Spark join two tables with **0 shuffles instead of 2** (storage-partitioned join).
+- Parquet with zstd underneath.
+
+The costs, met in practice:
+- An Iceberg streaming read accepts **appends only**, so Silver must never update or delete; corrections are made by replay (Lesson 6).
+- Every micro-batch is a snapshot, and `MERGE` leaves replaced files on disk until snapshots expire. There is no maintenance job yet. Expiring too early would break downstream readers, which read by snapshot.
 
 #### Key Takeaways
-- Lateness came from the source's semantics (reports about the past), not from the transport.
-- Keep event time and processing time as separate columns from the first layer, and never mix them in one computation.
-- A watermark is a trade-off between completeness, freshness and state size, and it can be measured.
+- For streaming between layers, the table format is what makes "exactly-once" and "read only what is new" possible; files alone are not enough.
+- A table format brings operational duties (snapshot expiry, small files) that grow with how often you commit, not with how much data you have.
 
-### Lesson 2: A watermark's result depends on micro-batch size
+### Lesson 2: ClickHouse rather than Cassandra or MongoDB for serving
+
+*Category: System Integration (serving / NoSQL)*
 
 #### Problem Description
-- **Context:** The first 10-day comparison of G3 and G4 ran unpaced.
-- **Challenges:** The 1-day watermark showed 100% completeness for Jan 1–3, despite about 1,000 late reports per day.
-- **System impact:** The late-data numbers in the report would have been wrong.
+- **Context:** The dashboard groups and filters by time, country and event category, and refreshes every 10 seconds. Writes come from Spark micro-batches that may be retried. The course asks for a NoSQL database.
+- **Challenges:** Pick a store that answers ad-hoc aggregations fast, accepts repeated writes without double-counting, and connects to Superset.
+- **System impact:** The serving store decides how fast and how correct the dashboard is.
 
 #### Approaches Tried
-- Checking the aggregation logic and the counts: both were correct.
-- Inspecting micro-batch sizes: in the unpaced replay, Spark read several days of data in one micro-batch.
+These were compared on paper; only ClickHouse was built.
+- **Cassandra:** wide-column and built for writes and key lookups. It is query-first: each dashboard question needs its own table, and there are no ad-hoc `GROUP BY`s or joins, so aggregation would move into application code.
+- **MongoDB:** a document store with an aggregation pipeline, but row-oriented storage for scan-heavy aggregations, and no SQL for Superset without an extra layer.
+- **ClickHouse:** a column-oriented SQL database built for aggregation queries, with a native Superset driver.
 
 #### Final Solution
-- A watermark only moves between micro-batches, so everything inside one large batch is accepted. A paced replay (`--speed 3600`) gives batches of minutes to hours of GDELT time, and the watermark behaves as designed. Demos and measurements use paced replay.
+- ClickHouse is the serving copy; Iceberg stays the system of record.
+- Every Gold table is a `ReplacingMergeTree` keyed on its grain with the processing time as its version. A retried micro-batch or an update-mode upsert replaces rows instead of adding them, and views read with `FINAL`.
+- Superset uses a read-only user; Spark's writer has only `SELECT` and `INSERT` (the analytics tables are keyed by run, so even they need no deletes).
+- If ClickHouse is lost, `spark-serving-reload` rebuilds it from Iceberg.
+- The instructor accepted ClickHouse for the NoSQL requirement.
+
+The costs:
+- Deduplication happens during background merges, so every read must use `FINAL` (done in the views).
+- Iceberg and ClickHouse writes are not one transaction. Correctness comes from idempotence, which the end-to-end test checks (ClickHouse = Iceberg, before and after a restart and a full re-send).
 
 #### Key Takeaways
-- Streaming results depend on how data is chunked, not only on the data; this must be controlled when results are measured.
-- The first micro-batch after a start accepts everything, because the watermark starts empty.
+- Choose the serving store by its query pattern. Dashboards are aggregations, which favours a columnar engine over a key-value or document store.
+- An engine that turns repeated writes into replacements is the simplest route to retry-safe serving.
 
-### Lesson 3: Exactly-once is a property of each hop, not of the pipeline
+### Lesson 3: Late data comes from the source, and watermarks depend on batch size
+
+*Category: Stream Processing (windowing) / Data Ingestion (late-arriving data)*
 
 #### Problem Description
-- **Context:** Data is re-sent after producer crashes, deliberately for tests (`--force`), and Spark retries micro-batches after failures.
-- **Challenges:** The producer is at-least-once; ClickHouse has no transactions shared with Spark.
+- **Context:** Each record has `Day` (when the event happened) and `DATEADDED` (when GDELT published it). The replay producer sends everything in order, yet reports about old events keep arriving. GDELT reports events years after they happened.
+- **Challenges:**
+  - Choose a time column for windows, and a policy for late reports.
+  - The first 10-day comparison then showed a 1-day watermark keeping 100% of Jan 1–3, despite about 1,000 late reports per day.
+- **System impact:** Either real data is dropped, or state grows without bound, and the late-data numbers in the report would have been wrong.
+
+#### Approaches Tried
+- **A watermark on `Day` everywhere:** daily totals would lose every report older than the watermark.
+- **Windows on `DATEADDED`, and a separate mechanism for event-date totals.**
+- To explain the 100%: checked the aggregation (correct), then the micro-batch sizes. The unpaced replay had read several days in one micro-batch.
+
+#### Final Solution
+- Windows and deduplication use `DATEADDED` (30-minute watermark; 1 day for deduplication).
+- Event-date totals exist twice, on purpose:
+  - G3 accepts any lateness through `MERGE`, with its running totals kept in an Iceberg table instead of Spark state;
+  - G4 uses 1-day and 7-day watermarks.
+- A watermark only moves between micro-batches, so late-data measurements use a paced replay (`--speed 3600`).
+- Measured on 10 days of English data: the 1-day watermark kept 0% of the reports for Dec 26–30 and 98.4% for Jan 1 (it lost exactly that day's 1,003 late reports); the 7-day watermark kept 100% of the closed days.
+
+#### Key Takeaways
+- Lateness here is the source's meaning (articles about the past), not transport delay.
+- Keep event time and processing time as separate columns from the first layer.
+- Streaming results depend on how the data is chunked; control the pace when you measure.
+
+### Lesson 4: Exactly-once is a property of each hop, not of the pipeline
+
+*Category: Stream Processing (exactly-once) / Fault Tolerance*
+
+#### Problem Description
+- **Context:** Data is re-sent after producer crashes and deliberately in tests (`--force`), and Spark retries micro-batches after failures.
+- **Challenges:** The producer is at-least-once, and ClickHouse shares no transaction with Spark.
 - **System impact:** Duplicated counts on the dashboard.
 
 #### Approaches Tried
-- Relying on Spark checkpoints alone: they guarantee nothing for writes made inside `foreachBatch`.
-- One streaming query writing several tables from `foreachBatch`: loses the Iceberg sink's built-in exactly-once.
+- **Relying on Spark checkpoints alone:** they guarantee nothing for writes made inside `foreachBatch`.
+- **One query writing several tables from `foreachBatch`:** loses the Iceberg sink's built-in exactly-once.
 
 #### Final Solution
-- Producer: idempotent client plus a ledger of acknowledged files.
-- Kafka → Bronze → Silver: Iceberg's streaming sink, one query per output table.
-- Silver: deduplication within a watermark.
-- Gold sinks: Iceberg appends tagged with (query id, batch id) and skipped if present; `MERGE` upserts; ClickHouse `ReplacingMergeTree` keyed on the Gold grain.
-- Verified: a full re-send doubles Bronze (21,318 rows) and leaves Silver, Gold and ClickHouse unchanged.
-- One bug found on the way: `writeStream.foreachBatch(f).toTable(t)` silently ignores `f`. Gold reached Iceberg but not ClickHouse until the end-to-end test caught it; fixed with `.start()` and a regression test.
+- **Producer:** idempotent Kafka client plus a ledger of acknowledged files.
+- **Kafka → Bronze → Silver:** Iceberg's streaming sink, one query per output table; Silver deduplicates on the event ID within a 1-day watermark.
+- **Gold:**
+  - Iceberg appends tagged with (query, batch id) and skipped if already present;
+  - `MERGE` for upserts;
+  - ClickHouse `ReplacingMergeTree` (Lesson 2).
+- **Verified:** a full re-send doubles Bronze (21,318 rows) and leaves Silver, Gold and ClickHouse unchanged; a restart of every job resumes from its checkpoint without duplicates.
+- **A bug found on the way:** `writeStream.foreachBatch(f).toTable(t)` silently ignores `f`. Gold reached Iceberg but not ClickHouse until the end-to-end test compared the two. It was fixed with `.start()`, and a regression test covers it.
 
 #### Key Takeaways
-- State the guarantee per hop and make every external write idempotent.
-- "Effectively-once" results are achievable and testable; claiming end-to-end exactly-once would be wrong.
+- State the guarantee per hop and make every external write idempotent. "Effectively once" results are achievable and testable; claiming end-to-end exactly-once would be wrong.
+- Silent failures show up only when the outputs are compared end to end.
 
-### Lesson 4: Output modes are an engine feature, not a sink pattern
+### Lesson 5: Output modes are an engine feature, not a sink pattern
+
+*Category: Stream Processing (state management)*
 
 #### Problem Description
-- **Context:** The course asks for "various output modes". G3 updates its tables, so it seemed to cover update mode.
-- **Challenges:** G3's streaming query has no aggregation; its updates are a `MERGE` in our own code. Every query was in fact append mode. Separately, append mode made the dashboard lag 30 minutes of GDELT time behind.
+- **Context:** The course asks for various output modes. G3 updates its tables, so it seemed to cover update mode.
+- **Challenges:**
+  - G3's query has no streaming aggregation; its updates are a `MERGE` in our own code, so every query was in fact append mode.
+  - Append mode also kept the dashboard 30 minutes of GDELT time behind the data.
 - **System impact:** A requirement gap and a stale dashboard.
 
 #### Approaches Tried
-- An extra update-mode copy of G1 (G1-live) next to the append-mode G1. It worked, but its final windows equalled G1 row for row: the same data stored twice.
+- **A second, update-mode copy of G1 (G1-live) next to the append-mode G1.** It worked, but its final windows equalled G1 row for row: the same data stored twice, with twice the tests.
 
 #### Final Solution
-- G1 itself runs in update mode, upserted by a generic `MergeSink`; a `status` column in ClickHouse labels windows provisional or final. G5 uses the same pattern. Append mode remains in G2, G4 and G6.
-- Verified: G1 holds all 10,659 events of the sample; its final windows hold 7,215, equal to Silver in closed windows; 42 windows were re-emitted with new counts and resolved to one row each.
+- G1 itself runs in update mode, upserted by a generic `MergeSink`. A `status` column in ClickHouse labels each window provisional or final. G5 uses the same pattern, and append mode remains in G2, G4 and G6.
+- Verified on the sample: G1 holds all 10,659 events, and its final windows hold 7,215, equal to Silver in closed windows. 42 windows were emitted again with new counts and resolved to one row each.
 
 #### Key Takeaways
-- Output modes describe how Spark emits a stateful aggregation; custom upserts in `foreachBatch` are a different technique, useful when lateness is unbounded.
+- Output modes describe how Spark emits a stateful aggregation. A custom upsert in `foreachBatch` is a different technique, useful when lateness is unbounded (G3).
 - In update mode the sink must upsert; appending would keep every version.
 
-### Lesson 5: Spark's optimizer cannot remove a left join
+### Lesson 6: Reference data is part of data quality, and fixes are replays
 
-#### Problem Description
-- **Context:** Silver had a third query producing `silver.event_locations` (one row per event location) by rebuilding the whole Silver pipeline.
-- **Challenges:** The query plan showed 12 broadcast joins in that query, although it needed only 3. Spark removed the unused UDF but kept every join.
-- **System impact:** Silver did its work twice, including a second deduplication state store, for a table nothing read.
-
-#### Approaches Tried
-- Reading the locations from `silver.events` as a stream: correct, but adds a stage and latency.
-- Keeping the query and trimming its joins: still duplicates deduplication.
-
-#### Final Solution
-- The table was removed. The same unpivot is one `stack(...)` query on `silver.events` (verified: 25,379 rows, identical to the old table) and moved to the analytics job A1.
-
-#### Key Takeaways
-- A left join can change the row count when keys are not unique, and Spark does not know the lookup keys are unique, so it must run every join. Check `explain()` rather than assuming dead code is pruned.
-- A table that only reshapes another table usually belongs to a query, not a pipeline.
-
-### Lesson 6: Store additive values, compute ratios downstream
-
-#### Problem Description
-- **Context:** Early Gold tables stored per-window ratios (conflict share) and plain averages (tone, Goldstein) next to the counts.
-- **Challenges:** A dashboard that combines windows, countries or days cannot average ratios or averages; doing so gives wrong numbers. None of those stored columns was actually read.
-- **System impact:** Wider tables and a risk of wrong aggregates.
-
-#### Approaches Tried
-- Keeping them "just in case". Rejected after checking every view, chart and test.
-
-#### Final Solution
-- Gold stores counts, sums and article-weighted means; ClickHouse views add helper columns (`tone × articles`); Superset metrics are ratios of sums. Every Gold column that no dashboard or check read was removed (G2 now holds only event counts, G4 too), along with unused dashboard metrics.
-- A related bug: a Superset metric named `events` (`SUM(events)`) clashed with the column name, and ClickHouse applies aliases across the whole query, which produced a nested aggregate error. Metric names now never equal column names, enforced by a check in the bundle builder.
-
-#### Key Takeaways
-- Decide which measures are additive at design time; it determines what can be pre-aggregated.
-- Removing columns nobody reads is cheap during development and expensive later.
-
-### Lesson 7: Reference data is part of data quality
+*Category: Data Quality / Data Ingestion*
 
 #### Problem Description
 - **Context:** Silver joins every event to CAMEO, FIPS and GeoNames lookups.
-- **Challenges:** GDELT emits codes its own lookup files lack (South Sudan, a CAMEO code, three FIPS codes), one file has a corrupted label and another a line fused with the next.
+- **Challenges:**
+  - GDELT emits codes its own lookup files lack: South Sudan, a CAMEO code, three FIPS codes.
+  - One file has a corrupted label, and another has a line fused with the next.
 - **System impact:** Events without labels or countries, silently missing from country totals.
 
 #### Approaches Tried
-- Dropping rows with unknown codes: would remove real events because of an outdated lookup.
+- **Making unknown codes a hard rule (quarantine):** would discard real events because of an outdated lookup.
 
 #### Final Solution
-- Unknown codes are soft flags, never hard rules; the end-to-end test fails on any `unknown_*` flag, which is how each missing code was found. Fixes are explicit supplements in code with their provenance. Because Silver is append-only, fixes were applied by **replaying** the data with the corrected lookups (Kappa reprocessing).
+- Unknown codes are **soft flags** (`dq_flags`), never hard rules; hard rules are kept for what breaks processing (IDs, dates, out-of-range scores).
+- The end-to-end test fails on any `unknown_*` flag, which is how each missing code was found. Fixes are explicit supplements in code, with their source.
+- Silver is append-only, so corrected lookups were applied by **replaying** the data (Kappa reprocessing), not by updating rows.
 
 #### Key Takeaways
-- Treat lookup files as data with their own defects; validate them like the main data.
-- In a Kappa system, a fix to past results is a replay, not an in-place update.
+- Treat lookup files as data with their own defects, and validate them like the main data.
+- Separate "unusable" (quarantine) from "suspicious" (flag), so a quality problem never silently removes data.
+- In a Kappa system, a fix to past results is a replay.
 
-### Lesson 8: Make the end-to-end test fast and make it test what users see
+### Lesson 7: Spark keeps joins it does not need, so extra tables cost more than they seem
+
+*Category: Data Processing with Spark (job optimization)*
 
 #### Problem Description
-- **Context:** The end-to-end test rebuilds the whole stack and checks every layer.
-- **Challenges:** It took about 5.5 minutes, too slow for development. Separately, a dashboard chart failed in the browser ("Custom SQL fields cannot contain sub-queries") while every check passed.
-- **System impact:** Slow feedback, and a broken chart that the test could not see.
+- **Context:** Silver had a third query producing `silver.event_locations` (one row per event location) by rebuilding the whole Silver pipeline.
+- **Challenges:** The plan showed 12 broadcast joins in that query, although it needed 3. Spark removed the unused pandas UDF but kept every join.
+- **System impact:** Silver did its work twice, including a second deduplication state store, for a table nothing read.
 
 #### Approaches Tried
-- Polling counts with `spark-sql`: each call starts a JVM (~15 s).
-- Fixed sleeps to let the jobs catch up.
+- **Reading the locations from `silver.events` as a stream:** correct, but it adds a stage and latency.
+- **Trimming the query's joins:** it would still duplicate the deduplication.
 
 #### Final Solution
-- Per-step timings; a `-Quick` mode that skips the restart and re-send steps (2.5 minutes, 40 checks); cheap progress signals (the jobs' own progress logs for Bronze and Silver, ClickHouse for Gold), with `spark-sql` only for the final confirmation.
-- A check that runs every chart's own query through Superset's API. It would have caught the sub-query filter and a chart referencing a removed column (both verified by deliberately broken queries).
-- An earlier false alarm (2 "duplicate" rows) came from 32-bit hash collisions in a distinct count over ~100k keys; checks now use 64-bit `xxhash64`.
+- The table was removed. The same unpivot is one `stack(...)` query on `silver.events` (verified: 25,379 rows, identical to the old table), now shown in the analytics job A1.
+- The same check, "does anything read this?", was then applied to the whole project:
+  - Silver went from 95 to 83 columns, and the reference tables from 10 to 6;
+  - an unused Gold copy (G1-live, Lesson 5) and unused Gold columns were removed;
+  - the analytics plan went from 8 jobs to 2.
 
 #### Key Takeaways
-- Measure before optimising a test; most of the time was waiting, not work.
-- Test through the same interface users use: counting charts is not the same as rendering them.
+- A left join can change the row count when keys repeat. Spark does not know the lookup keys are unique, so it must run every join; check `explain()` instead of assuming dead code is pruned.
+- A table that only reshapes another table usually belongs in a query, not in the pipeline. Every extra table costs state, tests and checkpoints.
+
+### Lesson 8: Store additive values, compute ratios downstream
+
+*Category: Data Storage / Performance (query design)*
+
+#### Problem Description
+- **Context:** Early Gold tables stored per-window ratios (conflict share) and plain averages (tone, Goldstein) next to the counts.
+- **Challenges:** A dashboard that combines windows, countries or days cannot average ratios or averages without getting wrong numbers, and none of those columns was read anyway.
+- **System impact:** Wider tables and a risk of wrong totals.
+
+#### Approaches Tried
+- **Keeping them "just in case":** rejected after checking every view, chart and test.
+
+#### Final Solution
+- Gold stores counts, sums and article-weighted means. ClickHouse views add helper columns (`tone × articles`), and Superset metrics are ratios of sums.
+- A related bug: a Superset metric named `events` (`SUM(events)`) clashed with the column of the same name. ClickHouse applies aliases across the whole query, which produced a nested-aggregate error. Metric names now never equal column names, enforced by a check in the bundle builder.
+
+#### Key Takeaways
+- Decide which measures are additive at design time; it decides what can be pre-aggregated.
+- Removing unread columns is cheap during development and expensive later.
+
+### Lesson 9: Make the end-to-end test fast, and make it test what users see
+
+*Category: Data Quality & Testing*
+
+#### Problem Description
+- **Context:** The end-to-end test rebuilds the whole stack from empty volumes and checks every layer.
+- **Challenges:**
+  - It took about 5.5 minutes, too slow for development.
+  - A dashboard chart failed in the browser ("Custom SQL fields cannot contain sub-queries") while every check passed.
+- **System impact:** Slow feedback, and a broken chart the test could not see.
+
+#### Approaches Tried
+- **Polling counts with `spark-sql`:** each call starts a JVM (about 15 s).
+- **Fixed sleeps** to let the jobs catch up.
+
+#### Final Solution
+- Per-step timings showed most of the time was waiting, not work.
+- A `-Quick` mode (40 checks, about 2.5 minutes) for development; the full test (48 checks, about 4.5 minutes) before a commit.
+- Cheap progress signals: the jobs' own progress logs for Bronze and Silver, and ClickHouse for Gold, with `spark-sql` only for the final confirmation.
+- A check that runs every chart's own query through Superset's API, on both dashboards. Verified against deliberately broken queries: it catches a sub-query filter and a removed column.
+- An earlier false alarm (2 "duplicate" rows) came from 32-bit hash collisions in a distinct count over about 100k keys; the checks now use 64-bit `xxhash64`.
+
+#### Key Takeaways
+- Measure a slow test before optimising it.
+- Test through the interface users use: counting charts is not the same as running them.
 - Verification code needs the same care as pipeline code.

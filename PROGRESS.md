@@ -61,7 +61,7 @@ Gold tables: **G1** `events_15m` (15 min × country), **G2** `events_hourly_slid
 ### Serving and dashboards ([storage/clickhouse/](storage/clickhouse/), [superset/](superset/))
 
 - **ClickHouse:** one `ReplacingMergeTree` table per Gold table (newest version wins), `dim_country`, the analytics results, and `v_*` views (deduplicated, labelled; G1's view marks windows `provisional` / `final`). `clickhouse-init` reapplies the schema on every `up`. Users: `gnip_writer` (Spark: SELECT, INSERT) and `superset` (read-only).
-- **Superset**, defined in code with stable IDs: *GDELT global news: live overview* (14 charts, 10-second refresh) and *GNIP analytics: Spark study (A1) and conflict classifier (A2)* (3 tables, empty until the jobs have run).
+- **Superset**, defined in code with stable IDs: *GDELT global news: live overview* (13 charts, 10-second refresh) and *GNIP analytics: Spark study (A1) and conflict classifier (A2)* (3 tables, empty until the jobs have run).
 - **Recovery:** `spark-serving-reload` copies Gold Iceberg → ClickHouse.
 
 ### Batch analytics ([analytics/](analytics/))
@@ -126,7 +126,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 | Jan 2 | 73,978 | 98.5% | 100% |
 | Jan 3 | 70,584 | 99.0% | still open |
 
-A watermark only moves between micro-batches, so these results depend on the replay pace; measure late data with a paced replay (`--speed 3600`). See report lesson 2.
+A watermark only moves between micro-batches, so these results depend on the replay pace; measure late data with a paced replay (`--speed 3600`). See report lesson 3.
 
 **Analytics on the 2-hour sample:** A1's plans are as designed (storage-partitioned join: 0 shuffles vs 2 for sort-merge; 25,379 identical rows for every join strategy). A2: accuracy 79.0% vs 78.4% baseline, AUC 0.690, conflict precision 52.6%, recall 28.3%. Rerun both on the 10-day data for the report.
 
