@@ -1,5 +1,5 @@
 """Build the Superset import bundle (ZIP) for the GNIP dashboards: database, datasets, charts,
-dashboard. Run by superset/bootstrap.sh inside the Superset container, then imported with
+dashboards (the live overview and the analytics dashboard). Run by superset/bootstrap.sh inside the Superset container, then imported with
 superset/import_assets.py (overwrite). Re-importing updates the same objects (stable UUIDs), so this file is
 the source of truth for the dashboard: change it here, not only in the UI.
 
@@ -32,7 +32,8 @@ DB_NAME = "GNIP ClickHouse"
 DB_UUID = uid("database:clickhouse")
 
 # ---------------------------------------------------------------------------
-# Datasets (ClickHouse views from storage/clickhouse/schema.sql)
+# Datasets: ClickHouse views from storage/clickhouse/schema.sql, the live ones wrapped in virtual
+# datasets for the Period filter
 # ---------------------------------------------------------------------------
 
 def col(name: str, type_: str, dttm: bool = False, label: str | None = None) -> dict:
@@ -190,7 +191,9 @@ def timeseries(name: str, dataset: str, viz: str, metrics: list[str], groupby: l
         "x_axis": "window_start", "time_grain_sqla": grain, "time_range": "No filter",
         "metrics": metrics, "groupby": groupby or [], "adhoc_filters": filters or [],
         "series_limit": series_limit, "series_limit_metric": metrics[0] if series_limit else None,
-        "order_desc": True, "row_limit": 10000, "truncate_metric": True, "show_legend": True,
+        # 100,000 = Superset's maximum: "All time" over the ~16-month backfill is ~47k 15-minute windows,
+        # and a smaller limit would drop the windows with the smallest values (rows are ordered by value).
+        "order_desc": True, "row_limit": 100_000, "truncate_metric": True, "show_legend": True,
         "legendType": "scroll", "legendOrientation": "top", "rich_tooltip": True,
         "x_axis_time_format": "smart_date", "y_axis_format": fmt, "stack": "Stack" if stack else None,
         "only_total": True, "markerEnabled": False, "zoomable": True, "comparison_type": "values",
@@ -198,7 +201,7 @@ def timeseries(name: str, dataset: str, viz: str, metrics: list[str], groupby: l
 
 
 CHARTS = [
-    big_number("Events", "total_events", ",d", "events so far, current 15-minute window included"),
+    big_number("Events", "total_events", ",d", "in the selected period, open windows included"),
     big_number("Conflict share", "conflict_ratio", ".1%", "verbal + material conflict"),
     big_number("Article-weighted tone", "tone_weighted", ".2f", "negative = hostile coverage"),
     big_number("Countries", "country_count", ",d", "with at least one located event"),
@@ -285,11 +288,12 @@ CHARTS += [
 ]
 
 # ---------------------------------------------------------------------------
-# Analytics dashboard (batch job A1). Separate from the main dashboard (Kappa rule 6); its tables
-# are empty until `docker compose run --rm spark-analytics a1` has run, and then show the latest run.
+# Analytics dashboard (batch jobs A1 and A2). Separate from the main dashboard (Kappa rule 6); each
+# table is empty until its job has run (`docker compose run --rm spark-analytics a1|a2`), then shows
+# the latest run.
 # ---------------------------------------------------------------------------
 
-# CAMEO root codes, labelled as in ref.cameo_event_codes
+# CAMEO root codes, labels shortened from data/lookups/CAMEO.eventcodes.txt
 ROOT_LABELS = {
     "01": "Make public statement", "02": "Appeal", "03": "Express intent to cooperate", "04": "Consult",
     "05": "Diplomatic cooperation", "06": "Material cooperation", "07": "Provide aid", "08": "Yield",
@@ -357,8 +361,8 @@ ANALYTICS_NOTES = {
         "`docker compose run --rm spark-analytics a1`; A2, the MLlib conflict classifier: "
         "`docker compose run --rm spark-analytics a2` (useful only if it beats the baseline, always "
         "predicting *no conflict*). Stop the streaming jobs first for clean timings "
-        "(`docker compose stop spark-bronze spark-silver spark-gold`). **Empty until A1 has run**; then "
-        "the tables show the latest run. Every run is kept in ClickHouse, to compare data volumes: "
+        "(`docker compose stop spark-bronze spark-silver spark-gold`). **Each table is empty until its "
+        "job has run**; then it shows the latest run. Every run is kept in ClickHouse, to compare data volumes: "
         "`SELECT run_at, events_rows, experiment, seconds_min FROM gnip.v_analytics_join_runs`. "
         "The plans are the evidence: a storage-partitioned join has **0 shuffles**, a sort-merge join 2. "
         "Timings on one machine are indicative. Full executed plans: column `plan` of "
@@ -373,12 +377,11 @@ ANALYTICS_LAYOUT = [
     [("A2: conflict classifier (latest run)", 12, 22)],
 ]
 
-# Dashboard rows: (chart name, width of 12, height)
 # Text boxes on the dashboard, referenced in LAYOUT as "note:<key>" (Markdown).
 NOTES = {
     "how_to_read": (
-        "**How to read this dashboard.** The cards, map and time charts count events by **when GDELT "
-        "published them** (`DATEADDED`), live: the newest 15-minute windows are still filling and their "
+        "**How to read this dashboard.** Every chart counts events by **when GDELT published them** "
+        "(`DATEADDED`), live: the newest 15-minute windows are still filling and their "
         "numbers can grow for about 30 minutes of GDELT time (they are *provisional* until then). The "
         "hourly chart shows only windows that have closed. "
         "**Period** (bar at the top; pick a value, then click *Apply*): the latest hour, 24 hours, week, "
@@ -387,6 +390,7 @@ NOTES = {
     ),
 }
 
+# Dashboard rows: (chart name, width of 12, height)
 LAYOUT = [
     [("note:how_to_read", 12, 12)],
     [("Events", 3, 22), ("Conflict share", 3, 22), ("Article-weighted tone", 3, 22), ("Countries", 3, 22)],
@@ -419,10 +423,16 @@ def database(password: str) -> dict:
             "extra": {"allows_virtual_table_explore": True}, "uuid": DB_UUID, "version": VERSION}
 
 
+def dataset_name(spec: dict) -> str:
+    """The dataset's name in Superset (a virtual dataset needs its own name, not the view's)."""
+    if spec.get("dataset_name"):
+        return spec["dataset_name"]
+    return f"{spec['table_name']}_by_period" if spec.get("by_period") else spec["table_name"]
+
+
 def dataset(key: str, spec: dict) -> dict:
     by_period = spec.get("by_period", False)
-    name = spec.get("dataset_name") or (f"{spec['table_name']}_by_period" if by_period else spec["table_name"])
-    return {"table_name": name,
+    return {"table_name": dataset_name(spec),
             "main_dttm_col": spec["main_dttm_col"],
             "description": spec["description"], "default_endpoint": None, "offset": 0, "cache_timeout": None,
             "catalog": None, "schema": "gnip",
@@ -444,7 +454,7 @@ def chart_uuid(spec: dict) -> str:
 
 def chart(spec: dict) -> dict:
     ds = DATASETS[spec["dataset"]]
-    params = {**spec["params"], "viz_type": spec["viz_type"], "datasource": f"__{ds['table_name']}"}
+    params = {**spec["params"], "viz_type": spec["viz_type"], "datasource": f"__{dataset_name(ds)}"}
     return {"slice_name": spec["name"], "description": None, "certified_by": None,
             "certification_details": None, "viz_type": spec["viz_type"], "params": params,
             "query_context": None, "cache_timeout": None, "uuid": chart_uuid(spec),
