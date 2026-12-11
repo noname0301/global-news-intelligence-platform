@@ -206,6 +206,33 @@ function Wait-GoldSettled([int]$timeout, [int]$stablePolls = 3) {
     Write-Host "  gold not settled in ClickHouse after ${timeout}s; checking with spark-sql" -ForegroundColor Yellow
 }
 
+function Get-BrokenCharts([object[]]$charts, [hashtable]$headers, $session) {
+    # Each chart's own query (columns, metrics, filters, ordering) through Superset's chart-data API.
+    # Returns "<chart>: <error>" for every chart whose query fails; an empty result is not a failure.
+    $broken = @()
+    foreach ($ch_ in $charts) {
+        $fd = $ch_.form_data
+        $where = @($fd.adhoc_filters | Where-Object { $_.clause -eq 'WHERE' } | ForEach-Object { "($($_.sqlExpression))" }) -join ' AND '
+        $having = @($fd.adhoc_filters | Where-Object { $_.clause -eq 'HAVING' } | ForEach-Object { "($($_.sqlExpression))" }) -join ' AND '
+        $orderby = @()
+        if ($fd.query_mode -eq 'raw') {
+            $cols = @($fd.all_columns); $mets = @()
+            # [column, ascending] pairs; built explicitly because PowerShell 5.1 wraps a parsed JSON array
+            $orderby = @($fd.order_by_cols | ForEach-Object { $p = $_ | ConvertFrom-Json; ,@([string]$p[0], [bool]$p[1]) })
+        } else {
+            $cols = @($fd.x_axis, $fd.entity) + @($fd.groupby)
+            $mets = @($fd.metrics) + @($fd.metric)
+        }
+        $q = @{ datasource = @{ id = [int](($fd.datasource -split '__')[0]); type = 'table' }
+                result_format = 'json'; result_type = 'full'
+                queries = @(@{ columns = @($cols | Where-Object { $_ }); metrics = @($mets | Where-Object { $_ })
+                               row_limit = 10; orderby = $orderby; extras = @{ where = $where; having = $having } }) } | ConvertTo-Json -Depth 8
+        try { $null = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8088/api/v1/chart/data' -Headers $headers -WebSession $session -ContentType 'application/json' -Body $q }
+        catch { $broken += "$($ch_.slice_name): $($_.ErrorDetails.Message)" }
+    }
+    return $broken
+}
+
 function Get-StartedCount([string]$container) {
     $logs = (docker logs $container 2>&1 | Out-String)
     return ([regex]::Matches($logs, 'started \d+ quer(y|ies)')).Count
@@ -334,28 +361,19 @@ try {
     $res = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8088/api/v1/sqllab/execute/' -Headers $h2 -WebSession $ss -ContentType 'application/json' -Body $sqlBody
     $n = [long]$res.data[0].n
     Test-Check 'superset reads clickhouse' ($n -eq $c.g1) "SQL Lab sum(events) via the read-only user = $n (gold $($c.g1))"
-    # Run every dashboard chart's own query (its metrics, columns and filters) through the chart-data
-    # API, as the dashboard would. Catches charts that reference a missing column or use SQL that
-    # Superset rejects (e.g. a sub-query in a filter), which the chart count above cannot see.
-    $broken = @()
-    foreach ($ch_ in @($charts.result)) {
-        $fd = $ch_.form_data
-        $where = @($fd.adhoc_filters | Where-Object { $_.clause -eq 'WHERE' } | ForEach-Object { "($($_.sqlExpression))" }) -join ' AND '
-        $having = @($fd.adhoc_filters | Where-Object { $_.clause -eq 'HAVING' } | ForEach-Object { "($($_.sqlExpression))" }) -join ' AND '
-        if ($fd.query_mode -eq 'raw') { $cols = @($fd.all_columns); $mets = @() }
-        else {
-            $cols = @($fd.x_axis, $fd.entity) + @($fd.groupby)
-            $mets = @($fd.metrics) + @($fd.metric)
-        }
-        $q = @{ datasource = @{ id = [int](($fd.datasource -split '__')[0]); type = 'table' }
-                result_format = 'json'; result_type = 'full'
-                queries = @(@{ columns = @($cols | Where-Object { $_ }); metrics = @($mets | Where-Object { $_ })
-                               row_limit = 10; orderby = @(); extras = @{ where = $where; having = $having } }) } | ConvertTo-Json -Depth 8
-        try { $null = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8088/api/v1/chart/data' -Headers $h2 -WebSession $ss -ContentType 'application/json' -Body $q }
-        catch { $broken += "$($ch_.slice_name): $($_.ErrorDetails.Message)" }
-    }
+    # Run every dashboard chart's own query (its metrics, columns, filters, ordering) through the
+    # chart-data API, as the dashboard would. Catches charts that reference a missing column or use SQL
+    # that Superset rejects (e.g. a sub-query in a filter), which a chart count cannot see.
+    $broken = @(Get-BrokenCharts @($charts.result) $h2 $ss)
     Test-Check 'superset charts return data' ($broken.Count -eq 0 -and @($charts.result).Count -gt 0) `
         "$(@($charts.result).Count - $broken.Count) of $(@($charts.result).Count) charts OK$(if ($broken) { '; failing: ' + ($broken -join ' | ') })"
+    # Analytics dashboard (batch job A6): the e2e test never runs A6, so its tables are empty here.
+    # Its charts must still load (empty result, no error), which is the "A6 hasn't run yet" case.
+    $aDash = Invoke-RestMethod -Uri 'http://127.0.0.1:8088/api/v1/dashboard/gnip-analytics' -Headers $h
+    $aCharts = Invoke-RestMethod -Uri 'http://127.0.0.1:8088/api/v1/dashboard/gnip-analytics/charts' -Headers $h
+    $aBroken = @(Get-BrokenCharts @($aCharts.result) $h2 $ss)
+    Test-Check 'superset analytics dashboard loads (A6 not run)' ($aDash.result.slug -eq 'gnip-analytics' -and @($aCharts.result).Count -eq 3 -and $aBroken.Count -eq 0) `
+        "$(@($aCharts.result).Count) charts, $(@($aCharts.result).Count - $aBroken.Count) load$(if ($aBroken) { '; failing: ' + ($aBroken -join ' | ') })"
 } catch { Test-Check 'superset' $false $_.Exception.Message }
 
 Write-Step '10. Catalog and MinIO'

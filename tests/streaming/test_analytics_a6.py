@@ -8,9 +8,9 @@ pytest.importorskip("pyspark")
 
 from pyspark.sql import functions as F  # noqa: E402
 
-from analytics.a6_join_study import (JOIN_KEYS, NO_BROADCAST, ROOT_CODES, SPJ_OFF, SPJ_ON,  # noqa: E402
-                                     country_root_pivot, event_locations, executed_plan, plan_summary,
-                                     temp_conf)
+from analytics.a6_join_study import (JOIN_KEYS, NO_BROADCAST, ROOT_CODES, SERVED_STUDY_COLUMNS,  # noqa: E402
+                                     SPJ_OFF, SPJ_ON, country_root_pivot, event_locations, executed_plan,
+                                     plan_summary, served_study_rows, temp_conf)
 from sample_rows import bronze, line  # noqa: E402
 from streaming.silver_pipeline import silver_events  # noqa: E402
 
@@ -65,3 +65,15 @@ def test_storage_partitioned_join_removes_the_shuffle(spark, iceberg):
         off = plan_summary(executed_plan(join()))
     assert on["join_operators"] == "SortMergeJoin" and on["shuffle_exchanges"] == 0
     assert off["join_operators"] == "SortMergeJoin" and off["shuffle_exchanges"] == 2
+
+
+def test_served_study_rows_keep_integer_columns():
+    """ClickHouse copy: table column order, and files_planned / files_total stay integers when some
+    experiments have no value (pandas would otherwise turn the column into floats)."""
+    base = {c: None for c in SERVED_STUDY_COLUMNS}
+    rows = [{**base, "experiment": "scan_one_day", "files_planned": 16, "files_total": 160},
+            {**base, "experiment": "broadcast_join"}]
+    pdf = served_study_rows(rows)
+    assert list(pdf.columns) == SERVED_STUDY_COLUMNS
+    assert str(pdf["files_planned"].dtype) == "Int64"
+    assert pdf["files_planned"].tolist()[0] == 16 and pdf["files_planned"].isna().tolist() == [False, True]

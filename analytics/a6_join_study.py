@@ -10,6 +10,9 @@ Outputs (namespace lakehouse.analytics):
 - join_study           one row per experiment and run: strategy, physical join operators, number
                        of shuffles, rows, durations, and the executed plan. Appended, so runs on
                        different data volumes can be compared.
+When CLICKHOUSE_HOST is set, the pivot and the study rows are also copied to ClickHouse
+(gnip.analytics_country_root_pivot, gnip.analytics_join_study) for the Superset "analytics"
+dashboard. Every run is kept, keyed by run_id; the ClickHouse views show the latest run.
 
 Experiments:
   broadcast_join         locations x countries (small): the small side is copied to every executor
@@ -39,11 +42,13 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
+import pandas as pd
 from pyspark.sql import DataFrame, Observation, SparkSession, functions as F
 from pyspark.sql.types import (ArrayType, DoubleType, IntegerType, LongType, StringType, StructField,
                                StructType, TimestampType)
 
 from streaming.common import TABLE_PROPERTIES, setup_logging
+from streaming.serving import ClickHouseConfig, insert
 
 log = logging.getLogger("a6")
 
@@ -202,6 +207,36 @@ def files_for_day(spark: SparkSession, day) -> tuple[int, int]:
 
 
 # ---------------------------------------------------------------------------
+# ClickHouse copy (for the analytics dashboard)
+# ---------------------------------------------------------------------------
+
+# Columns of gnip.analytics_join_study, in table order (storage/clickhouse/schema.sql).
+SERVED_STUDY_COLUMNS = [f.name for f in STUDY_SCHEMA.fields]
+NULLABLE_INT_COLUMNS = ["files_planned", "files_total"]
+
+
+def served_study_rows(rows: list[dict]) -> pd.DataFrame:
+    """The study rows as a pandas frame for ClickHouse: table column order, and nullable integer
+    columns kept as integers (a None among integers would otherwise make pandas use floats)."""
+    pdf = pd.DataFrame(rows, columns=SERVED_STUDY_COLUMNS)
+    for c in NULLABLE_INT_COLUMNS:
+        pdf[c] = pdf[c].astype("Int64")
+    return pdf
+
+
+def serve(spark: SparkSession, study: "Study", cfg: ClickHouseConfig) -> None:
+    """Copy this run's pivot and study rows to ClickHouse. Keyed by (run_id, ...) in
+    ReplacingMergeTree tables: a retried insert replaces the same rows, a new run adds rows, and the
+    views pick the latest run, so the writer never needs DELETE."""
+    pivot = spark.table(f"{NAMESPACE}.country_root_pivot").toPandas()
+    pivot.insert(0, "run_id", study.run_id)
+    pivot.insert(1, "run_at", study.run_at)
+    insert(cfg, "analytics_country_root_pivot", pivot, [])
+    insert(cfg, "analytics_join_study", served_study_rows(study.rows), [])
+    log.info("ClickHouse: %d pivot rows, %d study rows (run_id=%s)", len(pivot), len(study.rows), study.run_id)
+
+
+# ---------------------------------------------------------------------------
 # Job
 # ---------------------------------------------------------------------------
 
@@ -287,6 +322,11 @@ def main(argv: list[str] | None = None) -> int:
     cached.unpersist()
 
     write_table(spark, spark.createDataFrame(study.rows, STUDY_SCHEMA), f"{NAMESPACE}.join_study", replace=False)
+    serving = ClickHouseConfig.from_env()
+    if serving:
+        serve(spark, study, serving)
+    else:
+        log.warning("CLICKHOUSE_HOST not set: results are in Iceberg only (no analytics dashboard)")
     log.info("A6 done: run_id=%s, %d experiments -> %s.join_study", study.run_id, len(study.rows), NAMESPACE)
     spark.stop()
     return 0

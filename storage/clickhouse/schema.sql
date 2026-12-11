@@ -257,3 +257,87 @@ SELECT
 FROM gnip.dyads_daily AS d FINAL
 LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c1 ON c1.iso3 = d.actor1_iso3
 LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c2 ON c2.iso3 = d.actor2_iso3;
+
+-- ---------------------------------------------------------------------------
+-- Analytics (batch job A6, analytics/a6_join_study.py): copied here at the end of each run for the
+-- separate "analytics" dashboard. Never part of the main dashboard (Kappa rule 6). Every run is
+-- kept, keyed by run_id (a retried insert replaces the same rows); the views show the latest run.
+-- Empty until A6 has run: the views then return no rows (no error).
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS gnip.analytics_join_study
+(
+    run_id              String,
+    run_at              DateTime64(3, 'UTC'),
+    experiment          LowCardinality(String),
+    strategy            String,
+    description         String,
+    events_rows         Int64,
+    locations_rows      Int64,
+    rows_out            Int64,
+    seconds_min         Float64,
+    seconds_runs        Array(Float64),
+    join_operators      String,
+    shuffle_exchanges   Int32,
+    broadcast_exchanges Int32,
+    cached_scans        Int32,
+    files_planned       Nullable(Int64),
+    files_total         Nullable(Int64),
+    plan                String
+)
+ENGINE = ReplacingMergeTree
+ORDER BY (run_id, experiment);
+
+CREATE TABLE IF NOT EXISTS gnip.analytics_country_root_pivot
+(
+    run_id                   String,
+    run_at                   DateTime64(3, 'UTC'),
+    country_iso3             LowCardinality(String),
+    root_01                  Int64,
+    root_02                  Int64,
+    root_03                  Int64,
+    root_04                  Int64,
+    root_05                  Int64,
+    root_06                  Int64,
+    root_07                  Int64,
+    root_08                  Int64,
+    root_09                  Int64,
+    root_10                  Int64,
+    root_11                  Int64,
+    root_12                  Int64,
+    root_13                  Int64,
+    root_14                  Int64,
+    root_15                  Int64,
+    root_16                  Int64,
+    root_17                  Int64,
+    root_18                  Int64,
+    root_19                  Int64,
+    root_20                  Int64,
+    events                   Int64
+)
+ENGINE = ReplacingMergeTree
+ORDER BY (run_id, country_iso3);
+
+-- step: the experiments in the order A6 runs them (for sorting the dashboard tables)
+CREATE OR REPLACE VIEW gnip.v_analytics_join_runs AS
+SELECT
+    run_id, run_at, experiment,
+    transform(CAST(experiment AS String), ['broadcast_join', 'sort_merge_same_join', 'sort_merge_large', 'storage_partitioned', 'multi_join', 'scan_all_days', 'scan_one_day', 'aggregate_no_cache', 'cache_build', 'aggregate_cached'], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 99) AS step,
+    strategy, description, events_rows, locations_rows, rows_out, seconds_min, seconds_runs,
+    join_operators, shuffle_exchanges, broadcast_exchanges, cached_scans, files_planned, files_total, plan
+FROM gnip.analytics_join_study FINAL;
+
+CREATE OR REPLACE VIEW gnip.v_analytics_join_latest AS
+SELECT *
+FROM gnip.v_analytics_join_runs
+WHERE run_id = (SELECT argMax(run_id, run_at) FROM gnip.analytics_join_study);
+
+CREATE OR REPLACE VIEW gnip.v_analytics_pivot_latest AS
+SELECT
+    p.run_at, p.country_iso3,
+    if(c.name = '', p.country_iso3, c.name) AS country_name,
+    if(c.continent_name = '', 'Other', c.continent_name) AS continent,
+    p.events, p.root_01, p.root_02, p.root_03, p.root_04, p.root_05, p.root_06, p.root_07, p.root_08, p.root_09, p.root_10, p.root_11, p.root_12, p.root_13, p.root_14, p.root_15, p.root_16, p.root_17, p.root_18, p.root_19, p.root_20
+FROM gnip.analytics_country_root_pivot AS p FINAL
+LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c ON c.iso3 = p.country_iso3
+WHERE p.run_id = (SELECT argMax(run_id, run_at) FROM gnip.analytics_country_root_pivot);

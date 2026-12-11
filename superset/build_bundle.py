@@ -225,13 +225,13 @@ CHARTS = [
 ]
 
 def raw_table(name: str, dataset: str, columns: list[str], order: list[tuple[str, bool]],
-              formats: dict[str, str], row_limit: int = 500) -> dict:
+              formats: dict[str, str], row_limit: int = 500, ts_format: str = "%Y-%m-%d") -> dict:
     """Table of rows as they are (no aggregation), e.g. a view that is already one row per item."""
     return {"name": name, "dataset": dataset, "viz_type": "table", "params": {
         "query_mode": "raw", "all_columns": columns, "groupby": [], "metrics": [], "percent_metrics": [],
         "order_by_cols": [json.dumps([c, asc]) for c, asc in order], "adhoc_filters": [],
         "time_range": "No filter", "row_limit": row_limit, "server_pagination": False, "page_length": 10,
-        "include_search": True, "table_timestamp_format": "%Y-%m-%d",
+        "include_search": True, "table_timestamp_format": ts_format,
         "column_config": {c: {"d3NumberFormat": f} for c, f in formats.items()}}}
 
 
@@ -253,6 +253,86 @@ CHARTS += [
     raw_table("Top 10 countries per event date", "top",
               ["event_date", "position", "country_name", "events", "share_of_day", "conflict_share"],
               [("event_date", False), ("position", True)], {"share_of_day": ".1%", "conflict_share": ".1%"}),
+]
+
+# ---------------------------------------------------------------------------
+# Analytics dashboard (batch job A6). Separate from the main dashboard (Kappa rule 6); its tables
+# are empty until `docker compose run --rm spark-analytics a6` has run, and then show the latest run.
+# ---------------------------------------------------------------------------
+
+# CAMEO root codes, labelled as in ref.cameo_event_codes
+ROOT_LABELS = {
+    "01": "Make public statement", "02": "Appeal", "03": "Express intent to cooperate", "04": "Consult",
+    "05": "Diplomatic cooperation", "06": "Material cooperation", "07": "Provide aid", "08": "Yield",
+    "09": "Investigate", "10": "Demand", "11": "Disapprove", "12": "Reject", "13": "Threaten", "14": "Protest",
+    "15": "Exhibit force posture", "16": "Reduce relations", "17": "Coerce", "18": "Assault", "19": "Fight",
+    "20": "Unconventional mass violence",
+}
+STUDY_COLUMNS = [col("run_at", "DateTime64(3, 'UTC')", True, "Run at (UTC)"), col("run_id", STR, label="Run"),
+                 col("experiment", STR, label="Experiment"), col("step", "UInt8", label="#"),
+                 col("strategy", STR, label="Strategy"), col("description", STR, label="What it shows"),
+                 col("events_rows", INT, label="Events in Silver"), col("locations_rows", INT, label="Location rows"),
+                 col("rows_out", INT, label="Rows out"), col("seconds_min", "Float64", label="Seconds (best run)"),
+                 col("join_operators", STR, label="Join operators"),
+                 col("shuffle_exchanges", "Int32", label="Shuffles"), col("broadcast_exchanges", "Int32", label="Broadcasts"),
+                 col("cached_scans", "Int32", label="Cached scans"),
+                 col("files_planned", "Nullable(Int64)", label="Files read"),
+                 col("files_total", "Nullable(Int64)", label="Files in table"), col("plan", STR, label="Executed plan")]
+DATASETS.update({
+    "a6_latest": {
+        "table_name": "v_analytics_join_latest", "main_dttm_col": "run_at",
+        "description": "A6 join / pruning / caching study, latest run (one row per experiment).",
+        "columns": STUDY_COLUMNS, "metrics": [metric("a6_rows", "COUNT(*)", "Experiments", ",d")],
+    },
+    "a6_runs": {
+        "table_name": "v_analytics_join_runs", "main_dttm_col": "run_at",
+        "description": "A6 study, every run kept (compare runs on different data volumes).",
+        "columns": STUDY_COLUMNS, "metrics": [metric("a6_run_rows", "COUNT(*)", "Experiment runs", ",d")],
+    },
+    "a6_pivot": {
+        "table_name": "v_analytics_pivot_latest", "main_dttm_col": "run_at",
+        "description": "A6 pivot: events per country x CAMEO root code, latest run.",
+        "columns": [col("run_at", "DateTime64(3, 'UTC')", True, "Run at (UTC)"),
+                    col("country_iso3", STR, label="ISO3"), col("country_name", STR, label="Country"),
+                    col("continent", STR, label="Continent"), col("events", INT, label="Events"),
+                    *[col(f"root_{c}", INT, label=f"{c} {l}") for c, l in ROOT_LABELS.items()]],
+        "metrics": [metric("a6_countries", "COUNT(*)", "Countries", ",d")],
+    },
+})
+
+ANALYTICS_CHARTS = [
+    raw_table("A6: join strategies, pruning and caching (latest run)", "a6_latest",
+              ["step", "experiment", "strategy", "join_operators", "shuffle_exchanges", "broadcast_exchanges",
+               "cached_scans", "files_planned", "files_total", "rows_out", "seconds_min", "description"],
+              [("step", True)], {"seconds_min": ".3f", "rows_out": ",d"}, row_limit=50),
+    raw_table("A6: best time per experiment, every run", "a6_runs",
+              ["step", "experiment", "run_at", "events_rows", "shuffle_exchanges", "seconds_min"],
+              [("step", True), ("run_at", True)],   # ("step" is shown: ordering columns must be selected)
+              {"seconds_min": ".3f", "events_rows": ",d"}, row_limit=500,
+              ts_format="%Y-%m-%d %H:%M:%S"),
+    raw_table("A6: events by country and CAMEO root code (pivot, latest run)", "a6_pivot",
+              ["country_name", "continent", "events", *[f"root_{c}" for c in ROOT_LABELS]],
+              [("events", False)], {"events": ",d"}, row_limit=300),
+]
+CHARTS += ANALYTICS_CHARTS
+
+ANALYTICS_NOTES = {
+    "a6_about": (
+        "**Spark study (analytics job A6).** Batch job, run on demand: "
+        "`docker compose run --rm spark-analytics a6`. Stop the streaming jobs first for clean timings "
+        "(`docker compose stop spark-bronze spark-silver spark-gold`). **Empty until A6 has run**; then "
+        "the tables show the latest run, and *every run* keeps the history (compare data volumes). "
+        "The plans are the evidence: a storage-partitioned join has **0 shuffles**, a sort-merge join 2. "
+        "Timings on one machine are indicative. Full executed plans: column `plan` of "
+        "`gnip.v_analytics_join_latest` (ClickHouse, http://127.0.0.1:8123/play) or "
+        "`lakehouse.analytics.join_study` (spark-sql)."
+    ),
+}
+ANALYTICS_LAYOUT = [
+    [("note:a6_about", 12, 14)],
+    [("A6: join strategies, pruning and caching (latest run)", 12, 60)],
+    [("A6: best time per experiment, every run", 5, 60),
+     ("A6: events by country and CAMEO root code (pivot, latest run)", 7, 60)],
 ]
 
 # Dashboard rows: (chart name, width of 12, height)
@@ -279,7 +359,13 @@ LAYOUT = [
      ("Top country pairs (who acts on whom)", 4, 55)],
     [("Late data: totals by event date, all reports vs watermark", 7, 60), ("Top 10 countries per event date", 5, 60)],
 ]
-DASHBOARD = {"title": "GDELT global news: live overview", "slug": "gnip-overview"}
+# key -> uuid ("dashboard:<key>"), file name and slug. The main dashboard keeps key "overview".
+DASHBOARDS = [
+    {"key": "overview", "title": "GDELT global news: live overview", "slug": "gnip-overview",
+     "layout": LAYOUT, "notes": NOTES, "refresh": 10},   # live demo: Gold emits a window per 15 GDELT minutes
+    {"key": "analytics", "title": "GNIP analytics: Spark study (A6)", "slug": "gnip-analytics",
+     "layout": ANALYTICS_LAYOUT, "notes": ANALYTICS_NOTES, "refresh": 0},   # batch results: no auto-refresh
+]
 
 
 # ---------------------------------------------------------------------------
@@ -318,13 +404,13 @@ def chart(spec: dict) -> dict:
             "version": VERSION, "dataset_uuid": uid(f"dataset:{spec['dataset']}")}
 
 
-def dashboard() -> dict:
+def dashboard(spec: dict) -> dict:
     by_name = {c["name"]: c for c in CHARTS}
     position = {"DASHBOARD_VERSION_KEY": "v2",
                 "ROOT_ID": {"id": "ROOT_ID", "type": "ROOT", "children": ["GRID_ID"]},
                 "GRID_ID": {"id": "GRID_ID", "type": "GRID", "children": [], "parents": ["ROOT_ID"]},
-                "HEADER_ID": {"id": "HEADER_ID", "type": "HEADER", "meta": {"text": DASHBOARD["title"]}}}
-    for i, row in enumerate(LAYOUT):
+                "HEADER_ID": {"id": "HEADER_ID", "type": "HEADER", "meta": {"text": spec["title"]}}}
+    for i, row in enumerate(spec["layout"]):
         row_id = f"ROW-{i}"
         position["GRID_ID"]["children"].append(row_id)
         position[row_id] = {"id": row_id, "type": "ROW", "children": [], "parents": ["ROOT_ID", "GRID_ID"],
@@ -335,7 +421,7 @@ def dashboard() -> dict:
                 position[row_id]["children"].append(md_id)
                 position[md_id] = {"id": md_id, "type": "MARKDOWN", "children": [],
                                    "parents": ["ROOT_ID", "GRID_ID", row_id],
-                                   "meta": {"width": width, "height": height, "code": NOTES[name[5:]]}}
+                                   "meta": {"width": width, "height": height, "code": spec["notes"][name[5:]]}}
                 continue
             chart_id = f"CHART-{i}-{j}"
             position[row_id]["children"].append(chart_id)
@@ -343,14 +429,13 @@ def dashboard() -> dict:
                                   "parents": ["ROOT_ID", "GRID_ID", row_id],
                                   "meta": {"chartId": 0, "uuid": chart_uuid(by_name[name]), "sliceName": name,
                                            "width": width, "height": height}}
-    # refresh every 10 s: live demo (Gold emits a window per 15 GDELT minutes)
-    metadata = {"refresh_frequency": 10, "timed_refresh_immune_slices": [], "expanded_slices": {},
+    metadata = {"refresh_frequency": spec["refresh"], "timed_refresh_immune_slices": [], "expanded_slices": {},
                 "default_filters": "{}", "color_scheme": "", "label_colors": {}, "shared_label_colors": [],
                 "color_scheme_domain": [], "cross_filters_enabled": True, "native_filter_configuration": [],
                 "chart_configuration": {}}
-    return {"dashboard_title": DASHBOARD["title"], "description": None, "css": "", "slug": DASHBOARD["slug"],
+    return {"dashboard_title": spec["title"], "description": None, "css": "", "slug": spec["slug"],
             "certified_by": None, "certification_details": None, "published": True,
-            "uuid": uid("dashboard:overview"), "position": position, "metadata": metadata, "version": VERSION}
+            "uuid": uid(f"dashboard:{spec['key']}"), "position": position, "metadata": metadata, "version": VERSION}
 
 
 def build(out_path: str, password: str) -> None:
@@ -368,14 +453,14 @@ def build(out_path: str, password: str) -> None:
             if unknown:
                 raise ValueError(f"chart {c['name']!r}: unknown metrics {sorted(unknown)}")
     names = {c["name"] for c in CHARTS}
-    laid_out = [n for row in LAYOUT for n, _, _ in row if not n.startswith("note:")]
-    if sorted(laid_out) != sorted(names):
-        raise ValueError(f"layout and charts differ: {sorted(set(laid_out) ^ names)}")
+    laid_out = [n for d in DASHBOARDS for row in d["layout"] for n, _, _ in row if not n.startswith("note:")]
+    if sorted(laid_out) != sorted(names):   # every chart on exactly one dashboard
+        raise ValueError(f"layouts and charts differ: {sorted(set(laid_out) ^ names)}")
     root = "gnip_bundle"
     files = {f"{root}/metadata.yaml": {"version": VERSION, "type": "assets",
                                        "timestamp": "2026-12-05T00:00:00+00:00"},
              f"{root}/databases/gnip_clickhouse.yaml": database(password),
-             f"{root}/dashboards/gnip_overview.yaml": dashboard()}
+             **{f"{root}/dashboards/gnip_{d['key']}.yaml": dashboard(d) for d in DASHBOARDS}}
     for key, spec in DATASETS.items():
         files[f"{root}/datasets/gnip_clickhouse/{spec['table_name']}.yaml"] = dataset(key, spec)
     for i, spec in enumerate(CHARTS):
@@ -389,4 +474,4 @@ if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     build(sys.argv[1], os.environ["CLICKHOUSE_SUPERSET_PASSWORD"])
-    print(f"bundle written: {sys.argv[1]} ({len(CHARTS)} charts)")
+    print(f"bundle written: {sys.argv[1]} ({len(CHARTS)} charts, {len(DASHBOARDS)} dashboards)")

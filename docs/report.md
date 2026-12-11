@@ -302,6 +302,7 @@ A short watermark gives results early but drops late reports; a longer one keeps
   - the top country pairs (who acts on whom);
   - data quality: valid vs quarantined rows, flags and reasons;
   - late data: totals by event date with and without watermarks, and the top 10 countries per event date.
+- **A separate analytics dashboard**, *GNIP analytics: Spark study (A6)*, shows the batch job A6's results: the join-strategy, pruning and caching experiments of the latest run, the best time of every run (to compare data volumes), and the country × CAMEO root code pivot. A6 copies its results to ClickHouse at the end of each run, keyed by run ID, so a re-run adds a run and the views show the newest; before A6 has run, the charts are empty rather than broken. It is kept apart from the main dashboard because batch results never feed the live event counts (Kappa rule 6).
 
 ---
 
@@ -311,7 +312,7 @@ A short watermark gives results early but drops late reports; a longer one keeps
 |---|---|---|
 | Unit tests (host) | Parser, pacing, lookup builders | 35 passed |
 | Unit tests (Spark image) | Every Bronze rule, every Silver hard rule and soft flag, deduplication, enrichment, every Gold table, the sinks (including retries and a real update-mode stream over two micro-batches) | 48 passed |
-| End-to-end test ([e2e_test.ps1](../scripts/e2e_test.ps1)) | From empty volumes: files → producer → Kafka → Bronze → Silver → Gold → ClickHouse → Superset; then restart from checkpoints, a producer re-run (ledger) and a full re-send (deduplication). Every dashboard chart's own query is executed. | **47/47** in about 5 minutes on a 2-hour sample (10,659 events); a `-Quick` mode runs 39 checks in about 2.5 minutes |
+| End-to-end test ([e2e_test.ps1](../scripts/e2e_test.ps1)) | From empty volumes: files → producer → Kafka → Bronze → Silver → Gold → ClickHouse → Superset; then restart from checkpoints, a producer re-run (ledger) and a full re-send (deduplication). Every dashboard chart's own query is executed. | **48 checks** in about 5 minutes on a 2-hour sample (10,659 events); a `-Quick` mode runs 40 checks in about 2.5 minutes |
 
 Examples of what the end-to-end test asserts: Kafka = Bronze = expected count computed from the files; Silver + quarantine = distinct event IDs; Silver IDs unique; no unknown codes; G1 = all Silver events and its final windows = Silver events in closed windows; G3 = all Silver events with one row per key; G5 = Silver cross-border events; ClickHouse = Iceberg for every served table; nothing changes after a restart or a full re-send.
 

@@ -241,6 +241,10 @@ services:
         condition: service_started
       iceberg-rest:
         condition: service_healthy
+      clickhouse-init:
+        condition: service_completed_successfully
+    environment:   # ClickHouse writer: A6 copies its results for the analytics dashboard
+      <<: [*lakehouse-s3-env, *clickhouse-writer-env]
 
   # Silver streaming job: bronze.events -> silver.events / events_quarantine.
   # Deduplication state lives in RocksDB (spark-defaults.conf).
