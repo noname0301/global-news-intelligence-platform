@@ -280,15 +280,18 @@ Each Gold micro-batch is written to the Gold Iceberg table (the system of record
 
 ### 8.4 Late data: two approaches compared
 
-GDELT keeps reporting events long after they happened, so a daily total by event date is never final. G3 accepts every report (`MERGE`); G4 uses a watermark on the event date and drops reports arriving later. On 10 days of English data (paced replay):
+GDELT keeps reporting events long after they happened, so a daily total by event date is never final. G3 accepts every report (`MERGE`); G4 uses a watermark on the event date and drops reports arriving later. On the full 10 days (both feeds, paced replay):
 
-| Event date | All reports (G3) | Kept by a 1-day watermark | Kept by a 7-day watermark |
+| Event date | All reports (G3) | Kept, 1-day watermark | Kept, 7-day watermark |
 |---|---|---|---|
-| Dec 26–30 | 239–559 each | 0% | 100% |
-| Dec 31 | 1,002 | 11.8% | 100% |
-| Jan 1 | 63,259 | 98.4% (lost exactly its 1,003 late reports) | 100% |
-| Jan 2 | 73,978 | 98.5% | 100% |
-| Jan 3 | 70,584 | 99.0% | still open |
+| Dec 25 | 256 | 59.8% (the first micro-batch is accepted whole: the watermark starts empty) | 100% |
+| Dec 26–30 | 273–624 each | 0% | 100% |
+| Dec 31 | 1,440 | 14.2% | 100% |
+| Jan 1 | 97,830 | 98.6% (lost exactly its 1,361 late reports) | 100% |
+| Jan 2 | 116,168 | 98.8% (lost exactly its 1,421 late reports) | 100% |
+| Jan 3 | 120,894 | 99.3% (lost exactly its 856 late reports) | still open |
+
+Overall, 1.54% of events are reported more than a day late, and 1.1% concern events before Dec 20 (the oldest from 2016). The 1-day watermark loses exactly the late reports of each day; the 7-day watermark keeps every closed day whole. Days after Jan 3 show no late reports yet because GDELT's lateness clusters at exactly 7, 30 and 365 days ("last week", "last month", "last year").
 
 A short watermark gives results early but drops late reports; a longer one keeps more but needs more state and closes days later. The upsert approach keeps everything at the cost of rewriting earlier days.
 
@@ -317,7 +320,21 @@ Two batch Spark jobs run on demand (`docker compose run --rm spark-analytics a1|
 - **partition pruning**: the same aggregation over all days and over one day, with the number of files Iceberg plans to read;
 - **caching**: the same aggregation without and with a cached input (`InMemoryTableScan`).
 
-The plans above were recorded on the 2-hour sample; every strategy returned the same 25,379 rows. Timings and pruning ratios need the full dataset (the sample is a single day) and are measured with the streaming jobs stopped.
+Measured on the full 10 days (1,524,281 events, 3,838,530 locations), with the streaming jobs stopped; best of two runs on one machine:
+
+| Experiment | Rows | Shuffles | Seconds |
+|---|---|---|---|
+| Broadcast hash join (locations × countries) | 3,838,530 | 0 | 0.94 |
+| Same join, broadcast disabled (sort-merge) | 3,838,530 | 2 | 1.75 |
+| Events × locations, sort-merge | 3,838,530 | 2 | 3.11 |
+| Events × locations, **storage-partitioned** | 3,838,530 | **0** | **2.74** |
+| Events × locations × countries × event codes | 3,838,530 | 0 | 2.48 |
+| Aggregation, all days | 242 | 1 | 1.17 (528 of 528 files) |
+| Same aggregation, one day (**partition pruning**) | 224 | 1 | 0.26 (**48 of 528 files**) |
+| Aggregation, no cache | 20 | 1 | 1.16 |
+| Same aggregation, **cached** | 20 | 1 | 0.40 |
+
+Every join strategy returns the same rows. Broadcasting is fastest when one side is small. For two large tables, the storage-partitioned join removes both shuffles and saves about 12% here; the gain grows with data size, since a shuffle moves the whole of both tables. Partition pruning reads 9% of the files and is 4.5× faster. Timings on one machine are indicative; the plans are the evidence.
 
 ### 9.2 A2: conflict classifier (MLlib)
 
@@ -330,9 +347,9 @@ The plans above were recorded on the 2-hour sample; every strategy returned the 
 
 | Sample | Training / test events | Baseline accuracy | Accuracy | AUC | Precision | Recall | F1 |
 |---|---|---|---|---|---|---|---|
-| 2 hours | 9,827 / 832 | 78.4% | 79.0% | 0.690 | 52.6% | 28.3% | 0.368 |
+| 10 days (test from Jan 9, 01:15; 29.7% conflict) | 1,219,754 / 304,527 | 70.3% | 72.7% | 0.725 | 59.8% | 24.7% | 0.349 |
 
-Context carries real signal (AUC well above 0.5) but barely beats the baseline on accuracy and finds only 28% of conflicts at the default threshold: the event type matters, and context only partly substitutes for it. The numbers come from a small test set and will be replaced by a run on the full data.
+Context carries real signal (AUC 0.725, well above 0.5) but beats the baseline by only 2.4 points of accuracy and finds a quarter of the conflicts at the default threshold; when it does predict conflict it is right 60% of the time. The event type matters, and context only partly substitutes for it.
 
 ---
 
@@ -351,7 +368,7 @@ Context carries real signal (AUC well above 0.5) but barely beats the baseline o
 |---|---|---|
 | Unit tests (host) | Parser, pacing, lookup builders | 35 passed |
 | Unit tests (Spark image) | Every Bronze rule, every Silver hard rule and soft flag, deduplication, enrichment, every Gold table, the sinks (including retries and a real update-mode stream over two micro-batches), A1 (including a storage-partitioned join with 0 shuffles) and A2 (no leakage, time split, a real fit) | 58 passed |
-| End-to-end test ([e2e_test.ps1](../scripts/e2e_test.ps1)) | From empty volumes: files → producer → Kafka → Bronze → Silver → Gold → ClickHouse → Superset; then restart from checkpoints, a producer re-run (ledger) and a full re-send (deduplication). Every chart's own query is executed on both dashboards. | **48 checks** in about 5 minutes on a 2-hour sample (10,659 events); a `-Quick` mode runs 40 checks in about 2.5 minutes |
+| End-to-end test ([e2e_test.ps1](../scripts/e2e_test.ps1)) | From empty volumes: files → producer → Kafka → Bronze → Silver → Gold → ClickHouse → Superset; then restart from checkpoints, a producer re-run (ledger) and a full re-send (deduplication). Every chart's own query is executed on both dashboards. | **48 checks**: all passed on the full 10 days (1,524,281 events, both feeds) in 13 minutes, and in about 5 minutes on a 2-hour sample; a `-Quick` mode runs 40 checks in about 2.5 minutes |
 
 Examples of what the end-to-end test asserts: Kafka = Bronze = expected count computed from the files; Silver + quarantine = distinct event IDs; Silver IDs unique; no unknown codes; G1 = all Silver events and its final windows = Silver events in closed windows; G3 = all Silver events with one row per key; G5 = Silver cross-border events; ClickHouse = Iceberg for every served table; nothing changes after a restart or a full re-send; the analytics dashboard loads before any job has run.
 
@@ -376,13 +393,12 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 
 ## 12. Status and next steps
 
-**Done:** ingestion, Bronze, Silver, Gold (G1–G6), the ClickHouse serving copy, both dashboards, the batch analytics (A1, A2) and the test suites.
+**Done:** ingestion, Bronze, Silver, Gold (G1–G6), the ClickHouse serving copy, both dashboards, the batch analytics (A1, A2) and the test suites. The full 10 days (1,524,281 events, both feeds) pass all 48 end-to-end checks.
 
 **Next:**
-1. Run the full 10 days of both feeds through the current code, then A1 and A2 on that data, for the final numbers (the last full run, on the English feed only, processed 979,990 events with all checks passing).
-2. Download and backfill about 16 months of data to reach 30 GB.
-3. Kubernetes deployment (Minikube), with Apache Polaris as the catalog.
-4. Monitoring with Prometheus and Grafana.
+1. Download and backfill about 16 months of data to reach 30 GB.
+2. Kubernetes deployment (Minikube), with Apache Polaris as the catalog.
+3. Monitoring with Prometheus and Grafana.
 
 **Known limitations:**
 - DLQ messages stay in Kafka (14-day retention) and do not reach the lakehouse.
@@ -478,7 +494,7 @@ The costs:
   - G3 accepts any lateness through `MERGE`, with its running totals kept in an Iceberg table instead of Spark state;
   - G4 uses 1-day and 7-day watermarks.
 - A watermark only moves between micro-batches, so late-data measurements use a paced replay (`--speed 3600`).
-- Measured on 10 days of English data: the 1-day watermark kept 0% of the reports for Dec 26–30 and 98.4% for Jan 1 (it lost exactly that day's 1,003 late reports); the 7-day watermark kept 100% of the closed days.
+- Measured on the full 10 days (both feeds, paced): the 1-day watermark kept 0% of the reports for Dec 26–30 and 98.6% for Jan 1 (it lost exactly that day's 1,361 late reports); the 7-day watermark kept 100% of the closed days.
 
 #### Key Takeaways
 - Lateness here is the source's meaning (articles about the past), not transport delay.
@@ -528,7 +544,7 @@ The costs:
 
 #### Final Solution
 - G1 itself runs in update mode, upserted by a generic `MergeSink`. A `status` column in ClickHouse labels each window provisional or final. G5 uses the same pattern, and append mode remains in G2, G4 and G6.
-- Verified on the sample: G1 holds all 10,659 events, and its final windows hold 7,215, equal to Silver in closed windows. 42 windows were emitted again with new counts and resolved to one row each.
+- Verified on the full 10 days: G1 holds all 1,524,281 events, and its final windows hold 1,521,990, equal to Silver in closed windows. On the 2-hour sample, 42 windows were emitted again with new counts and resolved to one row each.
 
 #### Key Takeaways
 - Output modes describe how Spark emits a stateful aggregation. A custom upsert in `foreachBatch` is a different technique, useful when lateness is unbounded (G3).

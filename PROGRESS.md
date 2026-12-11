@@ -15,7 +15,7 @@ Last updated: 2026-12-11. This file describes the **current state**; the history
 | 4 | Reference data + Silver streaming job | ✅ Done |
 | 5 | Gold (G1–G6) → ClickHouse → Superset | ✅ Done |
 | 6 | Data download / 30 GB backfill | 🟡 Downloader done; 10 days downloaded (1,920 files, 1,524,281 events); backfill to ~16 months todo |
-| 7 | Batch analytics (A1 join / pivot / plan study, A2 MLlib classifier) | ✅ Done; final numbers need the 10-day run |
+| 7 | Batch analytics (A1 join / pivot / plan study, A2 MLlib classifier) | ✅ Done (run on the full 10 days) |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
 | 9 | Monitoring (Prometheus + Grafana) | ⬜ Todo |
 | 10 | Demo and report | 🟡 Report drafted ([docs/report.md](docs/report.md)) |
@@ -112,23 +112,28 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 
 ## Measured results
 
-**Latest end-to-end run** (2026-12-11, first 2 hours of `data/raw`: 16 files, both feeds): 48/48 checks in 4:43. Kafka = Bronze = 10,659; Silver 10,659 (0 quarantined); after a full re-send Bronze 21,318 and Silver unchanged. G1 10,659 events (7,215 in final windows = Silver in closed windows); G3 10,659; ClickHouse = Iceberg for every table; all dashboard charts return data.
+**Full run** (2026-12-11, all of `data/raw`: 10 days, both feeds, 1,920 files, paced `--speed 3600`): **48/48 checks in 13:22**.
+- Kafka = Bronze = Silver = **1,524,281** events; 0 quarantined; 0 DLQ; no unknown codes.
+- Gold: G1 1,524,281 (1,521,990 in final windows = Silver in closed windows); G2 hour windows 1,521,078; G3 1,524,281; G5 280,929 cross-border events; ClickHouse = Iceberg for every table; all 13 charts return data.
+- Restart: every count unchanged. Full re-send: Bronze 3,048,562, Silver/Gold/ClickHouse unchanged.
+- Time per step: produce 4:00 (paced), catch-up after the last file 1:33, restart 1:07, re-send 4:54.
 
-**Last full run** (10 days, English feed only, before the translated feed was added): 979,990 events; Kafka = Bronze = Silver; Gold in closed windows = Silver; all checks passed.
-
-**Late data, G3 vs G4** (10 days, English, paced replay):
+**Late data, G3 vs G4** (same run; read from the ClickHouse view `gnip.v_late_data_completeness`, not on the dashboard):
 
 | Event date | All reports (G3) | Kept, 1-day watermark | Kept, 7-day watermark |
 |---|---|---|---|
-| Dec 26–30 | 239–559 each | 0% | 100% |
-| Dec 31 | 1,002 | 11.8% | 100% |
-| Jan 1 | 63,259 | 98.4% (lost exactly its 1,003 late reports) | 100% |
-| Jan 2 | 73,978 | 98.5% | 100% |
-| Jan 3 | 70,584 | 99.0% | still open |
+| Dec 25 | 256 | 59.8% (the first micro-batch is accepted whole: the watermark starts empty) | 100% |
+| Dec 26–30 | 273–624 each | 0% | 100% |
+| Dec 31 | 1,440 | 14.2% | 100% |
+| Jan 1 | 97,830 | 98.6% (lost exactly its 1,361 late reports) | 100% |
+| Jan 2 | 116,168 | 98.8% (lost exactly its 1,421 late reports) | 100% |
+| Jan 3 | 120,894 | 99.3% (lost exactly its 856 late reports) | still open |
 
-A watermark only moves between micro-batches, so these results depend on the replay pace; measure late data with a paced replay (`--speed 3600`). See report lesson 3. Read the numbers from the ClickHouse view `gnip.v_late_data_completeness` (not on the dashboard).
+1.54% of all events are reported more than a day late; 16,461 events (1.1%) are dated before Dec 20 (oldest 2016-01-04). Jan 4–8 have no late reports yet: GDELT's lateness clusters at exactly 7, 30 and 365 days, so their late reports would arrive after the data ends. A watermark only moves between micro-batches, so these results depend on the replay pace; measure late data with a paced replay. See report lesson 3.
 
-**Analytics on the 2-hour sample:** A1's plans are as designed (storage-partitioned join: 0 shuffles vs 2 for sort-merge; 25,379 identical rows for every join strategy). A2: accuracy 79.0% vs 78.4% baseline, AUC 0.690, conflict precision 52.6%, recall 28.3%. Rerun both on the 10-day data for the report.
+**Analytics** (same data, streaming jobs stopped):
+- A1 (3,838,530 joined rows for every join strategy): broadcast 0.94 s (0 shuffles); sort-merge of the same unbalanced join 1.75 s (2); events × locations sort-merge 3.11 s (2) vs **storage-partitioned 2.74 s (0 shuffles)**; multi-join 2.48 s (0); partition pruning **48 of 528 files**, 1.17 s → 0.26 s; cache 1.16 s → 0.40 s.
+- A2: trained on 1,219,754 events, tested on 304,527 (from 2026-01-09 01:15; 29.7% conflict): accuracy **72.7% vs 70.3% baseline**, AUC 0.725, conflict precision 59.8%, recall 24.7%, F1 0.349.
 
 ## Spark 3.5 engine facts used in the design
 
@@ -153,8 +158,7 @@ A watermark only moves between micro-batches, so these results depend on the rep
 
 ## Next steps
 
-1. Run the full 10 days of both feeds through the pipeline (`scripts/e2e_test.ps1 -Yes -Speed 3600 -TimeoutSec 3600`), then A1 (streaming jobs stopped) and A2 on that data; update the report's numbers.
-2. Download and backfill ~16 months (watch disk).
-3. Kubernetes (Minikube) with Apache Polaris.
-4. Monitoring with Prometheus and Grafana (streaming progress: rows, watermark, state), including the data-quality counts of G6 (`gnip.v_data_quality_15m`: valid vs quarantined rows, flags, reasons), which are not on the Superset dashboard.
-5. Demo: paced replay, a late batch, a re-send, and a reprocessing run (Kappa rule 4); finish the report.
+1. Download and backfill ~16 months (watch disk).
+2. Kubernetes (Minikube) with Apache Polaris.
+3. Monitoring with Prometheus and Grafana (streaming progress: rows, watermark, state), including the data-quality counts of G6 (`gnip.v_data_quality_15m`: valid vs quarantined rows, flags, reasons), which are not on the Superset dashboard.
+4. Demo: paced replay, a late batch, a re-send, and a reprocessing run (Kappa rule 4); finish the report.
