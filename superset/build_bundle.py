@@ -223,7 +223,7 @@ CHARTS = [
                ["total_verbal_coop", "total_material_coop", "total_verbal_conflict", "total_material_conflict"], stack=True),
     # hourly: at 15 minutes small continents swing between 0% and 100%
     {**timeseries("Conflict share by continent (hourly)", "events", "echarts_timeseries_line", ["conflict_ratio"],
-                  groupby=["continent"], filters=[KNOWN_COUNTRY], fmt=".0%", series_limit=6, grain="PT1H"),
+                  groupby=["continent"], filters=[KNOWN_COUNTRY], fmt=".0%", grain="PT1H"),   # every continent (no limit)
      "key": "Conflict share by continent"},
 ]
 
