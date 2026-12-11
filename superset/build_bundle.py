@@ -161,20 +161,6 @@ DATASETS = {
         # one row per (window, country): SUM over a point = that window's value for the country/total
         "metrics": [metric("events_in_hour", "SUM(events)", "Events in the hour", ",d")],
     },
-    "late": {
-        "table_name": "v_late_data_completeness",
-        "main_dttm_col": "event_date",
-        "description": "Gold G3 vs G4: daily totals by event date from all reports (MERGE) and with a "
-                       "1-day / 7-day watermark (NULL until that watermark closes the day).",
-        "columns": [col("event_date", "Date", True, "Event date"),
-                    col("events_all_reports", INT, label="All reports (G3)"),
-                    col("events_reported_late", INT, label="Reported > 1 day late"),
-                    col("events_watermark_1d", "Nullable(Int64)", label="Kept, 1-day watermark"),
-                    col("events_watermark_7d", "Nullable(Int64)", label="Kept, 7-day watermark"),
-                    col("completeness_1d", FLOAT, label="Completeness 1-day"),
-                    col("completeness_7d", FLOAT, label="Completeness 7-day")],
-        "metrics": [metric("sum_events_all_reports", "SUM(events_all_reports)", "All reports", ",d")],
-    },
 }
 
 # ---------------------------------------------------------------------------
@@ -276,10 +262,6 @@ CHARTS += [
     timeseries("Events per hour, top countries (1-hour window sliding every 15 min)", "sliding",
                "echarts_timeseries_line", ["events_in_hour"], groupby=["country_name"],
                filters=[KNOWN_COUNTRY], series_limit=8),
-    raw_table("Late data: totals by event date, all reports vs watermark", "late",
-              ["event_date", "events_all_reports", "events_reported_late", "events_watermark_1d",
-               "completeness_1d", "events_watermark_7d", "completeness_7d"],
-              [("event_date", False)], {"completeness_1d": ".1%", "completeness_7d": ".1%"}),
 ]
 
 # ---------------------------------------------------------------------------
@@ -378,12 +360,10 @@ NOTES = {
         "**How to read this dashboard.** The cards, map and time charts count events by **when GDELT "
         "published them** (`DATEADDED`), live: the newest 15-minute windows are still filling and their "
         "numbers can grow for about 30 minutes of GDELT time (they are *provisional* until then). The "
-        "hourly chart and the data-quality charts show only windows that have closed. The *Late data* table "
-        "at the bottom groups events by **when they happened** (event date), including reports published "
-        "days later, and compares that with what a 1-day and a 7-day watermark would have kept. "
-        "**Period** (bar at the top; pick a value, then click *Apply*): the latest hour, 24 hours, week, month or year *of data* (counted back "
-        "from the newest GDELT window, so it follows the replay), or all time. It applies to every chart "
-        "except *Late data*. A window or day counts when it overlaps the period."
+        "hourly chart and the data-quality charts show only windows that have closed. "
+        "**Period** (bar at the top; pick a value, then click *Apply*): the latest hour, 24 hours, week, "
+        "month or year *of data* (counted back from the newest GDELT window, so it follows the replay), "
+        "or all time. A window or day counts when it overlaps the period."
     ),
 }
 
@@ -395,15 +375,12 @@ LAYOUT = [
     [("Rows per batch window: valid vs quarantined", 8, 45), ("Data-quality flags and quarantine reasons", 4, 45)],
     [("Events per hour, top countries (1-hour window sliding every 15 min)", 8, 55),
      ("Top country pairs (who acts on whom)", 4, 55)],
-    [("Late data: totals by event date, all reports vs watermark", 12, 60)],
 ]
 # key -> uuid ("dashboard:<key>"), file name and slug. The main dashboard keeps key "overview".
 DASHBOARDS = [
     {"key": "overview", "title": "GDELT global news: live overview", "slug": "gnip-overview",
      "layout": LAYOUT, "notes": NOTES, "refresh": 10,   # live demo: Gold emits a window per 15 GDELT minutes
-     # One Period filter for the whole dashboard (default: all time). The late-data table is by EVENT
-     # date, a different clock, and has no period column, so it is left out.
-     "period_filter_excluded": ["Late data: totals by event date, all reports vs watermark"]},
+     "period_filter": True},   # one Period filter for every chart (default: all time)
     {"key": "analytics", "title": "GNIP analytics: Spark study (A1) and conflict classifier (A2)", "slug": "gnip-analytics",
      "layout": ANALYTICS_LAYOUT, "notes": ANALYTICS_NOTES, "refresh": 0},   # batch results: no auto-refresh
 ]
@@ -450,9 +427,9 @@ def chart(spec: dict) -> dict:
             "version": VERSION, "dataset_uuid": uid(f"dataset:{spec['dataset']}")}
 
 
-def period_filter(excluded_ids: list[int]) -> dict:
+def period_filter() -> dict:
     """The Period select filter at the top of the dashboard (see PERIODS). Default "All time"; clearing it
-    also means all time. excluded_ids are the bundle's chartIds; Superset remaps them on import."""
+    also means all time. It applies to every chart on the dashboard."""
     default = ALL_TIME
     return {"id": "NATIVE_FILTER-period", "name": "Period", "filterType": "filter_select",
             "type": "NATIVE_FILTER", "description": "Latest hour / day / week / month / year of data, or all "
@@ -463,12 +440,12 @@ def period_filter(excluded_ids: list[int]) -> dict:
             "sortMetric": "period_rank",
             "defaultDataMask": {"extraFormData": {"filters": [{"col": "period", "op": "IN", "val": [default]}]},
                                 "filterState": {"value": [default], "label": default}, "ownState": {}},
-            "cascadeParentIds": [], "scope": {"rootPath": ["ROOT_ID"], "excluded": excluded_ids}}
+            "cascadeParentIds": [], "scope": {"rootPath": ["ROOT_ID"], "excluded": []}}
 
 
 def dashboard(spec: dict) -> dict:
     by_name = {c["name"]: c for c in CHARTS}
-    chart_ids: dict[str, int] = {}   # bundle-local chart ids, so the filter can name the charts it skips
+    chart_ids: dict[str, int] = {}   # bundle-local chart ids (unique; Superset remaps them on import)
     position = {"DASHBOARD_VERSION_KEY": "v2",
                 "ROOT_ID": {"id": "ROOT_ID", "type": "ROOT", "children": ["GRID_ID"]},
                 "GRID_ID": {"id": "GRID_ID", "type": "GRID", "children": [], "parents": ["ROOT_ID"]},
@@ -494,8 +471,8 @@ def dashboard(spec: dict) -> dict:
                                   "meta": {"chartId": chart_ids[name], "uuid": chart_uuid(by_name[name]), "sliceName": name,
                                            "width": width, "height": height}}
     filters = []
-    if "period_filter_excluded" in spec:
-        filters.append(period_filter([chart_ids[name] for name in spec["period_filter_excluded"]]))
+    if spec.get("period_filter"):
+        filters.append(period_filter())
     metadata = {"refresh_frequency": spec["refresh"], "timed_refresh_immune_slices": [], "expanded_slices": {},
                 "default_filters": "{}", "color_scheme": "", "label_colors": {}, "shared_label_colors": [],
                 "color_scheme_domain": [], "cross_filters_enabled": True, "native_filter_configuration": filters,
