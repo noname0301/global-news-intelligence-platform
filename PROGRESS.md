@@ -61,7 +61,7 @@ Gold tables: **G1** `events_15m` (15 min × country), **G2** `events_hourly_slid
 ### Serving and dashboards ([storage/clickhouse/](storage/clickhouse/), [superset/](superset/))
 
 - **ClickHouse:** one `ReplacingMergeTree` table per Gold table (newest version wins), `dim_country`, the analytics results, and `v_*` views (deduplicated, labelled; G1's view marks windows `provisional` / `final`). `clickhouse-init` reapplies the schema on every `up`. Users: `gnip_writer` (Spark: SELECT, INSERT) and `superset` (read-only).
-- **Superset**, defined in code with stable IDs: *GDELT global news: live overview* (12 charts, 10-second refresh, a Period filter: latest hour / 24 hours / week / month / year of data, or all time) and *GNIP analytics: Spark study (A1) and conflict classifier (A2)* (3 tables, empty until the jobs have run).
+- **Superset**, defined in code with stable IDs: *GDELT global news: live overview* (10 charts, 10-second refresh, a Period filter: latest hour / 24 hours / week / month / year of data, or all time) and *GNIP analytics: Spark study (A1) and conflict classifier (A2)* (3 tables, empty until the jobs have run).
 - **Recovery:** `spark-serving-reload` copies Gold Iceberg → ClickHouse.
 
 ### Batch analytics ([analytics/](analytics/))
@@ -156,5 +156,5 @@ A watermark only moves between micro-batches, so these results depend on the rep
 1. Run the full 10 days of both feeds through the pipeline (`scripts/e2e_test.ps1 -Yes -Speed 3600 -TimeoutSec 3600`), then A1 (streaming jobs stopped) and A2 on that data; update the report's numbers.
 2. Download and backfill ~16 months (watch disk).
 3. Kubernetes (Minikube) with Apache Polaris.
-4. Monitoring with Prometheus and Grafana (streaming progress: rows, watermark, state).
+4. Monitoring with Prometheus and Grafana (streaming progress: rows, watermark, state), including the data-quality counts of G6 (`gnip.v_data_quality_15m`: valid vs quarantined rows, flags, reasons), which are not on the Superset dashboard.
 5. Demo: paced replay, a late batch, a re-send, and a reprocessing run (Kappa rule 4); finish the report.

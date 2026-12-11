@@ -139,16 +139,6 @@ DATASETS = {
                     metric("pair_stability_weighted", "SUM(goldstein_x_articles) / nullIf(SUM(articles), 0)",
                            "Stability index", ".2f", "Goldstein scale weighted by articles (-10..10)")],
     },
-    "dq": {
-        "table_name": "v_data_quality_15m",
-        "by_period": True,
-        "main_dttm_col": "window_start",
-        "description": "Gold G6: data-quality outcomes per 15-minute GDELT batch window.",
-        "columns": [col("window_start", TS, True, "Batch window (UTC)"), col("window_end", TS, True),
-                    col("category", STR, label="Category"), col("code", STR, label="Code"),
-                    col("outcome", STR, label="Outcome"), col("rows", INT)],
-        "metrics": [metric("total_rows", "SUM(rows)", "Rows", ",d")],
-    },
     "sliding": {
         "table_name": "v_events_hourly_sliding",
         "by_period": True,
@@ -168,10 +158,6 @@ DATASETS = {
 # ---------------------------------------------------------------------------
 
 KNOWN_COUNTRY = {"expressionType": "SQL", "sqlExpression": "country_iso3 != ''", "clause": "WHERE"}
-
-
-def sql_filter(expr: str) -> dict:
-    return {"expressionType": "SQL", "sqlExpression": expr, "clause": "WHERE"}
 
 
 def big_number(name: str, metric_name: str, fmt: str, subheader: str) -> dict:
@@ -223,13 +209,6 @@ CHARTS = [
     {**timeseries("Conflict share by continent (hourly)", "events", "echarts_timeseries_line", ["conflict_ratio"],
                   groupby=["continent"], filters=[KNOWN_COUNTRY], fmt=".0%", series_limit=6, grain="PT1H"),
      "key": "Conflict share by continent"},
-    timeseries("Rows per batch window: valid vs quarantined", "dq", "echarts_timeseries_bar", ["total_rows"],
-               groupby=["category"], filters=[sql_filter("category IN ('valid', 'quarantined')")], stack=True),
-    {"name": "Data-quality flags and quarantine reasons", "dataset": "dq", "viz_type": "table", "params": {
-        "query_mode": "aggregate", "groupby": ["category", "code"], "metrics": ["total_rows"],
-        "all_columns": [], "percent_metrics": [], "time_range": "No filter",
-        "adhoc_filters": [sql_filter("category IN ('flag', 'reason')")],
-        "timeseries_limit_metric": "total_rows", "order_desc": True, "row_limit": 100, "server_pagination": False}},
 ]
 
 # Ordinal columns (a sequence number, not a measure): no cell bars in table charts.
@@ -360,7 +339,7 @@ NOTES = {
         "**How to read this dashboard.** The cards, map and time charts count events by **when GDELT "
         "published them** (`DATEADDED`), live: the newest 15-minute windows are still filling and their "
         "numbers can grow for about 30 minutes of GDELT time (they are *provisional* until then). The "
-        "hourly chart and the data-quality charts show only windows that have closed. "
+        "hourly chart shows only windows that have closed. "
         "**Period** (bar at the top; pick a value, then click *Apply*): the latest hour, 24 hours, week, "
         "month or year *of data* (counted back from the newest GDELT window, so it follows the replay), "
         "or all time. A window or day counts when it overlaps the period."
@@ -372,7 +351,6 @@ LAYOUT = [
     [("Events", 3, 22), ("Conflict share", 3, 22), ("Article-weighted tone", 3, 22), ("Countries", 3, 22)],
     [("Conflict share by country (countries with 20+ events)", 8, 70), ("Top countries", 4, 70)],
     [("Events per 15 minutes by QuadClass", 6, 55), ("Conflict share by continent (hourly)", 6, 55)],
-    [("Rows per batch window: valid vs quarantined", 8, 45), ("Data-quality flags and quarantine reasons", 4, 45)],
     [("Events per hour, top countries (1-hour window sliding every 15 min)", 8, 55),
      ("Top country pairs (who acts on whom)", 4, 55)],
 ]
