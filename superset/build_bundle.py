@@ -276,16 +276,12 @@ ROOT_LABELS = {
     "15": "Exhibit force posture", "16": "Reduce relations", "17": "Coerce", "18": "Assault", "19": "Fight",
     "20": "Unconventional mass violence",
 }
-STUDY_COLUMNS = [col("run_at", "DateTime64(3, 'UTC')", True, "Run at (UTC)"), col("run_id", STR, label="Run"),
-                 col("experiment", STR, label="Experiment"), col("step", "UInt8", label="#"),
+# Only what the dashboard table shows (+ run_at for the time column, plan for ad-hoc exploring).
+STUDY_COLUMNS = [col("run_at", "DateTime64(3, 'UTC')", True, "Run at (UTC)"), col("step", "UInt8", label="#"),
                  col("strategy", STR, label="Strategy"), col("description", STR, label="What it shows"),
-                 col("events_rows", INT, label="Events in Silver"), col("locations_rows", INT, label="Location rows"),
-                 col("rows_out", INT, label="Rows out"), col("seconds_min", "Float64", label="Seconds (best run)"),
-                 col("join_operators", STR, label="Join operators"),
-                 col("shuffle_exchanges", "Int32", label="Shuffles"), col("broadcast_exchanges", "Int32", label="Broadcasts"),
-                 col("cached_scans", "Int32", label="Cached scans"),
-                 col("files_planned", "Nullable(Int64)", label="Files read"),
-                 col("files_total", "Nullable(Int64)", label="Files in table"), col("plan", STR, label="Executed plan")]
+                 col("join_operators", STR, label="Join operators"), col("shuffle_exchanges", "Int32", label="Shuffles"),
+                 col("files_read", STR, label="Files read"), col("rows_out", INT, label="Rows out"),
+                 col("seconds_min", "Float64", label="Seconds (best run)"), col("plan", STR, label="Executed plan")]
 DATASETS.update({
     "a6_latest": {
         "table_name": "v_analytics_join_latest", "main_dttm_col": "run_at",
@@ -297,7 +293,7 @@ DATASETS.update({
         "description": "A6 pivot: events per country x CAMEO root code, latest run.",
         "columns": [col("run_at", "DateTime64(3, 'UTC')", True, "Run at (UTC)"),
                     col("country_iso3", STR, label="ISO3"), col("country_name", STR, label="Country"),
-                    col("continent", STR, label="Continent"), col("events", INT, label="Events"),
+                    col("events", INT, label="Events"),
                     *[col(f"root_{c}", INT, label=f"{c} {l}") for c, l in ROOT_LABELS.items()]],
         "metrics": [metric("a6_countries", "COUNT(*)", "Countries", ",d")],
     },
@@ -305,11 +301,11 @@ DATASETS.update({
 
 ANALYTICS_CHARTS = [
     raw_table("A6: join strategies, pruning and caching (latest run)", "a6_latest",
-              ["step", "experiment", "strategy", "join_operators", "shuffle_exchanges", "broadcast_exchanges",
-               "cached_scans", "files_planned", "files_total", "rows_out", "seconds_min", "description"],
+              ["step", "strategy", "description", "join_operators", "shuffle_exchanges", "files_read",
+               "rows_out", "seconds_min"],
               [("step", True)], {"seconds_min": ".3f", "rows_out": ",d"}, row_limit=50),
     raw_table("A6: events by country and CAMEO root code (pivot, latest run)", "a6_pivot",
-              ["country_name", "continent", "events", *[f"root_{c}" for c in ROOT_LABELS]],
+              ["country_name", "events", *[f"root_{c}" for c in ROOT_LABELS]],
               [("events", False)], {"events": ",d"}, row_limit=300),
 ]
 CHARTS += ANALYTICS_CHARTS

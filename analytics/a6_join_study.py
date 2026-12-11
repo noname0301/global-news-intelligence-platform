@@ -24,7 +24,7 @@ Experiments:
                          broadcast joins for the small tables
   scan_all_days / scan_one_day      partition pruning: files Iceberg plans to read, with and without
                                     a filter on the partition column
-  aggregate_no_cache / cache_build / aggregate_cached     caching: the same aggregation, then cached
+  aggregate_no_cache / aggregate_cached     caching: the same aggregation, without and with a cached input
 
 Adaptive query execution (AQE) is switched off for the study: with it on, Spark may replace a
 sort-merge join by a broadcast join while the query runs, and the recorded plan would not be the
@@ -315,8 +315,7 @@ def main(argv: list[str] | None = None) -> int:
     study.experiment("aggregate_no_cache", "no cache", "events per root code and QuadClass, read from Iceberg",
                      lambda: agg(events))
     cached = events.cache()
-    study.experiment("cache_build", "cache build", "first pass over the cached DataFrame: reads Iceberg and fills the cache",
-                     lambda: cached, repeat=1)
+    cached.count()   # fill the cache first (not recorded: a preparation step, not a comparison)
     study.experiment("aggregate_cached", "cache hit", "the same aggregation over the cached DataFrame (InMemoryTableScan)",
                      lambda: agg(cached))
     cached.unpersist()

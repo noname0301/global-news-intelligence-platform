@@ -322,9 +322,12 @@ ORDER BY (run_id, country_iso3);
 CREATE OR REPLACE VIEW gnip.v_analytics_join_runs AS
 SELECT
     run_id, run_at, experiment,
-    transform(CAST(experiment AS String), ['broadcast_join', 'sort_merge_same_join', 'sort_merge_large', 'storage_partitioned', 'multi_join', 'scan_all_days', 'scan_one_day', 'aggregate_no_cache', 'cache_build', 'aggregate_cached'], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 99) AS step,
+    transform(CAST(experiment AS String), ['broadcast_join', 'sort_merge_same_join', 'sort_merge_large', 'storage_partitioned', 'multi_join', 'scan_all_days', 'scan_one_day', 'aggregate_no_cache', 'aggregate_cached'], [1, 2, 3, 4, 5, 6, 7, 8, 9], 99) AS step,
     strategy, description, events_rows, locations_rows, rows_out, seconds_min, seconds_runs,
-    join_operators, shuffle_exchanges, broadcast_exchanges, cached_scans, files_planned, files_total, plan
+    join_operators, shuffle_exchanges, broadcast_exchanges, cached_scans, files_planned, files_total,
+    -- partition pruning rows only: "16 of 160"
+    if(files_total IS NULL, '', concat(toString(files_planned), ' of ', toString(files_total))) AS files_read,
+    plan
 FROM gnip.analytics_join_study FINAL;
 
 CREATE OR REPLACE VIEW gnip.v_analytics_join_latest AS
@@ -336,7 +339,6 @@ CREATE OR REPLACE VIEW gnip.v_analytics_pivot_latest AS
 SELECT
     p.run_at, p.country_iso3,
     if(c.name = '', p.country_iso3, c.name) AS country_name,
-    if(c.continent_name = '', 'Other', c.continent_name) AS continent,
     p.events, p.root_01, p.root_02, p.root_03, p.root_04, p.root_05, p.root_06, p.root_07, p.root_08, p.root_09, p.root_10, p.root_11, p.root_12, p.root_13, p.root_14, p.root_15, p.root_16, p.root_17, p.root_18, p.root_19, p.root_20
 FROM gnip.analytics_country_root_pivot AS p FINAL
 LEFT JOIN (SELECT * FROM gnip.dim_country FINAL) AS c ON c.iso3 = p.country_iso3
