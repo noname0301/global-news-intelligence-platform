@@ -224,15 +224,23 @@ CHARTS = [
         "timeseries_limit_metric": "total_rows", "order_desc": True, "row_limit": 100, "server_pagination": False}},
 ]
 
+# Ordinal columns (a sequence number or position, not a measure): no cell bars in table charts.
+NO_BAR_COLUMNS = {"step", "position"}
+
+
 def raw_table(name: str, dataset: str, columns: list[str], order: list[tuple[str, bool]],
               formats: dict[str, str], row_limit: int = 500, ts_format: str = "%Y-%m-%d") -> dict:
-    """Table of rows as they are (no aggregation), e.g. a view that is already one row per item."""
+    """Table of rows as they are (no aggregation), e.g. a view that is already one row per item.
+    Numeric columns get Superset's cell bars, except ordinal ones (NO_BAR_COLUMNS)."""
+    config = {c: {"d3NumberFormat": f} for c, f in formats.items()}
+    for c in NO_BAR_COLUMNS & set(columns):
+        config.setdefault(c, {})["showCellBars"] = False
     return {"name": name, "dataset": dataset, "viz_type": "table", "params": {
         "query_mode": "raw", "all_columns": columns, "groupby": [], "metrics": [], "percent_metrics": [],
         "order_by_cols": [json.dumps([c, asc]) for c, asc in order], "adhoc_filters": [],
         "time_range": "No filter", "row_limit": row_limit, "server_pagination": False, "page_length": 10,
         "include_search": True, "table_timestamp_format": ts_format,
-        "column_config": {c: {"d3NumberFormat": f} for c, f in formats.items()}}}
+        "column_config": config}}
 
 
 CHARTS += [
@@ -284,11 +292,6 @@ DATASETS.update({
         "description": "A6 join / pruning / caching study, latest run (one row per experiment).",
         "columns": STUDY_COLUMNS, "metrics": [metric("a6_rows", "COUNT(*)", "Experiments", ",d")],
     },
-    "a6_runs": {
-        "table_name": "v_analytics_join_runs", "main_dttm_col": "run_at",
-        "description": "A6 study, every run kept (compare runs on different data volumes).",
-        "columns": STUDY_COLUMNS, "metrics": [metric("a6_run_rows", "COUNT(*)", "Experiment runs", ",d")],
-    },
     "a6_pivot": {
         "table_name": "v_analytics_pivot_latest", "main_dttm_col": "run_at",
         "description": "A6 pivot: events per country x CAMEO root code, latest run.",
@@ -305,11 +308,6 @@ ANALYTICS_CHARTS = [
               ["step", "experiment", "strategy", "join_operators", "shuffle_exchanges", "broadcast_exchanges",
                "cached_scans", "files_planned", "files_total", "rows_out", "seconds_min", "description"],
               [("step", True)], {"seconds_min": ".3f", "rows_out": ",d"}, row_limit=50),
-    raw_table("A6: best time per experiment, every run", "a6_runs",
-              ["step", "experiment", "run_at", "events_rows", "shuffle_exchanges", "seconds_min"],
-              [("step", True), ("run_at", True)],   # ("step" is shown: ordering columns must be selected)
-              {"seconds_min": ".3f", "events_rows": ",d"}, row_limit=500,
-              ts_format="%Y-%m-%d %H:%M:%S"),
     raw_table("A6: events by country and CAMEO root code (pivot, latest run)", "a6_pivot",
               ["country_name", "continent", "events", *[f"root_{c}" for c in ROOT_LABELS]],
               [("events", False)], {"events": ",d"}, row_limit=300),
@@ -321,7 +319,8 @@ ANALYTICS_NOTES = {
         "**Spark study (analytics job A6).** Batch job, run on demand: "
         "`docker compose run --rm spark-analytics a6`. Stop the streaming jobs first for clean timings "
         "(`docker compose stop spark-bronze spark-silver spark-gold`). **Empty until A6 has run**; then "
-        "the tables show the latest run, and *every run* keeps the history (compare data volumes). "
+        "the tables show the latest run. Every run is kept in ClickHouse, to compare data volumes: "
+        "`SELECT run_at, events_rows, experiment, seconds_min FROM gnip.v_analytics_join_runs`. "
         "The plans are the evidence: a storage-partitioned join has **0 shuffles**, a sort-merge join 2. "
         "Timings on one machine are indicative. Full executed plans: column `plan` of "
         "`gnip.v_analytics_join_latest` (ClickHouse, http://127.0.0.1:8123/play) or "
@@ -331,8 +330,7 @@ ANALYTICS_NOTES = {
 ANALYTICS_LAYOUT = [
     [("note:a6_about", 12, 14)],
     [("A6: join strategies, pruning and caching (latest run)", 12, 60)],
-    [("A6: best time per experiment, every run", 5, 60),
-     ("A6: events by country and CAMEO root code (pivot, latest run)", 7, 60)],
+    [("A6: events by country and CAMEO root code (pivot, latest run)", 12, 60)],
 ]
 
 # Dashboard rows: (chart name, width of 12, height)
