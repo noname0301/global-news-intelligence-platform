@@ -1,0 +1,510 @@
+# Global News Intelligence Platform: Project Report
+
+A Kappa-architecture streaming platform for GDELT 2.0 news events, built with Kafka, Spark Structured Streaming, Apache Iceberg on MinIO, ClickHouse and Superset.
+
+**Status of this report:** written on 2026-12-10, after the streaming layers (ingestion, Bronze, Silver, Gold, serving, dashboard) were completed. The batch analytics jobs, the Kubernetes deployment, monitoring and the 30 GB backfill are not built yet; [section 11](#11-status-and-next-steps) lists what remains. All numbers come from runs of the pipeline or from the exploratory data analysis ([eda/EDA_SUMMARY.md](../eda/EDA_SUMMARY.md)); the detailed engineering log is [PROGRESS.md](../PROGRESS.md) and the design is [transformation_plan.md](transformation_plan.md).
+
+## Contents
+
+1. [Introduction](#1-introduction)
+2. [Why this is a big data problem](#2-why-this-is-a-big-data-problem)
+3. [Architecture](#3-architecture)
+4. [Data](#4-data)
+5. [Ingestion](#5-ingestion)
+6. [Bronze layer](#6-bronze-layer)
+7. [Silver layer](#7-silver-layer)
+8. [Gold layer](#8-gold-layer)
+9. [Serving and dashboard](#9-serving-and-dashboard)
+10. [Testing and verification](#10-testing-and-verification)
+11. [Status and next steps](#11-status-and-next-steps)
+12. [Lessons learned](#12-lessons-learned)
+
+---
+
+## 1. Introduction
+
+### 1.1 Problem
+
+GDELT (the Global Database of Events, Language and Tone) reads news from around the world and turns each reported event into a structured record: who did what to whom, where, when, how it was reported, and in what tone. A new batch is published every 15 minutes, around the clock, in English and machine-translated from other languages.
+
+The project builds a platform that turns this stream into **news intelligence**: what is happening where right now, how conflict and cooperation develop over time, which countries act on which, and how reliable the picture is. Concretely, it answers questions such as:
+
+- How many events, and what share of conflict, is each country seeing in the latest 15 minutes, hour or day?
+- Which country pairs interact most, and is the tone between them hostile or cooperative?
+- How complete is a daily total by event date, given that GDELT keeps reporting old events for days or years?
+- How much of the incoming data is invalid or suspicious, and why?
+
+### 1.2 Goals
+
+- An **end-to-end pipeline**: ingestion → processing → storage → visualization.
+- A **Kappa architecture**: historical backfill and live data go through the same Kafka topics and the same Spark streaming jobs.
+- **Correctness under failure**: restarts, retries and re-sent data must not change the results.
+- Coverage of the course's **Spark requirements** (complex aggregations, transformations, joins, optimization, streaming, advanced analytics).
+
+### 1.3 Scope and limitations
+
+- **GDELT 2.0 Events only**, English and translated feeds. The Mentions and GKG datasets were dropped on 2026-12-05 to keep the project focused; the architecture would take them as extra topics and jobs.
+- **Data source:** GDELT files are downloaded first and then **replayed** into Kafka by a producer that can follow GDELT's own timeline at any speed. A real-time poller is not needed for the platform's logic: the replay keeps all event timestamps unchanged, so the pipeline behaves exactly as it would live.
+- **Test data so far:** 10 days (2026-01-01 → 01-10, 1,920 files, 1,524,281 events). The 30 GB target (about 16 months of GDELT) is the next stage.
+- **Single-node deployment** on Docker Compose today; Kubernetes is planned.
+- Every serving claim is **effectively-once, not end-to-end exactly-once** (section 3.5).
+
+---
+
+## 2. Why this is a big data problem
+
+| Dimension | GDELT Events (measured) | Consequence for the design |
+|---|---|---|
+| **Volume** | ~152k events per day with both feeds (98k English + 54k translated); ~400 bytes per event as text; **22.2 GB per year** unzipped (3.8 GB zipped). The course's 30 GB target is **about 16 months** of data. Kafka, Bronze and Silver each keep a copy, so storage needs are a multiple of that. | Distributed processing (Spark), columnar compressed storage (Parquet, ~5× smaller than the text), partitioned tables, an object store that scales out (MinIO). |
+| **Velocity** | A new batch every 15 minutes, 24/7; peaks of 8.7k events per hour, a 2.1× daily cycle. | Stream processing with micro-batches every 10 s, event-time windows and watermarks, a durable buffer (Kafka) between ingestion and processing. |
+| **Variety** | 61 fields per record: actors, CAMEO event codes, three location groups, tone and coverage counts, URLs. Two incompatible country code systems (CAMEO alpha-3 for actors, FIPS 10-4 for locations), CAMEO hierarchies, two language feeds. | A layered model (raw → cleaned → aggregated), lookup joins against reference tables, an ISO-3 country key for all outputs. |
+| **Veracity** | Codes missing from GDELT's own lookup files (South Sudan, a CAMEO code, three FIPS codes); undocumented values (`Geo_Type = 0`); reports up to 10 years late; duplicates whenever data is re-sent. | Validation with quarantine, data-quality flags counted on the dashboard, deduplication, explicit handling of two time dimensions. |
+| **Value over time** | Totals by event date keep changing as late reports arrive; the latest windows are always incomplete. | Upsert-based tables, update-mode streaming, provisional vs final results. |
+
+A single machine with a script could process one day. It could not keep up continuously, recover from failure without duplicates, replay months of history through the same logic, and serve interactive queries over the result, which is what the platform does.
+
+---
+
+## 3. Architecture
+
+### 3.1 Kappa architecture
+
+There is **one processing path**. Historical data and live data both go Kafka → Bronze → Silver → Gold, through the same streaming jobs; only the replay pace differs. Reprocessing means replaying the log, not running a separate batch job. Batch Spark exists only downstream, for analysis that never feeds the dashboard's numbers.
+
+```mermaid
+flowchart LR
+    A["GDELT 2.0 files<br/>(Events, English + translated)"] --> B["Python producer<br/>parse, validate, pace"]
+    B --> C[("Kafka<br/>gdelt.events.raw<br/>gdelt.dlq")]
+    C --> D["Spark: Bronze<br/>(1 query)"]
+    D --> E[("Iceberg: bronze.events")]
+    E --> F["Spark: Silver<br/>(2 queries)"]
+    F --> G[("Iceberg: silver.events<br/>silver.events_quarantine")]
+    G --> H["Spark: Gold<br/>(7 queries)"]
+    H --> I[("Iceberg: gold.*")]
+    H --> J[("ClickHouse<br/>serving copy")]
+    J --> K["Superset<br/>dashboard"]
+    R["ref.* lookup tables<br/>(batch seed)"] -.-> F
+    I -.-> L["Batch analytics<br/>(planned)"]
+```
+
+Iceberg tables live in **MinIO** as **Parquet** files, registered in an **Iceberg REST catalog**. Every arrow between Kafka and Gold is a Spark Structured Streaming query with its own checkpoint in MinIO.
+
+### 3.2 Components
+
+| Layer | Technology (pinned version) | Role |
+|---|---|---|
+| Source | GDELT 2.0 Events | 15-minute batches of news events |
+| Ingestion | Python 3 (`confluent-kafka`) | Download, parse, structural validation, replay pacing, publishing |
+| Message broker | Apache Kafka (Confluent 8.4.1, KRaft) | Durable buffer and replayable log |
+| Stream processing | Apache Spark 3.5.9 Structured Streaming (PySpark) | Bronze, Silver and Gold jobs |
+| Object storage | MinIO (S3 API) | Data files, metadata and checkpoints |
+| Table format | Apache Iceberg 1.10.1 | ACID commits, snapshots, schema evolution, `MERGE` |
+| File format | Apache Parquet (zstd) | Columnar storage |
+| Catalog | Iceberg REST catalog (reference server, JDBC on SQLite) | Table metadata; Apache Polaris is the planned replacement |
+| Serving | ClickHouse 26.8 | Fast analytical queries for the dashboard (accepted by the instructor as the database component) |
+| Visualization | Apache Superset 6.1 | Dashboard defined in code |
+| Packaging | Docker, Docker Compose | All services; Kubernetes planned |
+
+### 3.3 Data flow and responsibilities
+
+| Stage | Responsibility | Output |
+|---|---|---|
+| Producer | Read GDELT files, check structure, wrap each line in a JSON envelope, send it to Kafka at a chosen pace | `gdelt.events.raw`, `gdelt.dlq` |
+| Bronze | Store every message unchanged, split into 61 string columns, plus lineage metadata | `bronze.events` |
+| Silver | Validate, type, deduplicate, enrich with reference data, flag quality issues | `silver.events`, `silver.events_quarantine` |
+| Gold | Aggregate into dashboard tables (time windows, event dates, country pairs, data quality) | `gold.*` |
+| Gold sinks | Write each Gold micro-batch to Iceberg (system of record) and ClickHouse (serving copy) | ClickHouse `gnip.*` |
+| Superset | Read ClickHouse views | Dashboard |
+
+### 3.4 Two clocks
+
+Every record carries two kinds of time, and the design never mixes them:
+
+| Clock | Columns | Used for |
+|---|---|---|
+| **GDELT time** | `Day` (when the event happened), `DATEADDED` (the 15-minute batch that published it) | Windows, watermarks, deduplication, totals by event date |
+| **Wall-clock time** | `_kafka_timestamp` (producer send), `_bronze_ingested_at`, `_silver_processed_at`, `_gold_processed_at` | Latency, operations, Iceberg snapshots |
+
+Because windows and watermarks use GDELT time only, a replay at any speed produces the same results as live processing.
+
+### 3.5 Delivery guarantees
+
+| Hop | Guarantee | Mechanism |
+|---|---|---|
+| Producer → Kafka | At-least-once | Idempotent producer; a ledger (`state/ingestion_ledger.jsonl`) records fully acknowledged files so a restart resumes without re-sending |
+| Kafka → Bronze → Silver | Exactly-once per query | Offsets / Iceberg snapshot positions in checkpoints; Iceberg's streaming sink skips batch IDs it already committed |
+| Duplicates from upstream | Removed in Silver | `dropDuplicatesWithinWatermark` on `GlobalEventID` |
+| Gold → Iceberg | Effectively-once | Appends tagged with (query id, batch id), skipped if already committed; `MERGE` upserts are idempotent |
+| Gold → ClickHouse | Effectively-once | `ReplacingMergeTree` keyed on the Gold grain: a retried row replaces the earlier one |
+
+The system therefore does **not** claim end-to-end exactly-once delivery; it guarantees that retries, restarts and re-sent data leave the results unchanged, which the end-to-end test verifies.
+
+### 3.6 Deployment
+
+Today the whole platform runs on Docker Compose on one machine: Kafka, MinIO, the Iceberg catalog, a Spark standalone master and one worker (6 cores, 6 GB), one container per streaming job (Bronze 1 core, Silver 2, Gold 2), ClickHouse, Superset and its Postgres. Configuration is in [compose.yaml](../compose.yaml), [spark-defaults.conf](../deployment/docker/spark/conf/spark-defaults.conf) and `.env` (secrets, not committed). Checkpoints are on MinIO through S3A, so the same paths will work unchanged on Kubernetes.
+
+---
+
+## 4. Data
+
+### 4.1 GDELT 2.0 Events
+
+- Files: one zipped, tab-separated file per 15-minute batch and feed (`YYYYMMDDHHMMSS.export.CSV.zip`, `…translation.export.CSV.zip`). No header, despite the `.CSV` extension.
+- 61 fields: identifiers and dates, two actors (10 fields each), the CAMEO event (code, base code, root code, QuadClass, Goldstein scale), coverage counts (mentions, sources, articles) and average tone, three location groups (8 fields each), `DATEADDED` and the source URL.
+- Data in this project: 10 days, 960 batches × 2 feeds, **1,524,281 events**, no missing batches.
+
+### 4.2 Findings from the exploratory analysis
+
+| Finding | Design consequence |
+|---|---|
+| 61 fields on every line; `GlobalEventID` unique across all files and both feeds; no duplicate content in the source | Duplicates only come from replay, so deduplication on the ID is safe for both feeds |
+| `DATEADDED` equals the file's batch time for 100% of events and arrives in order | The streaming event-time column |
+| `Day` is more than a day before `DATEADDED` for ~1.5% of events, up to 10 years; GDELT rounds vague dates ("last year") to exactly one month or year back | Late data is real and comes from the source, not the pipeline (section 8.4) |
+| Actor countries are CAMEO alpha-3; location countries are FIPS 10-4 (`CH` = China, `UP` = Ukraine) | Both mapped to ISO-3 in Silver |
+| 70% of event codes have a leading zero | Codes stay strings |
+| Codes GDELT uses but its own lookup files lack: event code `106`, country `SSD`, FIPS `RB`, `OC`, `YI` | Documented supplements in the reference data |
+| `Geo_Type = 0` ("no location") exists although the codebook lists only 1–5 | Treated as a missing location |
+| The translated feed supplies 75–91% of events for countries such as Brazil, Indonesia and Sweden | Both feeds are ingested |
+| Conflict share 30.1%; 57% of events have negative tone; Goldstein and tone correlate only weakly (0.33) | Both tone and Goldstein are kept as separate measures |
+
+### 4.3 Reference data
+
+Six lookup tables are built from GDELT's CAMEO files, a FIPS list and GeoNames by a one-off batch job ([ref_seed.py](../streaming/ref_seed.py), [lookups.py](../streaming/reference/lookups.py)) and stored as Iceberg tables in `lakehouse.ref`: CAMEO event codes (with Goldstein score and QuadClass), QuadClasses, CAMEO countries (with kind and ISO-3), actor types, FIPS countries (with ISO-3) and ISO countries (the dashboard's country dimension). All fixes to the source files (a corrupted label, a fused line, the missing codes) are applied in code and documented in [data/lookups/SOURCES.md](../data/lookups/SOURCES.md); the source files are never edited. The job fails before writing anything if a key is duplicated or a country code is unclassified.
+
+---
+
+## 5. Ingestion
+
+Code: [ingestion/](../ingestion/).
+
+- **Downloader:** builds file names from timestamps, skips existing files, verifies zip checksums, writes to a temporary file before renaming, and records GDELT's occasional missing batches without failing.
+- **Producer:** reads files in batch order and sends **one Kafka message per GDELT line**, keyed by `GlobalEventID`:
+  ```json
+  {"v": 2, "feed": "events", "source_set": "english", "source_file": "20260101000000.export.CSV.zip",
+   "batch_ts": "20260101000000", "line_no": 7, "raw": "<original tab-separated line>"}
+  ```
+- **Structural validation only:** 61 fields, a numeric ID, a 14-digit `DATEADDED`, valid UTF-8. Failing lines go to the dead-letter topic `gdelt.dlq` with an error. Content checks belong to Silver.
+- **Replay pacing:** `--speed X` replays GDELT's timeline X times faster (180× = one 15-minute batch every 5 s), `--rate N` sends N messages per second, and no flag sends as fast as possible (backfill). Event timestamps are never modified.
+- **Kafka:** `gdelt.events.raw` with 6 partitions and unlimited retention (the replayable log), zstd compression, idempotent producer.
+
+---
+
+## 6. Bronze layer
+
+Code: [bronze_pipeline.py](../streaming/bronze_pipeline.py). One streaming query, Kafka → `lakehouse.bronze.events`, every 10 seconds.
+
+**Purpose: a lossless, replayable copy of the stream.** Kafka is not long-term storage; Bronze is.
+
+- The message envelope is parsed and the raw line is split into **61 string columns exactly as in the source** (empty stays empty). The original line can be rebuilt byte for byte, which a test checks.
+- Messages that cannot be parsed are **kept**, marked `_parse_ok = false`, with the whole message in `_raw_unparsed`. Nothing is dropped.
+- 11 metadata columns record lineage: source file and line, GDELT batch time, Kafka partition, offset and send time, processing time, envelope version.
+- Partitioned by day of the GDELT batch. 72 columns.
+- Exactly-once from Kafka (checkpointed offsets + Iceberg's idempotent commit). Measured latency from the producer's send to Bronze: about **5.5 s on average**, mostly the 10-second trigger interval.
+
+---
+
+## 7. Silver layer
+
+Code: [silver_pipeline.py](../streaming/silver_pipeline.py). Two streaming queries read Bronze as a stream (Iceberg snapshots) with their own checkpoints:
+
+```
+Bronze ─► hard rules ─┬─ failed ─► silver.events_quarantine   (row kept as it arrived + reasons)
+                      └─ passed ─► clean and type ─► deduplicate ─► enrich ─► flag and derive ─► silver.events
+```
+
+### 7.1 Hard rules → quarantine
+
+A hard rule means the row cannot be used. Such rows are stored unchanged in the quarantine table with their reasons; they are never fixed or guessed.
+
+| Rule | Fails when |
+|---|---|
+| E01 | The message could not be split into 61 fields |
+| E02 | `GlobalEventID` is not numeric (deduplication key) |
+| E03 / E04 | `Day` or `DATEADDED` is not a valid date (the two clocks) |
+| E05 | QuadClass is not 1–4 |
+| E06 | The CAMEO code hierarchy is broken (`0841` must start with `084`, which starts with `08`) |
+| E07 | Goldstein or tone is missing or out of range (they are averaged in Gold) |
+
+### 7.2 Cleaning, deduplication, enrichment
+
+- **Typing:** strings become integers, doubles, dates and timestamps; empty becomes null; codes stay strings. A location with `Geo_Type = 0` is nulled as a whole; impossible coordinates are nulled and flagged.
+- **Deduplication:** one row per `GlobalEventID`, with `dropDuplicatesWithinWatermark` and a 1-day watermark, so the state store (RocksDB) stays bounded. A file re-sent within a day of GDELT time is caught by the state; one re-sent later is dropped as late.
+- **Enrichment:** 11 broadcast joins against the cached reference tables add labels (event, QuadClass, countries, actor types) and, most importantly, **ISO-3 country codes** for actors (from CAMEO) and locations (from FIPS), so every output uses one country key.
+
+### 7.3 Soft flags and derived columns
+
+Soft flags mark rows that are usable but unusual; the row stays in Silver and the flag is listed in `dq_flags`:
+
+| Flags | Meaning |
+|---|---|
+| `unknown_event_code`, `unknown_actor_country`, `unknown_actor_type`, `unknown_geo_country` | A code is present but missing from the lookup (often the lookup's fault, so the event is kept) |
+| `goldstein_mismatch`, `quad_root_mismatch` | The row disagrees with the CAMEO standard |
+| `coverage_inconsistent` | Not sources ≤ articles ≤ mentions |
+| `event_date_future`, `event_date_far_past` | Implausible report lag |
+| `geo_out_of_range` | Coordinates were nulled |
+
+Derived columns: `report_lag_days` and `is_late` (> 1 day), `is_conflict`, `is_material`, `is_dyadic`, `is_cross_border`, `tone_category`, `source_domain` and `registered_domain`. The last one is the project's **custom UDF**: a pandas UDF that uses the Public Suffix List (`news.bbc.co.uk` → `bbc.co.uk`), offline.
+
+`silver.events` has 83 columns, partitioned by day of `DATEADDED` and bucketed into 16 buckets of the event ID. Rarely populated actor attributes (each ≤ 2.2% filled) and derivable date fields are left in Bronze.
+
+---
+
+## 8. Gold layer
+
+Code: [gold_pipeline.py](../streaming/gold_pipeline.py), [gold_event_date.py](../streaming/gold_event_date.py), [serving.py](../streaming/serving.py). One Spark application with 7 streaming queries reading Silver (G4 runs one query per watermark).
+
+### 8.1 Tables
+
+| # | Table | Grain | Technique | Output mode |
+|---|---|---|---|---|
+| G1 | `events_15m` | 15-min window (`DATEADDED`) × action country | Tumbling window, 30-min watermark; per-QuadClass counts as conditional sums (the streaming stand-in for `pivot`); article-weighted tone and stability index | **update**, upserted by `MERGE` |
+| G2 | `events_hourly_sliding` | 1-h window sliding every 15 min × country | Sliding window | append |
+| G3 | `daily_by_event_date` (+ log, `top_countries_daily`) | event date × country × CAMEO root code | `foreachBatch`: batch totals appended to a log, touched dates recomputed and `MERGE`d; top 10 per day with `rank` / `row_number`; the custom **pandas UDAF** computes the weighted tone | append + `MERGE` in the sink |
+| G4 | `daily_by_event_date_wm` | event date × country, per watermark | Watermark on the event date: 1 day and 7 days | append |
+| G5 | `dyads_daily` | day × actor-1 country → actor-2 country | Directed cross-border country pairs; edge list for the planned graph analysis | **update**, upserted by `MERGE` |
+| G8 | `data_quality_15m` | 15-min batch window × category × code | Union of the Silver and quarantine streams | append |
+
+**Column rule:** Gold stores counts, sums and article-weighted means only. Shares and plain averages cannot be combined across windows, days or countries, so the dashboard computes them from the counts.
+
+### 8.2 Output modes
+
+- **Update mode (G1, G5):** Spark re-emits a window every time its counts change, so the dashboard shows the current 15-minute window filling up instead of waiting 30 minutes for the watermark. The sink **upserts** by key, so each window is one row. A window is *provisional* until the watermark passes its end, then *final*; the ClickHouse view labels it accordingly.
+- **Append mode (G2, G4, G8):** a window is written once, after the watermark closes it, and never changes.
+- **G3:** the streaming query itself is stateless (append); the updating behaviour is a `MERGE` written in `foreachBatch`. This lets G3 accept reports of **any** lateness without unbounded streaming state, because its running totals live in an Iceberg table instead of Spark's state store.
+
+### 8.3 Writing to two stores
+
+Each Gold micro-batch is written to the Gold Iceberg table (the system of record) and then to ClickHouse (the serving copy), from the same computed rows. Retried batches are safe in both (section 3.5). If ClickHouse is down, the batch fails and is retried, so the serving copy never misses a committed batch. A recovery job can reload ClickHouse from Iceberg.
+
+### 8.4 Late data: two approaches compared
+
+GDELT keeps reporting events long after they happened, so a daily total by event date is never final. G3 accepts every report (`MERGE`); G4 uses a watermark on the event date and drops reports arriving later. On 10 days of English data (paced replay):
+
+| Event date | All reports (G3) | Kept by a 1-day watermark | Kept by a 7-day watermark |
+|---|---|---|---|
+| Dec 26–30 | 239–559 each | 0% | 100% |
+| Dec 31 | 1,002 | 11.8% | 100% |
+| Jan 1 | 63,259 | 98.4% (lost exactly its 1,003 late reports) | 100% |
+| Jan 2 | 73,978 | 98.5% | 100% |
+| Jan 3 | 70,584 | 99.0% | still open |
+
+A short watermark gives results early but drops late reports; a longer one keeps more but needs more state and closes days later. The upsert approach keeps everything at the cost of rewriting earlier days.
+
+---
+
+## 9. Serving and dashboard
+
+- **ClickHouse** holds one table per Gold table (`ReplacingMergeTree`, newest version wins), a country dimension, and views that deduplicate (`FINAL`), add country names, and provide additive helper columns so weighted means can be recombined over any range. Two users: a writer for Spark and a read-only user for Superset. The schema ([schema.sql](../storage/clickhouse/schema.sql)) is reapplied idempotently on every start.
+- **Superset:** one dashboard, *GDELT global news: live overview*, with 14 charts, refreshed every 10 seconds, defined in code ([build_bundle.py](../superset/build_bundle.py)) with stable IDs so a re-import updates instead of duplicating:
+  - cards: events, conflict share, article-weighted tone, countries;
+  - a world map of conflict share and a table of top countries;
+  - events per 15 minutes by QuadClass, conflict share by continent, events per hour for the top countries (sliding window);
+  - the top country pairs (who acts on whom);
+  - data quality: valid vs quarantined rows, flags and reasons;
+  - late data: totals by event date with and without watermarks, and the top 10 countries per event date.
+
+---
+
+## 10. Testing and verification
+
+| Level | What it covers | Result |
+|---|---|---|
+| Unit tests (host) | Parser, pacing, lookup builders | 35 passed |
+| Unit tests (Spark image) | Every Bronze rule, every Silver hard rule and soft flag, deduplication, enrichment, every Gold table, the sinks (including retries and a real update-mode stream over two micro-batches) | 48 passed |
+| End-to-end test ([e2e_test.ps1](../scripts/e2e_test.ps1)) | From empty volumes: files → producer → Kafka → Bronze → Silver → Gold → ClickHouse → Superset; then restart from checkpoints, a producer re-run (ledger) and a full re-send (deduplication). Every dashboard chart's own query is executed. | **47/47** in about 5 minutes on a 2-hour sample (10,659 events); a `-Quick` mode runs 39 checks in about 2.5 minutes |
+
+Examples of what the end-to-end test asserts: Kafka = Bronze = expected count computed from the files; Silver + quarantine = distinct event IDs; Silver IDs unique; no unknown codes; G1 = all Silver events and its final windows = Silver events in closed windows; G3 = all Silver events with one row per key; G5 = Silver cross-border events; ClickHouse = Iceberg for every served table; nothing changes after a restart or a full re-send.
+
+### 10.1 Coverage of the course's Spark requirements
+
+| Requirement | Where |
+|---|---|
+| Window functions, advanced aggregations | G1, G2 time windows; `rank`, `row_number`, windowed share in G3 |
+| Pivot / unpivot | Conditional sums in G1 (streaming); `pivot` and `stack` unpivot planned in the analytics job A6 |
+| Custom aggregation functions | Weighted-tone pandas UDAF in G3 |
+| Multi-stage transformations, chaining, custom UDFs | Silver; `registered_domain` pandas UDF |
+| Broadcast joins, multi-join | 11 broadcast joins in Silver |
+| Sort-merge joins | Planned in A6 |
+| Partition pruning, bucketing | Day/month partitions; `bucket(16, global_event_id)` in Silver; demonstration planned in A6 |
+| Caching, execution plans | Cached reference tables; `persist` in the sinks; `explain()` study planned in A6 |
+| Structured Streaming, output modes | Append (G2, G4, G8), update (G1, G5) |
+| Watermarking, late data | Silver deduplication; Gold windows; G3 vs G4 |
+| State management, exactly-once | RocksDB state stores; checkpoints; idempotent sinks |
+| MLlib, GraphFrames, statistics | Planned: A2 (classifier), A4 (country graph from G5), A7 (statistics, time series) |
+
+---
+
+## 11. Status and next steps
+
+**Done:** ingestion, Bronze, Silver, Gold (G1, G2, G3, G4, G5, G8), the ClickHouse serving copy, the dashboard, and the test suites. Optional G6 (anomaly alerts) and G7 (news sources) were left out.
+
+**Next:**
+1. Run the full 10 days of both feeds through the current code (the last full run, before several simplifications, was on the English feed only: 979,990 events, all checks passed).
+2. Download and backfill about 16 months of data to reach 30 GB.
+3. Batch analytics: A6 (pivot/unpivot, join strategies, plans), A2 (MLlib), A4 (GraphFrames), A7 (statistics).
+4. Kubernetes deployment (Minikube), with Apache Polaris as the catalog.
+5. Monitoring with Prometheus and Grafana.
+
+**Known limitations:**
+- DLQ messages stay in Kafka (14-day retention) and do not reach the lakehouse.
+- The quarantine table is not deduplicated.
+- No Iceberg maintenance job: snapshots and the files replaced by `MERGE` accumulate until expired by hand.
+- Single broker and replication factor 1 in Compose.
+
+---
+
+## 12. Lessons learned
+
+### Lesson 1: Two clocks, and where late data really comes from
+
+#### Problem Description
+- **Context:** GDELT records carry `Day` (when the event happened) and `DATEADDED` (when GDELT published it). The design needed a time column for windows and a policy for late data.
+- **Challenges:** It was not obvious which events are "late". The replay producer sends everything in order, yet reports about old events keep arriving.
+- **System impact:** A wrong choice would either drop real data or keep unbounded state.
+
+#### Approaches Tried
+- **Watermark on `Day` everywhere:** simple, but daily totals would lose every report older than the watermark.
+- **Windows on `DATEADDED`, upserts for event dates:** `DATEADDED` always arrives in order, so it is safe for windows; totals by event date need a different mechanism.
+
+#### Final Solution
+- Windows and deduplication use `DATEADDED` with a 30-minute watermark (1 day for deduplication).
+- Totals by event date exist twice, on purpose: G3 accepts any lateness through `MERGE`; G4 uses 1-day and 7-day watermarks.
+- Measured: the 1-day watermark kept 0% of reports for Dec 26–30 and 98.4% for Jan 1; the 7-day watermark kept 100% of closed days.
+
+#### Key Takeaways
+- Lateness came from the source's semantics (reports about the past), not from the transport.
+- Keep event time and processing time as separate columns from the first layer, and never mix them in one computation.
+- A watermark is a trade-off between completeness, freshness and state size, and it can be measured.
+
+### Lesson 2: A watermark's result depends on micro-batch size
+
+#### Problem Description
+- **Context:** The first 10-day comparison of G3 and G4 ran unpaced.
+- **Challenges:** The 1-day watermark showed 100% completeness for Jan 1–3, despite about 1,000 late reports per day.
+- **System impact:** The late-data numbers in the report would have been wrong.
+
+#### Approaches Tried
+- Checking the aggregation logic and the counts: both were correct.
+- Inspecting micro-batch sizes: in the unpaced replay, Spark read several days of data in one micro-batch.
+
+#### Final Solution
+- A watermark only moves between micro-batches, so everything inside one large batch is accepted. A paced replay (`--speed 3600`) gives batches of minutes to hours of GDELT time, and the watermark behaves as designed. Demos and measurements use paced replay.
+
+#### Key Takeaways
+- Streaming results depend on how data is chunked, not only on the data; this must be controlled when results are measured.
+- The first micro-batch after a start accepts everything, because the watermark starts empty.
+
+### Lesson 3: Exactly-once is a property of each hop, not of the pipeline
+
+#### Problem Description
+- **Context:** Data is re-sent after producer crashes, deliberately for tests (`--force`), and Spark retries micro-batches after failures.
+- **Challenges:** The producer is at-least-once; ClickHouse has no transactions shared with Spark.
+- **System impact:** Duplicated counts on the dashboard.
+
+#### Approaches Tried
+- Relying on Spark checkpoints alone: they guarantee nothing for writes made inside `foreachBatch`.
+- One streaming query writing several tables from `foreachBatch`: loses the Iceberg sink's built-in exactly-once.
+
+#### Final Solution
+- Producer: idempotent client plus a ledger of acknowledged files.
+- Kafka → Bronze → Silver: Iceberg's streaming sink, one query per output table.
+- Silver: deduplication within a watermark.
+- Gold sinks: Iceberg appends tagged with (query id, batch id) and skipped if present; `MERGE` upserts; ClickHouse `ReplacingMergeTree` keyed on the Gold grain.
+- Verified: a full re-send doubles Bronze (21,318 rows) and leaves Silver, Gold and ClickHouse unchanged.
+- One bug found on the way: `writeStream.foreachBatch(f).toTable(t)` silently ignores `f`. Gold reached Iceberg but not ClickHouse until the end-to-end test caught it; fixed with `.start()` and a regression test.
+
+#### Key Takeaways
+- State the guarantee per hop and make every external write idempotent.
+- "Effectively-once" results are achievable and testable; claiming end-to-end exactly-once would be wrong.
+
+### Lesson 4: Output modes are an engine feature, not a sink pattern
+
+#### Problem Description
+- **Context:** The course asks for "various output modes". G3 updates its tables, so it seemed to cover update mode.
+- **Challenges:** G3's streaming query has no aggregation; its updates are a `MERGE` in our own code. Every query was in fact append mode. Separately, append mode made the dashboard lag 30 minutes of GDELT time behind.
+- **System impact:** A requirement gap and a stale dashboard.
+
+#### Approaches Tried
+- An extra update-mode copy of G1 (G1-live) next to the append-mode G1. It worked, but its final windows equalled G1 row for row: the same data stored twice.
+
+#### Final Solution
+- G1 itself runs in update mode, upserted by a generic `MergeSink`; a `status` column in ClickHouse labels windows provisional or final. G5 uses the same pattern. Append mode remains in G2, G4 and G8.
+- Verified: G1 holds all 10,659 events of the sample; its final windows hold 7,215, equal to Silver in closed windows; 42 windows were re-emitted with new counts and resolved to one row each.
+
+#### Key Takeaways
+- Output modes describe how Spark emits a stateful aggregation; custom upserts in `foreachBatch` are a different technique, useful when lateness is unbounded.
+- In update mode the sink must upsert; appending would keep every version.
+
+### Lesson 5: Spark's optimizer cannot remove a left join
+
+#### Problem Description
+- **Context:** Silver had a third query producing `silver.event_locations` (one row per event location) by rebuilding the whole Silver pipeline.
+- **Challenges:** The query plan showed 12 broadcast joins in that query, although it needed only 3. Spark removed the unused UDF but kept every join.
+- **System impact:** Silver did its work twice, including a second deduplication state store, for a table nothing read.
+
+#### Approaches Tried
+- Reading the locations from `silver.events` as a stream: correct, but adds a stage and latency.
+- Keeping the query and trimming its joins: still duplicates deduplication.
+
+#### Final Solution
+- The table was removed. The same unpivot is one `stack(...)` query on `silver.events` (verified: 25,379 rows, identical to the old table) and moves to the analytics job A6.
+
+#### Key Takeaways
+- A left join can change the row count when keys are not unique, and Spark does not know the lookup keys are unique, so it must run every join. Check `explain()` rather than assuming dead code is pruned.
+- A table that only reshapes another table usually belongs to a query, not a pipeline.
+
+### Lesson 6: Store additive values, compute ratios downstream
+
+#### Problem Description
+- **Context:** Early Gold tables stored per-window ratios (conflict share) and plain averages (tone, Goldstein) next to the counts.
+- **Challenges:** A dashboard that combines windows, countries or days cannot average ratios or averages; doing so gives wrong numbers. None of those stored columns was actually read.
+- **System impact:** Wider tables and a risk of wrong aggregates.
+
+#### Approaches Tried
+- Keeping them "just in case". Rejected after checking every view, chart and test.
+
+#### Final Solution
+- Gold stores counts, sums and article-weighted means; ClickHouse views add helper columns (`tone × articles`); Superset metrics are ratios of sums. Unused columns were removed from G1, G2, G3 and G4.
+- A related bug: a Superset metric named `events` (`SUM(events)`) clashed with the column name, and ClickHouse applies aliases across the whole query, which produced a nested aggregate error. Metric names now never equal column names, enforced by a check in the bundle builder.
+
+#### Key Takeaways
+- Decide which measures are additive at design time; it determines what can be pre-aggregated.
+- Removing columns nobody reads is cheap during development and expensive later.
+
+### Lesson 7: Reference data is part of data quality
+
+#### Problem Description
+- **Context:** Silver joins every event to CAMEO, FIPS and GeoNames lookups.
+- **Challenges:** GDELT emits codes its own lookup files lack (South Sudan, a CAMEO code, three FIPS codes), one file has a corrupted label and another a line fused with the next.
+- **System impact:** Events without labels or countries, silently missing from country totals.
+
+#### Approaches Tried
+- Dropping rows with unknown codes: would remove real events because of an outdated lookup.
+
+#### Final Solution
+- Unknown codes are soft flags, never hard rules; the end-to-end test fails on any `unknown_*` flag, which is how each missing code was found. Fixes are explicit supplements in code with their provenance. Because Silver is append-only, fixes were applied by **replaying** the data with the corrected lookups (Kappa reprocessing).
+
+#### Key Takeaways
+- Treat lookup files as data with their own defects; validate them like the main data.
+- In a Kappa system, a fix to past results is a replay, not an in-place update.
+
+### Lesson 8: Make the end-to-end test fast and make it test what users see
+
+#### Problem Description
+- **Context:** The end-to-end test rebuilds the whole stack and checks every layer.
+- **Challenges:** It took about 5.5 minutes, too slow for development. Separately, a dashboard chart failed in the browser ("Custom SQL fields cannot contain sub-queries") while every check passed.
+- **System impact:** Slow feedback, and a broken chart that the test could not see.
+
+#### Approaches Tried
+- Polling counts with `spark-sql`: each call starts a JVM (~15 s).
+- Fixed sleeps to let the jobs catch up.
+
+#### Final Solution
+- Per-step timings; a `-Quick` mode that skips the restart and re-send steps (2.5 minutes, 39 checks); cheap progress signals (the jobs' own progress logs for Bronze and Silver, ClickHouse for Gold), with `spark-sql` only for the final confirmation.
+- A check that runs every chart's own query through Superset's API. It would have caught the sub-query filter and a chart referencing a removed column (both verified by deliberately broken queries).
+- An earlier false alarm (2 "duplicate" rows) came from 32-bit hash collisions in a distinct count over ~100k keys; checks now use 64-bit `xxhash64`.
+
+#### Key Takeaways
+- Measure before optimising a test; most of the time was waiting, not work.
+- Test through the same interface users use: counting charts is not the same as rendering them.
+- Verification code needs the same care as pipeline code.
