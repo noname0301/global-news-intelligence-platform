@@ -1,0 +1,85 @@
+# Helm values for kube-prometheus-stack (chart 96.3.0) on the Minikube node, installed by
+# scripts/k8s_monitoring.ps1 into the "monitoring" namespace. Prometheus COLLECTS the metrics and
+# Grafana VISUALISES them; nothing else (decision 2026-12-16): no Alertmanager, no alert or recording
+# rules. kube-state-metrics and node-exporter feed Prometheus (pod/node resources, restarts, OOM
+# kills). GNIP's scrape targets and dashboard are in this folder's kustomization.yaml.
+
+fullnameOverride: kps   # short names: kps-prometheus, kps-grafana, kps-operator
+
+alertmanager: {enabled: false}
+# The chart's ~150 built-in Kubernetes alerting and recording rules, and its default Grafana
+# dashboards (which need those recording rules): off. The GNIP dashboard uses raw metrics only.
+defaultRules: {create: false}
+
+# Minikube does not expose these control-plane endpoints: scraping them only produces failed targets.
+kubeEtcd: {enabled: false}
+kubeControllerManager: {enabled: false}
+kubeScheduler: {enabled: false}
+kubeProxy: {enabled: false}
+
+prometheus:
+  prometheusSpec:
+    # pick up every ServiceMonitor / PodMonitor / PrometheusRule, not only the chart's own
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    scrapeInterval: 15s
+    retention: 7d
+    retentionSize: 4GB
+    resources:
+      requests: {cpu: 200m, memory: 512Mi}
+      limits: {memory: 1536Mi}
+    storageSpec:   # keeps the history across pod restarts (the backfill runs for hours)
+      volumeClaimTemplate:
+        spec:
+          accessModes: [ReadWriteOnce]
+          resources: {requests: {storage: 5Gi}}
+
+prometheusOperator:
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 256Mi}
+
+kube-state-metrics:
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+prometheus-node-exporter:
+  resources:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {memory: 128Mi}
+
+grafana:
+  # admin user and password from .env (Secret grafana-admin, created by scripts/k8s_monitoring.ps1)
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  persistence: {enabled: false}   # everything in Grafana is provisioned from this repository
+  defaultDashboardsEnabled: false   # only the GNIP dashboard (the defaults need the disabled recording rules)
+  resources:
+    requests: {cpu: 50m, memory: 192Mi}
+    limits: {memory: 512Mi}
+  plugins:
+    - grafana-clickhouse-datasource
+  # ClickHouse read-only user (the one Superset uses), for the data-quality and backlog panels
+  envValueFrom:
+    CLICKHOUSE_READER_PASSWORD:
+      secretKeyRef: {name: clickhouse-reader, key: password}
+  additionalDataSources:
+    - name: ClickHouse
+      uid: gnip-clickhouse
+      type: grafana-clickhouse-datasource
+      jsonData:
+        host: clickhouse.gnip.svc.cluster.local
+        port: 8123
+        protocol: http
+        username: superset
+        defaultDatabase: gnip
+      secureJsonData:
+        password: $__env{CLICKHOUSE_READER_PASSWORD}
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      searchNamespace: monitoring

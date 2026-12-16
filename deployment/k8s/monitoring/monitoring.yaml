@@ -1,0 +1,52 @@
+# GNIP's scrape targets for the Prometheus of kube-prometheus-stack (values.yaml). No alert rules:
+# Prometheus only collects, Grafana visualises (thresholds on the dashboard panels show problems).
+# Needs the stack's CRDs, so it is applied by scripts/k8s_monitoring.ps1 after the Helm install.
+# Everything lives in the monitoring namespace and selects the gnip namespace, so resetting GNIP
+# (k8s_up.ps1 -Reset deletes the gnip namespace) keeps monitoring intact.
+
+# Streaming metrics of the Spark drivers (streaming/common.py StreamingMetrics, port "metrics").
+# Batch Jobs have no metrics port and are not scraped.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: spark-drivers
+  namespace: monitoring
+spec:
+  namespaceSelector: {matchNames: [gnip]}
+  selector:
+    matchLabels: {role: spark-driver}
+  podMetricsEndpoints:
+    - port: metrics
+      interval: 15s
+      relabelings:
+        - {sourceLabels: [__meta_kubernetes_pod_label_app], targetLabel: job_name}
+---
+# MinIO's built-in metrics (MINIO_PROMETHEUS_AUTH_TYPE=public in minio.yaml): capacity, objects, requests
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: minio
+  namespace: monitoring
+spec:
+  namespaceSelector: {matchNames: [gnip]}
+  selector:
+    matchLabels: {app.kubernetes.io/part-of: gnip}
+  endpoints:
+    - port: s3
+      path: /minio/v2/metrics/cluster
+      interval: 30s
+---
+# ClickHouse's built-in endpoint (clickhouse/prometheus.xml): inserts, queries, errors, merges
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: clickhouse
+  namespace: monitoring
+spec:
+  namespaceSelector: {matchNames: [gnip]}
+  selector:
+    matchLabels: {app.kubernetes.io/part-of: gnip}
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s

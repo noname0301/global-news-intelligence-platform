@@ -80,6 +80,7 @@ spec:
               valueFrom: {fieldRef: {fieldPath: status.podIP}}
             - name: POD_NAME
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: GNIP_METRICS_PORT, value: "9108"}   # streaming metrics (streaming/common.py)
             - name: AWS_ACCESS_KEY_ID
               valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_ACCESS_KEY}}
             - name: AWS_SECRET_ACCESS_KEY
@@ -90,6 +91,7 @@ spec:
               valueFrom: {secretKeyRef: {name: gnip-secrets, key: S3_REGION}}
           ports:
             - {name: ui, containerPort: 4040}
+            - {name: metrics, containerPort: 9108}   # Prometheus (GNIP_METRICS_PORT)
           resources:
             requests: {cpu: 250m, memory: 1Gi}
             limits: {memory: 2Gi}
@@ -153,6 +155,7 @@ spec:
               valueFrom: {fieldRef: {fieldPath: status.podIP}}
             - name: POD_NAME
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: GNIP_METRICS_PORT, value: "9108"}   # streaming metrics (streaming/common.py)
             - name: AWS_ACCESS_KEY_ID
               valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_ACCESS_KEY}}
             - name: AWS_SECRET_ACCESS_KEY
@@ -163,6 +166,7 @@ spec:
               valueFrom: {secretKeyRef: {name: gnip-secrets, key: S3_REGION}}
           ports:
             - {name: ui, containerPort: 4040}
+            - {name: metrics, containerPort: 9108}   # Prometheus (GNIP_METRICS_PORT)
           resources:
             requests: {cpu: 250m, memory: 1Gi}
             limits: {memory: 2Gi}
@@ -233,6 +237,7 @@ spec:
               valueFrom: {fieldRef: {fieldPath: status.podIP}}
             - name: POD_NAME
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: GNIP_METRICS_PORT, value: "9108"}   # streaming metrics (streaming/common.py)
             - name: AWS_ACCESS_KEY_ID
               valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_ACCESS_KEY}}
             - name: AWS_SECRET_ACCESS_KEY
@@ -250,6 +255,7 @@ spec:
               valueFrom: {secretKeyRef: {name: gnip-secrets, key: CLICKHOUSE_WRITER_PASSWORD}}
           ports:
             - {name: ui, containerPort: 4040}
+            - {name: metrics, containerPort: 9108}   # Prometheus (GNIP_METRICS_PORT)
           resources:
             # 7 queries; ClickHouse writes go through pandas in the driver's Python process
             requests: {cpu: 250m, memory: 1536Mi}

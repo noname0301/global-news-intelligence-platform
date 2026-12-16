@@ -88,6 +88,18 @@ powershell -ExecutionPolicy Bypass -File scripts\k8s_job.ps1 a1        # also: a
 - **State:** Kafka, MinIO, ClickHouse, the catalog and Superset's database use PersistentVolumeClaims; checkpoints are on MinIO.
 - Inspect: `kubectl --context gnip -n gnip get pods`, logs: `kubectl --context gnip -n gnip logs deploy/spark-gold`.
 
+## Monitoring (Kubernetes)
+
+Prometheus **collects** metrics and Grafana **visualises** them (no alerting: no Alertmanager, no alert rules). Installed on the cluster after `k8s_up.ps1`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\k8s_monitoring.ps1   # kube-prometheus-stack 96.3.0 + GNIP's scrape targets and dashboard
+```
+
+- **Grafana http://127.0.0.1:3000** (login `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` in `.env`; generated on first install), dashboard **GNIP pipeline (Kubernetes)**, generated from [deployment/k8s/monitoring/build_dashboard.py](deployment/k8s/monitoring/build_dashboard.py). Prometheus http://127.0.0.1:9090.
+- **What is measured:** each streaming query's rows/s, micro-batch duration, seconds since its last progress (a stuck batch shows up here), Kafka backlog, state rows, rows dropped by the watermark and the watermark itself (from the Spark drivers, [streaming/common.py](streaming/common.py) `StreamingMetrics`); memory per pod as a share of its limit, CPU, restarts and OOM kills, node memory pressure (kube-state-metrics, node-exporter, cAdvisor); node disk, MinIO size and objects, ClickHouse inserts and failed queries (their built-in endpoints); G6 data quality from ClickHouse.
+- Monitoring lives in its own namespace (`monitoring`) and survives `k8s_up.ps1 -Reset`.
+
 ## End-to-end test
 
 `scripts/e2e_test.ps1` checks the whole chain from an empty state: files → producer → Kafka → Bronze → ref seed → Silver → Gold in MinIO → ClickHouse → Superset, then a restart, a ledger re-run and a full re-send (deduplication), and runs every dashboard chart's query (both dashboards). 48 checks; expected counts are computed from `data/raw`. **It deletes the Kafka, MinIO, catalog, ClickHouse and Superset volumes first; `data/raw` is never touched.** It ends with PASS/FAIL (exit code 0/1) and leaves the stack running with all data loaded.

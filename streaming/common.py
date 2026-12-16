@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import time
+from datetime import datetime
 
 from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql.streaming import DataStreamWriter, StreamingQuery, StreamingQueryListener
@@ -88,14 +90,89 @@ def wait_for_tables(spark: SparkSession, tables: list[str], producer: str, minut
 # Progress logging and supervision
 # ---------------------------------------------------------------------------
 
+class StreamingMetrics:
+    """Prometheus metrics of the streaming queries, served by the driver on GNIP_METRICS_PORT (set on
+    Kubernetes, where Prometheus scrapes the driver pods; unset in Compose and tests: no server).
+    Fed by ProgressLogger from the same progress events as the log lines, per query:
+      gnip_streaming_input_rows_total / _output_rows_total / _batches_total     (counters)
+      gnip_streaming_batch_duration_seconds, _processed_rows_per_second         (last batch)
+      gnip_streaming_last_event_timestamp_seconds  wall-clock time of the last progress or idle
+            event: Spark reports one per trigger, even idle, so if it stops advancing the query is
+            stuck (e.g. a micro-batch waiting for hours on an external write)
+      gnip_streaming_watermark_timestamp_seconds   event time (GDELT time) of the watermark
+      gnip_streaming_state_rows, gnip_streaming_dropped_by_watermark_total
+      gnip_kafka_offsets_behind_latest             Kafka source only: the backlog Spark reports
+            (Spark keeps its own offsets, so Kafka's consumer-group lag does not apply)"""
+
+    def __init__(self, port: int):
+        from prometheus_client import Counter, Gauge, start_http_server   # only where metrics are on
+        q = ["query"]
+        self.input_rows = Counter("gnip_streaming_input_rows", "Rows read", q)
+        self.output_rows = Counter("gnip_streaming_output_rows", "Rows written by the sink", q)
+        self.batches = Counter("gnip_streaming_batches", "Micro-batches with data", q)
+        self.duration = Gauge("gnip_streaming_batch_duration_seconds", "Duration of the last micro-batch", q)
+        self.rate = Gauge("gnip_streaming_processed_rows_per_second", "Throughput of the last micro-batch", q)
+        self.last_event = Gauge("gnip_streaming_last_event_timestamp_seconds", "Wall-clock time of the last progress or idle event", q)
+        self.watermark = Gauge("gnip_streaming_watermark_timestamp_seconds", "Watermark (event time)", q)
+        self.state_rows = Gauge("gnip_streaming_state_rows", "Rows in the state store", q)
+        self.dropped = Counter("gnip_streaming_dropped_by_watermark", "Rows dropped by the watermark", q)
+        self.kafka_behind = Gauge("gnip_kafka_offsets_behind_latest", "Kafka offsets not yet read (max over partitions)", q)
+        start_http_server(port)
+
+    def heartbeat(self, query: str) -> None:
+        self.last_event.labels(query).set(time.time())
+
+    def update(self, p: dict) -> None:
+        q = p.get("name") or p.get("id") or "unknown"
+        self.heartbeat(q)
+        rows = p.get("numInputRows") or 0
+        if rows:
+            self.batches.labels(q).inc()
+            self.input_rows.labels(q).inc(rows)
+            self.duration.labels(q).set((p.get("durationMs", {}).get("triggerExecution") or 0) / 1000)
+            self.rate.labels(q).set(p.get("processedRowsPerSecond") or 0)
+        out = (p.get("sink") or {}).get("numOutputRows")
+        if out and out > 0:
+            self.output_rows.labels(q).inc(out)
+        wm = (p.get("eventTime") or {}).get("watermark")
+        if wm:
+            self.watermark.labels(q).set(datetime.fromisoformat(wm.replace("Z", "+00:00")).timestamp())
+        state = p.get("stateOperators") or []
+        if state:
+            self.state_rows.labels(q).set(sum(s.get("numRowsTotal", 0) for s in state))
+            dropped = sum(s.get("numRowsDroppedByWatermark", 0) for s in state)
+            if dropped:
+                self.dropped.labels(q).inc(dropped)
+        for src in p.get("sources") or []:
+            behind = (src.get("metrics") or {}).get("maxOffsetsBehindLatest")
+            if behind is not None:
+                self.kafka_behind.labels(q).set(float(behind))
+
+
+def _metrics_from_env() -> StreamingMetrics | None:
+    port = os.environ.get("GNIP_METRICS_PORT")
+    return StreamingMetrics(int(port)) if port else None
+
+
 class ProgressLogger(StreamingQueryListener):
-    """One log line per micro-batch: rows in, throughput, duration, watermark, state rows."""
+    """One log line per micro-batch: rows in, throughput, duration, watermark, state rows; and the
+    same numbers as Prometheus metrics when GNIP_METRICS_PORT is set (StreamingMetrics)."""
+
+    def __init__(self):
+        super().__init__()
+        self.metrics = _metrics_from_env()
+        self._names: dict[str, str] = {}   # query id -> name (idle events carry only the id)
 
     def onQueryStarted(self, event):
         log.info("query started: %s (id=%s)", event.name, event.id)
+        self._names[str(event.id)] = event.name or str(event.id)
+        if self.metrics:
+            self.metrics.heartbeat(self._names[str(event.id)])
 
     def onQueryProgress(self, event):
         p = json.loads(event.progress.json)
+        if self.metrics:
+            self.metrics.update(p)
         state = p.get("stateOperators") or []
         state_info = ""
         if state:
@@ -110,7 +187,8 @@ class ProgressLogger(StreamingQueryListener):
                  f" watermark={wm}" if wm else "", state_info)
 
     def onQueryIdle(self, event):
-        pass
+        if self.metrics:   # idle is healthy: the query is alive and waiting for data
+            self.metrics.heartbeat(self._names.get(str(event.id), str(event.id)))
 
     def onQueryTerminated(self, event):
         log.info("query terminated: id=%s exception=%s", event.id, event.exception)

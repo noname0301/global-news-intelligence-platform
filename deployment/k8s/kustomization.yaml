@@ -35,6 +35,9 @@ configMapGenerator:
   - name: minio-init
     files:
       - ../../storage/minio/init-buckets.sh
+  - name: clickhouse-config
+    files:
+      - clickhouse/prometheus.xml
   - name: clickhouse-init
     files:
       - ../../storage/clickhouse/init.sh

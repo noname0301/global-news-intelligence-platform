@@ -51,6 +51,13 @@ if ($Reset) {
     Write-Step '1b. Reset: delete the gnip namespace and all its data'
     & scripts\k8s_ports.ps1 -Stop
     & kubectl --context $profileName delete namespace $ns --ignore-not-found --wait=true
+    # Minikube's storage provisioner keeps each volume in a folder named after its claim
+    # (/tmp/hostpath-provisioner/<namespace>/<claim>) and does not reliably delete it: a re-created
+    # claim then gets the OLD data back (a "reset" Kafka still held earlier runs' messages). Remove the
+    # released volumes and the folder explicitly. The monitoring namespace has its own folder.
+    $old = & kubectl --context $profileName get pv -o "jsonpath={range .items[?(@.spec.claimRef.namespace=='$ns')]}{.metadata.name}{' '}{end}"
+    if ($old) { & kubectl --context $profileName delete pv @($old.Trim() -split ' ') --wait=false | Out-Null }
+    Invoke-Native 'remove old volume data' { minikube -p $profileName ssh -- "sudo rm -rf /tmp/hostpath-provisioner/$ns" }
 }
 
 Write-Step '2. Images'
@@ -60,7 +67,18 @@ $images = @('gnip/spark:3.5.9-iceberg1.10.1', 'gnip/superset:6.1.0', 'confluenti
             'apache/iceberg-rest-fixture:1.10.1', 'clickhouse/clickhouse-server:26.8.55.16',
             'postgres:17.12-alpine', 'busybox:1.37', 'python:3.12.12-slim')
 foreach ($img in $images) {
-    if ($inCluster -match [regex]::Escape($img)) { continue }
+    if ($inCluster -match [regex]::Escape($img)) {
+        # Our own base images are rebuilt under the same tag (docker compose build): reload them when
+        # Docker Desktop holds a different build than the cluster. Third-party tags never change.
+        # Compared by build time: the two Docker stores report different IDs for the same image.
+        if ($img -notlike 'gnip/*') { continue }
+        $hostId = cmd /c "docker image inspect --format {{.Created}} $img 2>nul"
+        $nodeId = cmd /c "minikube -p $profileName ssh -- docker image inspect --format {{.Created}} $img 2>nul"
+        if (-not $hostId -or "$hostId".Trim() -eq "$nodeId".Trim()) { continue }
+        Write-Host "reloading $img (rebuilt on Docker Desktop)"
+        Invoke-Native "image load $img" { minikube -p $profileName image load --overwrite=true $img }
+        continue
+    }
     if (Test-Native "docker image inspect $img") {
         Write-Host "loading $img from Docker Desktop"
         Invoke-Native "image load $img" { minikube -p $profileName image load $img }
@@ -102,7 +120,7 @@ foreach ($j in 'minio-init', 'clickhouse-init') {
 
 Write-Step '5. Kafka topics (Job in the cluster)'
 Invoke-Native 'job kafka-topics' { kc wait --for=condition=complete job/kafka-topics --timeout "${TimeoutSec}s" }
-kc logs job/kafka-topics
+kc logs job/kafka-topics -c topics
 
 Write-Step '6. Reference tables, streaming jobs, Superset'
 Invoke-Native 'job spark-ref-seed' { kc wait --for=condition=complete job/spark-ref-seed --timeout "${TimeoutSec}s" }

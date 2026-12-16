@@ -45,10 +45,15 @@ spec:
           ports:
             - {containerPort: 8181}
           env:
-            # Same SQLite file as the image default, plus WAL and a busy timeout: Silver (2 queries) and
-            # Gold (7) commit at the same moments, and SQLite otherwise fails a writer at once
-            # ("SQLITE_BUSY: database is locked" -> HTTP 500 -> the streaming query stops).
-            - {name: CATALOG_URI, value: "jdbc:sqlite:/tmp/iceberg_catalog.db?journal_mode=WAL&busy_timeout=30000"}
+            # Same SQLite file as the image default, plus: Silver (2 queries) and Gold (7) commit at the
+            # same moments, and SQLite otherwise fails a writer at once (HTTP 500, the query stops).
+            #   journal_mode=WAL, busy_timeout: a writer waits up to 30 s for another ("SQLITE_BUSY")
+            #   transaction_mode=IMMEDIATE: a transaction takes the write lock when it starts. Otherwise
+            #     it starts as a reader, and if another connection writes first, SQLite fails it at
+            #     once with SQLITE_BUSY_SNAPSHOT, which no timeout helps with (seen after redeploying
+            #     all drivers at the same moment: a failed commit left Silver's checkpoint pointing at a
+            #     Bronze snapshot the catalog no longer had).
+            - {name: CATALOG_URI, value: "jdbc:sqlite:/tmp/iceberg_catalog.db?journal_mode=WAL&busy_timeout=30000&transaction_mode=IMMEDIATE"}
             - {name: CATALOG_WAREHOUSE, value: "s3://gnip-lakehouse/warehouse"}
             - {name: CATALOG_IO__IMPL, value: org.apache.iceberg.aws.s3.S3FileIO}
             - {name: CATALOG_S3_ENDPOINT, value: "http://minio:9000"}

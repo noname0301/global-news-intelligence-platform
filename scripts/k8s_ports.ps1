@@ -5,6 +5,7 @@ ports as Docker Compose, so the producer, the browser and the e2e checks use the
   Kafka 127.0.0.1:9092 (host producer)   Superset http://127.0.0.1:8088   ClickHouse http://127.0.0.1:8123/play
   MinIO console http://127.0.0.1:9001     Iceberg REST http://127.0.0.1:8181
   Spark UIs: Bronze :4041, Silver :4042, Gold :4043
+  Grafana http://127.0.0.1:3000, Prometheus http://127.0.0.1:9090 (when monitoring is installed)
 
 Each forward runs as a hidden kubectl process; their PIDs are kept in state/k8s_port_forwards.json.
 Re-running the script first stops the previous forwards (a forward dies when its pod restarts).
@@ -32,6 +33,9 @@ $forwards = [ordered]@{
     'ui-bronze'  = @('deploy/spark-bronze', '4041:4040')
     'ui-silver'  = @('deploy/spark-silver', '4042:4040')
     'ui-gold'    = @('deploy/spark-gold', '4043:4040')
+    # monitoring (scripts/k8s_monitoring.ps1); "namespace:target"
+    grafana      = @('monitoring:svc/kps-grafana', '3000:80')
+    prometheus   = @('monitoring:svc/kps-prometheus', '9090:9090')
 }
 
 function Stop-Forwards([string[]]$names) {
@@ -56,7 +60,10 @@ if (Test-Path $stateFile) { (Get-Content $stateFile -Raw | ConvertFrom-Json).PSO
 foreach ($name in $forwards.Keys) {
     if ($Only.Count -and $Only -notcontains $name) { continue }
     $target, $ports = $forwards[$name]
-    $p = Start-Process kubectl -ArgumentList @('--context', 'gnip', '-n', $ns, 'port-forward', '--address', '127.0.0.1', $target, $ports) `
+    $targetNs = $ns
+    if ($target -match '^([a-z0-9-]+):(.+)$') { $targetNs, $target = $Matches[1], $Matches[2] }
+    if ($targetNs -ne $ns -and -not (& kubectl --context gnip get namespace $targetNs --ignore-not-found -o name)) { continue }   # not installed
+    $p = Start-Process kubectl -ArgumentList @('--context', 'gnip', '-n', $targetNs, 'port-forward', '--address', '127.0.0.1', $target, $ports) `
         -WindowStyle Hidden -PassThru
     $state[$name] = $p.Id
     Write-Host ("{0,-11} 127.0.0.1:{1}  -> {2}" -f $name, ($ports -split ':')[0], $target)
