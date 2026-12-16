@@ -64,7 +64,7 @@ Write-Step '2. Images'
 $inCluster = & minikube -p $profileName image ls
 $images = @('gnip/spark:3.5.9-iceberg1.10.1', 'gnip/superset:6.1.0', 'confluentinc/cp-kafka:8.4.1',
             'pgsty/silo:RELEASE.2026-10-26T00-00-00Z', 'pgsty/mc:RELEASE.2026-10-26T00-00-00Z',
-            'apache/iceberg-rest-fixture:1.10.1', 'clickhouse/clickhouse-server:26.8.55.16',
+            'apache/polaris:1.9.1', 'apache/polaris-admin-tool:1.9.1', 'clickhouse/clickhouse-server:26.8.55.16',
             'postgres:17.12-alpine', 'busybox:1.37', 'python:3.12.12-slim')
 foreach ($img in $images) {
     if ($inCluster -match [regex]::Escape($img)) {
@@ -100,7 +100,7 @@ if (-not $SkipBuild) {
 
 Write-Step '3. Apply deployment/k8s (Kustomize)'
 Invoke-Native 'namespace' { kubectl --context $profileName apply -f deployment/k8s/namespace.yaml | Out-Null }
-kc delete job minio-init clickhouse-init kafka-topics spark-ref-seed --ignore-not-found | Out-Null
+kc delete job minio-init clickhouse-init kafka-topics polaris-bootstrap polaris-setup spark-ref-seed --ignore-not-found | Out-Null
 $rendered = & kubectl kustomize --load-restrictor LoadRestrictionsNone deployment/k8s
 if ($LASTEXITCODE -ne 0) { throw 'kustomize render failed' }
 $rendered | & kubectl --context $profileName apply -f -
@@ -110,11 +110,11 @@ if (-not $SkipBuild) {
     kc rollout restart deployment/spark-bronze deployment/spark-silver deployment/spark-gold | Out-Null
 }
 
-Write-Step '4. Wait: storage, catalog, ClickHouse and their init jobs'
-foreach ($r in 'statefulset/kafka', 'statefulset/minio', 'statefulset/clickhouse', 'statefulset/superset-db', 'deployment/iceberg-rest') {
+Write-Step '4. Wait: storage, the Polaris catalog, ClickHouse and their init jobs'
+foreach ($r in 'statefulset/kafka', 'statefulset/minio', 'statefulset/clickhouse', 'statefulset/superset-db', 'statefulset/polaris-db', 'deployment/polaris') {
     Invoke-Native "rollout $r" { kc rollout status $r --timeout "${TimeoutSec}s" }
 }
-foreach ($j in 'minio-init', 'clickhouse-init') {
+foreach ($j in 'minio-init', 'clickhouse-init', 'polaris-bootstrap', 'polaris-setup') {
     Invoke-Native "job $j" { kc wait --for=condition=complete "job/$j" --timeout "${TimeoutSec}s" }
 }
 

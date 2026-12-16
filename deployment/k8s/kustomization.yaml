@@ -23,7 +23,7 @@ resources:
   - kafka.yaml
   - ingestion.yaml
   - minio.yaml
-  - iceberg-rest.yaml
+  - polaris.yaml
   - clickhouse.yaml
   - superset.yaml
   - spark.yaml
@@ -32,6 +32,15 @@ configMapGenerator:
   - name: spark-conf
     files:
       - spark/spark-defaults.conf
+  - name: catalog-tools   # fixed name: the batch-job template and test pods refer to it
+    files:
+      - catalog-tools/spark-conf.sh
+      - catalog-tools/wait-catalog.sh
+    options:
+      disableNameSuffixHash: true
+  - name: polaris-setup
+    files:
+      - polaris/polaris_setup.py
   - name: minio-init
     files:
       - ../../storage/minio/init-buckets.sh

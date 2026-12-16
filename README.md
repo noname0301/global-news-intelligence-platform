@@ -83,6 +83,7 @@ powershell -ExecutionPolicy Bypass -File scripts\k8s_job.ps1 a1        # also: a
 ```
 
 - **Same addresses as Compose** through `scripts/k8s_ports.ps1` (port-forwards; they stop after a connection error or a pod restart, so re-run it when a page stops loading): Superset http://127.0.0.1:8088, ClickHouse http://127.0.0.1:8123/play, MinIO console http://127.0.0.1:9001, Spark UIs :4041–4043.
+- **Catalog: Apache Polaris** on PostgreSQL (Docker Compose keeps the Iceberg reference server for development). Its root credentials are generated into `.env` (`POLARIS_ROOT_CLIENT_ID` / `_SECRET`); every Spark pod gets them through an init container. Reprocessing demo: `powershell -ExecutionPolicy Bypass -File scripts\k8s_replay.ps1` (Gold again from the start of Silver into `lakehouse.gold_v2`, compared with the live Gold; `-Clean` removes it).
 - **Spark runs natively on Kubernetes:** each streaming job is a Deployment whose pod is the Spark driver; the driver creates its executor pods (`bronze-exec-1`, …) through the Kubernetes API. The code is baked into `gnip/spark-app:dev` ([deployment/docker/spark-app/Dockerfile](deployment/docker/spark-app/Dockerfile)), rebuilt by `k8s_up.ps1`.
 - **Config files are not copied:** Kustomize generates the ConfigMaps from the repository's files (`spark-defaults.conf` for Kubernetes, ClickHouse schema, Superset bundle) and the Secret from `.env`.
 - **State:** Kafka, MinIO, ClickHouse, the catalog and Superset's database use PersistentVolumeClaims; checkpoints are on MinIO.

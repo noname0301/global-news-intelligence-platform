@@ -197,8 +197,9 @@ def start_update_query(name: str, df: DataFrame, table: str, keys: list[str], pa
 def start_event_date_queries(spark: SparkSession, stream, args: argparse.Namespace,
                              serving: ClickHouseConfig | None) -> list[StreamingQuery]:
     """G3 (MERGE by event date) and G4 (one query per watermark length)."""
-    log_table, table, top_table = (f"{NAMESPACE}.daily_by_event_date_log", f"{NAMESPACE}.daily_by_event_date",
-                                   f"{NAMESPACE}.top_countries_daily")
+    ns = args.namespace
+    log_table, table, top_table = (f"{ns}.daily_by_event_date_log", f"{ns}.daily_by_event_date",
+                                   f"{ns}.top_countries_daily")
     by_month = [F.months("event_date")]   # event dates span years (late reports): monthly partitions
     sample = daily_partials(spark.table(SILVER_EVENTS).limit(0))   # schemas only
     ensure_table(spark, log_table, sample, by_month)
@@ -208,7 +209,7 @@ def start_event_date_queries(spark: SparkSession, stream, args: argparse.Namespa
                              DailyByEventDateSink(log_table, table, top_table, serving), args)]
     for days in WATERMARKS_DAYS:
         queries.append(start_query(f"gold_daily_wm_{days}d", daily_by_event_date_wm(stream(SILVER_EVENTS), days),
-                                   f"{NAMESPACE}.daily_by_event_date_wm", by_month, args, spark, serving))
+                                   f"{ns}.daily_by_event_date_wm", by_month, args, spark, serving))
     return queries
 
 
@@ -216,13 +217,19 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_streaming_args(ap)
     ap.add_argument("--no-serving", action="store_true", help="write Gold to Iceberg only")
+    # Reprocessing (Kappa rule 4): run Gold again from the start of Silver into NEW tables, with its own
+    # checkpoints (--checkpoint-root), next to the live Gold; then compare and switch. Only the live
+    # namespace may feed ClickHouse, so another namespace requires --no-serving.
+    ap.add_argument("--namespace", default=NAMESPACE, help=f"Iceberg namespace of the Gold tables (default {NAMESPACE})")
     args = ap.parse_args(argv)
+    if args.namespace != NAMESPACE and not args.no_serving:
+        ap.error(f"--namespace {args.namespace} needs --no-serving: ClickHouse serves the live Gold ({NAMESPACE}) only")
     setup_logging()
 
     spark = SparkSession.builder.appName("gnip-gold").getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
     spark.streams.addListener(ProgressLogger())
-    spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {NAMESPACE}")
+    spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {args.namespace}")
     wait_for_tables(spark, [SILVER_EVENTS, SILVER_QUARANTINE], producer="spark-silver")
 
     serving = None if args.no_serving else ClickHouseConfig.from_env()
@@ -244,17 +251,17 @@ def main(argv: list[str] | None = None) -> int:
     queries = [
         # Update mode (open windows visible, upserted by MERGE): G1 per 15 minutes, G5 country pairs per day
         start_update_query("gold_events_15m", events_15m(stream(SILVER_EVENTS)),
-                           f"{NAMESPACE}.events_15m", ["window_start", "country_iso3"],
+                           f"{args.namespace}.events_15m", ["window_start", "country_iso3"],
                            [F.days("window_start")], args, spark, serving),
         start_update_query("gold_dyads_daily", dyads_daily(stream(SILVER_EVENTS)),
-                           f"{NAMESPACE}.dyads_daily", ["window_start", "actor1_iso3", "actor2_iso3"],
+                           f"{args.namespace}.dyads_daily", ["window_start", "actor1_iso3", "actor2_iso3"],
                            [F.months("window_start")], args, spark, serving),
         # Append mode (a window is written once, when it closes)
         start_query("gold_events_hourly_sliding", events_hourly_sliding(stream(SILVER_EVENTS)),
-                    f"{NAMESPACE}.events_hourly_sliding", [F.days("window_start")], args, spark, serving),
+                    f"{args.namespace}.events_hourly_sliding", [F.days("window_start")], args, spark, serving),
         start_query("gold_data_quality_15m",
                     data_quality_15m(stream(SILVER_EVENTS), stream(SILVER_QUARANTINE)),
-                    f"{NAMESPACE}.data_quality_15m", [F.days("window_start")], args, spark, serving),
+                    f"{args.namespace}.data_quality_15m", [F.days("window_start")], args, spark, serving),
         *start_event_date_queries(spark, stream, args, serving),
     ]
     log.info("started %d queries (%s)", len(queries), trigger_description(args))

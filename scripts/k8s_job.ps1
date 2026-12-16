@@ -5,6 +5,12 @@ equivalent of `docker compose run --rm spark-analytics a1|a2` and `spark-serving
   powershell -ExecutionPolicy Bypass -File scripts\k8s_job.ps1 a1               # A1 join / pivot / plan study
   powershell -ExecutionPolicy Bypass -File scripts\k8s_job.ps1 a2               # A2 MLlib conflict classifier
   powershell -ExecutionPolicy Bypass -File scripts\k8s_job.ps1 serving-reload   # copy Gold Iceberg -> ClickHouse
+  powershell -ExecutionPolicy Bypass -File scripts\k8s_job.ps1 gold-replay      # reprocessing (Kappa rule 4)
+
+gold-replay runs the Gold job again from the START of Silver, with its own checkpoints
+(checkpoints-replay/), into NEW tables (lakehouse.gold_v2), without ClickHouse, and exits when it has
+caught up (--available-now). The live Gold keeps running: compare the two, then switch. Run it
+again after dropping lakehouse.gold_v2 and the replay checkpoints (see docs/demo.md).
 
 A1 and A2 pause the streaming jobs while they run (scale to 0, then back to 1), as with Compose: clean
 timings, and their memory is free for the analytics executors. Nothing is lost: Kafka keeps the data
@@ -12,7 +18,7 @@ and the streaming jobs resume from their checkpoints. -KeepStreaming leaves them
 The Job is created from deployment/k8s/jobs/spark-batch-job.yaml; its driver log is printed.
 #>
 param(
-    [Parameter(Mandatory)][ValidateSet('a1', 'a2', 'serving-reload')][string]$Job,
+    [Parameter(Mandatory)][ValidateSet('a1', 'a2', 'serving-reload', 'gold-replay')][string]$Job,
     [switch]$KeepStreaming,
     [int]$TimeoutSec = 3600
 )
@@ -21,11 +27,15 @@ Set-Location (Split-Path -Parent $PSScriptRoot)
 $ctx = @('--context', 'gnip', '-n', 'gnip')
 $streaming = @('deployment/spark-bronze', 'deployment/spark-silver', 'deployment/spark-gold')
 
-# job -> program, executors, cores per executor, heap per executor, pause streaming?
+# job -> program, executors, cores per executor, heap and overhead per executor, driver memory limit,
+# pause streaming? (Gold needs more outside the heap and in its driver: report lesson 10)
 $spec = @{
-    'a1'             = @{ app = @('/opt/app/analytics/run.py', 'a1'); n = 2; cores = 2; mem = '2g'; pause = $true }
-    'a2'             = @{ app = @('/opt/app/analytics/run.py', 'a2'); n = 2; cores = 2; mem = '2g'; pause = $true }
-    'serving-reload' = @{ app = @('/opt/app/streaming/jobs/serving_reload.py'); n = 1; cores = 1; mem = '1g'; pause = $false }
+    'a1'             = @{ app = @('/opt/app/analytics/run.py', 'a1'); n = 2; cores = 2; mem = '2g'; overhead = '768m'; driver = '2560Mi'; pause = $true }
+    'a2'             = @{ app = @('/opt/app/analytics/run.py', 'a2'); n = 2; cores = 2; mem = '2g'; overhead = '768m'; driver = '2560Mi'; pause = $true }
+    'serving-reload' = @{ app = @('/opt/app/streaming/jobs/serving_reload.py'); n = 1; cores = 1; mem = '1g'; overhead = '768m'; driver = '2560Mi'; pause = $false }
+    'gold-replay'    = @{ app = @('/opt/app/streaming/gold_pipeline.py', '--namespace', 'lakehouse.gold_v2', '--no-serving',
+                                  '--available-now', '--checkpoint-root', 's3a://gnip-lakehouse/checkpoints-replay')
+                          n = 1; cores = 2; mem = '1g'; overhead = '1536m'; driver = '3Gi'; pause = $false }
 }[$Job]
 $name = "spark-$Job"
 
@@ -39,7 +49,7 @@ $appArgs = ($spec.app | ForEach-Object { "            - $_" }) -join "`n"
 $manifest = (Get-Content deployment/k8s/jobs/spark-batch-job.yaml -Raw).
     Replace('__APP_ARGS__', $appArgs).Replace('__NAME__', $name).Replace('__SPARK_CONF__', $sparkConf).
     Replace('__EXECUTORS__', [string]$spec.n).Replace('__EXECUTOR_CORES__', [string]$spec.cores).
-    Replace('__EXECUTOR_MEMORY__', $spec.mem)
+    Replace('__EXECUTOR_MEMORY__', $spec.mem).Replace('__EXECUTOR_OVERHEAD__', $spec.overhead).Replace('__DRIVER_LIMIT__', $spec.driver)
 
 $pause = $spec.pause -and -not $KeepStreaming
 if ($pause) {

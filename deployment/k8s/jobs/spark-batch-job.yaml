@@ -23,9 +23,28 @@ spec:
       enableServiceLinks: false
       restartPolicy: Never
       initContainers:
+        - name: spark-conf        # spark-defaults.conf + the Polaris credential (catalog-tools/spark-conf.sh)
+          image: busybox:1.37
+          command: ["sh", "/tools/spark-conf.sh"]
+          env:
+            - name: POLARIS_ROOT_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_ID}}
+            - name: POLARIS_ROOT_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_SECRET}}
+          volumeMounts:
+            - {name: spark-conf-template, mountPath: /conf-template}
+            - {name: spark-conf, mountPath: /conf}
+            - {name: catalog-tools, mountPath: /tools}
         - name: wait-catalog
           image: busybox:1.37
-          command: ["sh", "-c", "until wget -qO- http://iceberg-rest:8181/v1/config >/dev/null 2>&1; do echo waiting for the catalog; sleep 3; done"]
+          command: ["sh", "/tools/wait-catalog.sh"]
+          env:
+            - name: POLARIS_ROOT_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_ID}}
+            - name: POLARIS_ROOT_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_SECRET}}
+          volumeMounts:
+            - {name: catalog-tools, mountPath: /tools}
       containers:
         - name: driver
           image: gnip/spark-app:dev
@@ -46,6 +65,8 @@ spec:
             - spark.kubernetes.executor.request.cores=1
             - --conf
             - spark.executor.memory=__EXECUTOR_MEMORY__
+            - --conf
+            - spark.executor.memoryOverhead=__EXECUTOR_OVERHEAD__
 __APP_ARGS__
           env:
             - name: POD_IP
@@ -68,9 +89,13 @@ __APP_ARGS__
               valueFrom: {secretKeyRef: {name: gnip-secrets, key: CLICKHOUSE_WRITER_PASSWORD}}
           resources:
             requests: {cpu: 500m, memory: 1536Mi}
-            limits: {memory: 2560Mi}
+            limits: {memory: __DRIVER_LIMIT__}
           volumeMounts:
             - {name: spark-conf, mountPath: /opt/spark/conf/spark-defaults.conf, subPath: spark-defaults.conf}
       volumes:
-        - name: spark-conf
+        - name: spark-conf-template
           configMap: {name: __SPARK_CONF__}
+        - name: spark-conf
+          emptyDir: {}
+        - name: catalog-tools
+          configMap: {name: catalog-tools}

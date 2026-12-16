@@ -104,7 +104,7 @@ Iceberg tables live in **MinIO** as **Parquet** files, registered in an **Iceber
 | Object storage | MinIO (S3 API) | Data files, metadata and checkpoints |
 | Table format | Apache Iceberg 1.10.1 | ACID commits, snapshots, schema evolution, `MERGE` |
 | File format | Apache Parquet (zstd) | Columnar storage |
-| Catalog | Iceberg REST catalog (Apache Iceberg's reference server, JDBC on SQLite) | Table metadata. Kept after evaluating Apache Polaris; its limits are in section 14 |
+| Catalog | Apache Polaris 1.9.1 (Iceberg REST catalog) with PostgreSQL; Docker Compose uses Apache Iceberg's reference server | Table metadata and atomic commits (lesson 12) |
 | Serving | ClickHouse 26.8 | Fast analytical queries for the dashboard (accepted by the instructor as the database component) |
 | Visualization | Apache Superset 6.1 | Dashboard defined in code |
 | Packaging and deployment | Docker; Kubernetes 1.37 on Minikube, manifests with Kustomize (Docker Compose for development) | All services (section 11) |
@@ -379,12 +379,14 @@ The whole platform runs on a single-node Kubernetes cluster (Minikube 1.37, Dock
 | Component | Kubernetes object | State |
 |---|---|---|
 | Kafka, MinIO, ClickHouse, Superset's Postgres | StatefulSet, one replica each | PersistentVolumeClaim |
-| Iceberg REST catalog | Deployment (`Recreate`, one replica: one SQLite file) | PersistentVolumeClaim |
+| Apache Polaris (Iceberg REST catalog) and its PostgreSQL | Deployment; StatefulSet | PostgreSQL volume |
+| Polaris bootstrap (realm, root principal) and setup (catalog on MinIO) | Jobs, idempotent | — |
 | Bronze, Silver, Gold streaming jobs | Deployment per job (`Recreate`: two drivers must never write one checkpoint) | Checkpoints on MinIO |
 | Superset | Deployment | Metadata in Postgres |
 | Bucket and service account, ClickHouse schema, Kafka topics, reference tables | Jobs, re-run on every deploy (all idempotent) | — |
 | Producer, A1, A2, serving reload | Jobs created on demand ([k8s_publish.ps1](../scripts/k8s_publish.ps1), [k8s_job.ps1](../scripts/k8s_job.ps1)) | Producer ledger on a volume |
 
+- **Catalog credentials:** Spark authenticates to Polaris with OAuth client credentials. An init container writes each pod's `spark-defaults.conf` from the ConfigMap template plus the credential from the Secret, so the credential is in no ConfigMap and on no command line.
 - **Configuration without copies:** Kustomize generates the ConfigMaps from the repository's files (Spark defaults for Kubernetes, ClickHouse schema, Superset bundle) and the Secret from `.env`. A ConfigMap's name carries a hash of its content, so a changed configuration file rolls the pods that use it.
 - **Spark on Kubernetes:** each streaming job's pod is its Spark driver (client mode); the driver asks the Kubernetes API for its executor pods (a service account with a Role limited to pods, services and config maps). Executor pods are owned by the driver pod and disappear with it. The code is baked into an application image, because executors run the pandas UDFs too.
 - **Start order by init containers:** Bronze waits for the Kafka topic and the catalog; Silver for the reference tables and `bronze.events`; Gold for the Silver tables and the ClickHouse schema; Superset for its database and the ClickHouse views. A fresh deploy therefore starts in the right order without restarts.
@@ -425,6 +427,7 @@ Kubernetes exposed problems that Docker Compose hid. All are fixed:
 - **Memory limits:** executors and drivers killed for running out of memory, and Kafka thrashing at its limit (lesson 10).
 - **A row cap that dropped data** silently (lesson 11).
 - **Silent stalls and failed commits:** Gold's queries sharing one ClickHouse session stalled for two hours, and the SQLite catalog failed concurrent commits, once leaving a checkpoint pointing at a snapshot that never became part of its table (lesson 12).
+- **The catalog:** the Iceberg reference server (one SQLite file) failed concurrent commits; replaced by Apache Polaris on PostgreSQL (lesson 12).
 - **A reset that did not reset:** Minikube's storage provisioner reuses a folder per volume-claim name and did not delete it, so re-created volumes got the old Kafka log back. The reset now deletes the old volumes and their folders.
 
 ---
@@ -501,7 +504,7 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 2. Last: backfill about 16 months of data (30 GB) through the Kubernetes pipeline, watched in Grafana; update this report's numbers.
 
 **Known limitations:**
-- **Catalog:** the Iceberg REST reference server is a test server: metadata in one SQLite file (one writer at a time; commits wait for each other rather than fail since the fixes in lesson 12), one replica, no authentication. Apache Polaris on PostgreSQL is the remedy if commit problems return during the backfill; the catalog volume is backed up before it.
+- **Catalog:** one Polaris replica and one PostgreSQL. Spark authenticates as the root principal; a least-privilege principal (only `CATALOG_MANAGE_CONTENT` on the `gnip` catalog) is not set up. Docker Compose, the development loop, still uses the SQLite reference server.
 - **No alerting:** monitoring shows problems but notifies nobody (section 12).
 - **One node:** a single Kafka broker with replication factor 1, one replica of every service; a node failure stops everything (the data survives on its volumes). A production cluster would use three brokers and several nodes.
 - **Access through port-forwards** to the UIs, which stop after a connection error.
@@ -804,7 +807,7 @@ The costs:
 *Category: Monitoring & Debugging / Fault Tolerance*
 
 #### Problem Description
-- **Context:** Gold runs 7 streaming queries in parallel threads in one driver. All layers commit to one catalog.
+- **Context:** Gold runs 7 streaming queries in parallel threads in one driver. All layers commit to one catalog, at first Apache Iceberg's reference server with its metadata in one SQLite file.
 - **Challenges:**
   - **Gold's micro-batches stalled for two hours.** The pod was running, with no restart and no error in its status.
   - **The catalog failed concurrent commits**, first with `SQLITE_BUSY`, then, after a redeploy restarted every driver at once, with `SQLITE_BUSY_SNAPSHOT`. One failed commit left Silver's checkpoint pointing at a Bronze snapshot that never became part of the table, and the query could not resume.
@@ -816,11 +819,13 @@ The costs:
 
 #### Final Solution
 - **ClickHouse:** the 7 queries shared one client and therefore one ClickHouse session, and ClickHouse runs one query per session at a time. Each driver thread now has its own client without a session, with a request timeout, so a stuck request fails and is retried. It was a hidden bug in Docker Compose too.
-- **Catalog:** SQLite in WAL mode with a 30-second busy timeout and `transaction_mode=IMMEDIATE`, so a transaction takes the write lock when it starts and waits, instead of failing when another connection writes first. The catalog was kept, with Polaris as the remedy if commit problems return.
+- **Catalog, first attempt:** SQLite in WAL mode with a 30-second busy timeout and `transaction_mode=IMMEDIATE`, so a transaction takes the write lock when it starts and waits. Steady streaming then ran without errors, but a reprocessing run, which creates 8 tables and commits from 7 queries at once, still failed twice.
+- **Catalog, final:** Apache Polaris on PostgreSQL. The load that broke SQLite (8 threads creating tables and committing in parallel, 120 commits) ran with 0 errors, and the reprocessing run finished in 36 seconds next to the live pipeline.
 - **Detection:** a heartbeat metric, the wall-clock time of each query's last progress event, which Spark reports on every trigger, also when idle. A stuck micro-batch is a rising line on the dashboard (section 12).
 - **Verified:** the Kubernetes end-to-end test kills Kafka, every driver and executors, including while a re-send is processed: 51/51 checks, 0 catalog errors.
 
 #### Key Takeaways
 - Concurrency bugs hide in shared clients, sessions and embedded databases at the edges of a pipeline, not in the Spark code.
+- A single-file embedded database is not a catalog for concurrent writers: tuning it made the failures rarer, not gone. Use a catalog built on a transactional database.
 - Monitor *progress*, not only *liveness*. A pod can be running and doing nothing.
 - A failure test is only valid from a truly empty state: the "reset" itself had kept old data (section 11.4) until the test caught it.

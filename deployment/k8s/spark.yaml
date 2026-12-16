@@ -5,7 +5,8 @@
 # image, sizes, S3 secret). Executor pods are owned by the driver pod, so they disappear with it.
 #   - replicas 1 + Recreate: two drivers must never write the same checkpoint
 #   - restarts: Kubernetes restarts a failed driver; the job resumes from its checkpoint on MinIO
-#   - init containers wait for what each job reads, so the start order is deterministic
+#   - init containers write spark-defaults.conf with the Polaris credential, then wait for what each
+#     job reads (through Polaris's API), so the start order is deterministic
 # The batch jobs (ref seed, analytics, serving reload) run as Jobs with the same driver settings.
 apiVersion: v1
 kind: ServiceAccount
@@ -52,12 +53,31 @@ spec:
       serviceAccountName: spark
       enableServiceLinks: false
       initContainers:
+        - name: spark-conf        # spark-defaults.conf + the Polaris credential (catalog-tools/spark-conf.sh)
+          image: busybox:1.37
+          command: ["sh", "/tools/spark-conf.sh"]
+          env:
+            - name: POLARIS_ROOT_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_ID}}
+            - name: POLARIS_ROOT_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_SECRET}}
+          volumeMounts:
+            - {name: spark-conf-template, mountPath: /conf-template}
+            - {name: spark-conf, mountPath: /conf}
+            - {name: catalog-tools, mountPath: /tools}
         - name: wait-topic
           image: confluentinc/cp-kafka:8.4.1
           command: ["bash", "-c", "until kafka-topics --bootstrap-server kafka:29092 --describe --topic gdelt.events.raw >/dev/null 2>&1; do echo 'waiting for topic gdelt.events.raw (python -m ingestion.topics create)'; sleep 5; done"]
         - name: wait-catalog
           image: busybox:1.37
-          command: ["sh", "-c", "until wget -qO- http://iceberg-rest:8181/v1/config >/dev/null 2>&1; do echo waiting for the catalog; sleep 3; done"]
+          command: ["sh", "/tools/wait-catalog.sh"]
+          env:
+            - name: POLARIS_ROOT_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_ID}}
+            - name: POLARIS_ROOT_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_SECRET}}
+          volumeMounts:
+            - {name: catalog-tools, mountPath: /tools}
       containers:
         - name: driver
           image: gnip/spark-app:dev
@@ -98,8 +118,12 @@ spec:
           volumeMounts:
             - {name: spark-conf, mountPath: /opt/spark/conf/spark-defaults.conf, subPath: spark-defaults.conf}
       volumes:
-        - name: spark-conf
+        - name: spark-conf-template   # first: scripts read volumes[0] for the ConfigMap's hashed name
           configMap: {name: spark-conf}
+        - name: spark-conf
+          emptyDir: {}
+        - name: catalog-tools
+          configMap: {name: catalog-tools}
 ---
 # ------------------------------------------------------------------ Silver: bronze -> silver (+ quarantine)
 apiVersion: apps/v1
@@ -118,13 +142,39 @@ spec:
       serviceAccountName: spark
       enableServiceLinks: false
       initContainers:
+        - name: spark-conf        # spark-defaults.conf + the Polaris credential (catalog-tools/spark-conf.sh)
+          image: busybox:1.37
+          command: ["sh", "/tools/spark-conf.sh"]
+          env:
+            - name: POLARIS_ROOT_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_ID}}
+            - name: POLARIS_ROOT_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_SECRET}}
+          volumeMounts:
+            - {name: spark-conf-template, mountPath: /conf-template}
+            - {name: spark-conf, mountPath: /conf}
+            - {name: catalog-tools, mountPath: /tools}
         # Silver joins the lookups: wait until spark-ref-seed has written them
         - name: wait-ref-tables
           image: busybox:1.37
-          command: ["sh", "-c", "until wget -qO- http://iceberg-rest:8181/v1/namespaces/ref/tables/cameo_event_codes >/dev/null 2>&1; do echo waiting for the ref tables; sleep 5; done"]
+          command: ["sh", "/tools/wait-catalog.sh", "ref.cameo_event_codes"]
+          env:
+            - name: POLARIS_ROOT_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_ID}}
+            - name: POLARIS_ROOT_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_SECRET}}
+          volumeMounts:
+            - {name: catalog-tools, mountPath: /tools}
         - name: wait-bronze
           image: busybox:1.37
-          command: ["sh", "-c", "until wget -qO- http://iceberg-rest:8181/v1/namespaces/bronze/tables/events >/dev/null 2>&1; do echo waiting for bronze.events; sleep 5; done"]
+          command: ["sh", "/tools/wait-catalog.sh", "bronze.events"]
+          env:
+            - name: POLARIS_ROOT_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_ID}}
+            - name: POLARIS_ROOT_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_SECRET}}
+          volumeMounts:
+            - {name: catalog-tools, mountPath: /tools}
       containers:
         - name: driver
           image: gnip/spark-app:dev
@@ -173,8 +223,12 @@ spec:
           volumeMounts:
             - {name: spark-conf, mountPath: /opt/spark/conf/spark-defaults.conf, subPath: spark-defaults.conf}
       volumes:
-        - name: spark-conf
+        - name: spark-conf-template   # first: scripts read volumes[0] for the ConfigMap's hashed name
           configMap: {name: spark-conf}
+        - name: spark-conf
+          emptyDir: {}
+        - name: catalog-tools
+          configMap: {name: catalog-tools}
 ---
 # ------------------------------------------------------------------ Gold: silver -> gold + ClickHouse
 apiVersion: apps/v1
@@ -193,9 +247,28 @@ spec:
       serviceAccountName: spark
       enableServiceLinks: false
       initContainers:
+        - name: spark-conf        # spark-defaults.conf + the Polaris credential (catalog-tools/spark-conf.sh)
+          image: busybox:1.37
+          command: ["sh", "/tools/spark-conf.sh"]
+          env:
+            - name: POLARIS_ROOT_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_ID}}
+            - name: POLARIS_ROOT_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_SECRET}}
+          volumeMounts:
+            - {name: spark-conf-template, mountPath: /conf-template}
+            - {name: spark-conf, mountPath: /conf}
+            - {name: catalog-tools, mountPath: /tools}
         - name: wait-silver
           image: busybox:1.37
-          command: ["sh", "-c", "until wget -qO- http://iceberg-rest:8181/v1/namespaces/silver/tables/events >/dev/null 2>&1 && wget -qO- http://iceberg-rest:8181/v1/namespaces/silver/tables/events_quarantine >/dev/null 2>&1; do echo waiting for the silver tables; sleep 5; done"]
+          command: ["sh", "/tools/wait-catalog.sh", "silver.events", "silver.events_quarantine"]
+          env:
+            - name: POLARIS_ROOT_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_ID}}
+            - name: POLARIS_ROOT_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_SECRET}}
+          volumeMounts:
+            - {name: catalog-tools, mountPath: /tools}
         # Gold writes the ClickHouse serving copy: wait until clickhouse-init has created the schema
         - name: wait-clickhouse-schema
           image: busybox:1.37
@@ -263,8 +336,12 @@ spec:
           volumeMounts:
             - {name: spark-conf, mountPath: /opt/spark/conf/spark-defaults.conf, subPath: spark-defaults.conf}
       volumes:
-        - name: spark-conf
+        - name: spark-conf-template   # first: scripts read volumes[0] for the ConfigMap's hashed name
           configMap: {name: spark-conf}
+        - name: spark-conf
+          emptyDir: {}
+        - name: catalog-tools
+          configMap: {name: catalog-tools}
 ---
 # ------------------------------------------------------------------ Ref seed (batch): data/lookups -> ref.*
 apiVersion: batch/v1
@@ -281,9 +358,28 @@ spec:
       enableServiceLinks: false
       restartPolicy: OnFailure
       initContainers:
+        - name: spark-conf        # spark-defaults.conf + the Polaris credential (catalog-tools/spark-conf.sh)
+          image: busybox:1.37
+          command: ["sh", "/tools/spark-conf.sh"]
+          env:
+            - name: POLARIS_ROOT_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_ID}}
+            - name: POLARIS_ROOT_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_SECRET}}
+          volumeMounts:
+            - {name: spark-conf-template, mountPath: /conf-template}
+            - {name: spark-conf, mountPath: /conf}
+            - {name: catalog-tools, mountPath: /tools}
         - name: wait-catalog
           image: busybox:1.37
-          command: ["sh", "-c", "until wget -qO- http://iceberg-rest:8181/v1/config >/dev/null 2>&1; do echo waiting for the catalog; sleep 3; done"]
+          command: ["sh", "/tools/wait-catalog.sh"]
+          env:
+            - name: POLARIS_ROOT_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_ID}}
+            - name: POLARIS_ROOT_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_SECRET}}
+          volumeMounts:
+            - {name: catalog-tools, mountPath: /tools}
       containers:
         - name: driver
           image: gnip/spark-app:dev
@@ -318,5 +414,9 @@ spec:
           volumeMounts:
             - {name: spark-conf, mountPath: /opt/spark/conf/spark-defaults.conf, subPath: spark-defaults.conf}
       volumes:
-        - name: spark-conf
+        - name: spark-conf-template   # first: scripts read volumes[0] for the ConfigMap's hashed name
           configMap: {name: spark-conf}
+        - name: spark-conf
+          emptyDir: {}
+        - name: catalog-tools
+          configMap: {name: catalog-tools}

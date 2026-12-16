@@ -3,7 +3,7 @@ Port-forwards from localhost to the GNIP services on Kubernetes (Minikube profil
 ports as Docker Compose, so the producer, the browser and the e2e checks use the same addresses:
 
   Kafka 127.0.0.1:9092 (host producer)   Superset http://127.0.0.1:8088   ClickHouse http://127.0.0.1:8123/play
-  MinIO console http://127.0.0.1:9001     Iceberg REST http://127.0.0.1:8181
+  MinIO console http://127.0.0.1:9001     Polaris (Iceberg REST) http://127.0.0.1:8181
   Spark UIs: Bronze :4041, Silver :4042, Gold :4043
   Grafana http://127.0.0.1:3000, Prometheus http://127.0.0.1:9090 (when monitoring is installed)
 
@@ -31,7 +31,7 @@ $forwards = [ordered]@{
     superset     = @('svc/superset', '8088:8088')
     clickhouse   = @('svc/clickhouse', '8123:8123')
     minio        = @('svc/minio', '9001:9001')
-    iceberg      = @('svc/iceberg-rest', '8181:8181')
+    polaris      = @('svc/polaris', '8181:8181')   # Iceberg REST + management API (OAuth)
     'ui-bronze'  = @('deploy/spark-bronze', '4041:4040')
     'ui-silver'  = @('deploy/spark-silver', '4042:4040')
     'ui-gold'    = @('deploy/spark-gold', '4043:4040')
@@ -87,7 +87,7 @@ foreach ($name in $forwards.Keys) {
 # request each web UI once, and restart a forward that does not answer (twice at most).
 $health = @{ superset = 'http://127.0.0.1:8088/health'; grafana = 'http://127.0.0.1:3000/api/health'
              prometheus = 'http://127.0.0.1:9090/-/ready'; clickhouse = 'http://127.0.0.1:8123/ping'
-             minio = 'http://127.0.0.1:9001/'; iceberg = 'http://127.0.0.1:8181/v1/config' }
+             minio = 'http://127.0.0.1:9001/' }   # polaris: an API without a page, not checked
 if (-not $NoHealthCheck) {
     foreach ($name in @($health.Keys)) {
         if (-not $state.ContainsKey($name) -or ($Only.Count -and $Only -notcontains $name)) { continue }

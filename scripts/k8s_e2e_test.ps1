@@ -69,6 +69,14 @@ kind: Pod
 metadata: {name: e2e-sql, namespace: gnip, labels: {app: e2e-sql}}
 spec:
   enableServiceLinks: false
+  initContainers:
+    - name: spark-conf
+      image: busybox:1.37
+      command: ["sh", "/tools/spark-conf.sh"]
+      env:
+        - {name: POLARIS_ROOT_CLIENT_ID, valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_ID}}}
+        - {name: POLARIS_ROOT_CLIENT_SECRET, valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_SECRET}}}
+      volumeMounts: [{name: conf-template, mountPath: /conf-template}, {name: conf, mountPath: /conf}, {name: tools, mountPath: /tools}]
   containers:
     - name: sql
       image: gnip/spark-app:dev
@@ -80,7 +88,7 @@ spec:
         - {name: AWS_REGION, valueFrom: {secretKeyRef: {name: gnip-secrets, key: S3_REGION}}}
       resources: {requests: {memory: 1Gi}, limits: {memory: 4Gi}}
       volumeMounts: [{name: conf, mountPath: /opt/spark/conf/spark-defaults.conf, subPath: spark-defaults.conf}]
-  volumes: [{name: conf, configMap: {name: $conf}}]
+  volumes: [{name: conf-template, configMap: {name: $conf}}, {name: conf, emptyDir: {}}, {name: tools, configMap: {name: catalog-tools}}]
 "@
     $file = Join-Path $env:TEMP 'gnip-e2e-sql.yaml'
     [IO.File]::WriteAllText($file, $spec, (New-Object Text.UTF8Encoding $false))
@@ -198,10 +206,13 @@ Test-Superset $c
 
 Write-Step '10. Catalog and MinIO'
 try {
-    $names = @()
-    foreach ($ns in 'bronze', 'silver', 'gold', 'ref') {
-        $json = & kubectl @kctx exec deploy/iceberg-rest -c iceberg-rest -- curl -s "http://localhost:8181/v1/namespaces/$ns/tables" 2>$null | Out-String
-        $names += @(($json | ConvertFrom-Json).identifiers | ForEach-Object { "$ns.$($_.name)" })
+    # through spark-sql in the client pod: Polaris's API needs an OAuth token, spark-sql has one
+    # (silent spark-sql prints table names only: a marker row before each namespace tells them apart)
+    $show = ('bronze', 'silver', 'gold', 'ref' | ForEach-Object { "SELECT 'NS:$_'; SHOW TABLES IN lakehouse.$_;" }) -join ' '
+    $out = & kubectl @kctx exec e2e-sql -- /opt/spark/bin/spark-sql --master 'local[1]' -S -e $show 2>$null
+    $names = @(); $ns = $null
+    foreach ($line in @($out)) {
+        if ($line -match '^NS:(\w+)$') { $ns = $Matches[1] } elseif ($ns -and $line -match '^(\w+)$') { $names += "$ns.$($Matches[1])" }
     }
     $need = 'bronze.events', 'silver.events', 'silver.events_quarantine', 'gold.events_15m', 'gold.dyads_daily', 'gold.data_quality_15m', 'ref.cameo_event_codes', 'ref.fips_countries'
     $missing = @($need | Where-Object { $names -notcontains $_ })

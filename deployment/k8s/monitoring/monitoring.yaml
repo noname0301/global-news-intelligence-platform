@@ -50,3 +50,18 @@ spec:
     - port: metrics
       path: /metrics
       interval: 30s
+---
+# Polaris (the Iceberg catalog): request rates, latencies and errors, Quarkus endpoint on 8182
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: polaris
+  namespace: monitoring
+spec:
+  namespaceSelector: {matchNames: [gnip]}
+  selector:
+    matchLabels: {app.kubernetes.io/part-of: gnip}
+  endpoints:
+    - port: management
+      path: /q/metrics
+      interval: 30s
