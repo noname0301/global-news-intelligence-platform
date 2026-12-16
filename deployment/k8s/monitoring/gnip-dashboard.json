@@ -6,40 +6,55 @@
   ],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "30s",
   "time": {
-    "from": "now-6h",
+    "from": "now-3h",
     "to": "now"
   },
   "panels": [
     {
       "id": 1,
-      "type": "row",
-      "title": "Streaming pipeline (Bronze, Silver, Gold)",
-      "collapsed": false,
+      "type": "text",
+      "title": "",
       "gridPos": {
         "x": 0,
         "y": 0,
+        "w": 24,
+        "h": 2
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**Green = fine, orange = watch, red = act.** Each row answers one question, top to bottom. Times are wall-clock (when it happened in the cluster), not GDELT time. Hover a panel title for what it measures."
+      }
+    },
+    {
+      "id": 2,
+      "type": "row",
+      "title": "1. Is the pipeline healthy right now?",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 2,
         "w": 24,
         "h": 1
       },
       "panels": []
     },
     {
-      "id": 2,
-      "type": "timeseries",
-      "title": "Rows read per second",
-      "description": "Rows each streaming query reads, from its progress events.",
+      "id": 3,
+      "type": "stat",
+      "title": "Seconds since last progress",
+      "description": "Per streaming job. Spark reports progress on every trigger (about every 10 s), also when idle, so a growing number means a micro-batch is stuck.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
         "x": 0,
-        "y": 1,
-        "w": 8,
-        "h": 8
+        "y": 3,
+        "w": 9,
+        "h": 5
       },
       "targets": [
         {
@@ -47,59 +62,9 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (query) (rate(gnip_streaming_input_rows_total[2m]))",
-          "legendFormat": "{{query}}",
-          "refId": "A"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
-    },
-    {
-      "id": 3,
-      "type": "timeseries",
-      "title": "Seconds since last progress",
-      "description": "Spark reports progress on every trigger, also when idle. A rising line means a stuck micro-batch (red above 600 s).",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 8,
-        "y": 1,
-        "w": 8,
-        "h": 8
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "time() - gnip_streaming_last_event_timestamp_seconds",
-          "legendFormat": "{{query}}",
+          "expr": "max by (job_name) (time() - gnip_streaming_last_event_timestamp_seconds)",
+          "legendFormat": "{{job_name}}",
+          "instant": false,
           "refId": "A"
         }
       ],
@@ -122,34 +87,43 @@
                 "value": 600
               }
             ]
-          }
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi"
-        }
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value_and_name",
+        "orientation": "vertical"
       }
     },
     {
       "id": 4,
-      "type": "timeseries",
-      "title": "Micro-batch duration",
-      "description": "",
+      "type": "stat",
+      "title": "Kafka backlog",
+      "description": "Messages in Kafka that Bronze has not read yet. High during a replay; should return to 0.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 16,
-        "y": 1,
-        "w": 8,
-        "h": 8
+        "x": 9,
+        "y": 3,
+        "w": 3,
+        "h": 5
       },
       "targets": [
         {
@@ -157,50 +131,68 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "gnip_streaming_batch_duration_seconds",
-          "legendFormat": "{{query}}",
+          "expr": "max(gnip_kafka_offsets_behind_latest) or vector(0)",
+          "legendFormat": "",
+          "instant": false,
           "refId": "A"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
+          "unit": "short",
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
                 "color": "green",
                 "value": null
+              },
+              {
+                "color": "orange",
+                "value": 100000
+              },
+              {
+                "color": "red",
+                "value": 1000000
               }
             ]
-          }
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi"
-        }
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "vertical"
       }
     },
     {
       "id": 5,
-      "type": "timeseries",
-      "title": "Kafka backlog (offsets behind, Bronze)",
-      "description": "Messages in Kafka that Bronze has not read yet (largest partition).",
+      "type": "stat",
+      "title": "Restarts (last hour)",
+      "description": "Container restarts of the current GNIP pods within the last hour (a planned Minikube restart counts once per pod).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 0,
-        "y": 9,
-        "w": 8,
-        "h": 8
+        "x": 12,
+        "y": 3,
+        "w": 3,
+        "h": 5
       },
       "targets": [
         {
@@ -208,8 +200,9 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "gnip_kafka_offsets_behind_latest",
-          "legendFormat": "{{query}}",
+          "expr": "sum((max_over_time(kube_pod_container_status_restarts_total{namespace=\"gnip\"}[1h]) - min_over_time(kube_pod_container_status_restarts_total{namespace=\"gnip\"}[1h])) and on (pod) kube_pod_info{namespace=\"gnip\"}) or vector(0)",
+          "legendFormat": "",
+          "instant": false,
           "refId": "A"
         }
       ],
@@ -222,36 +215,53 @@
               {
                 "color": "green",
                 "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 5
               }
             ]
-          }
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi"
-        }
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "vertical"
       }
     },
     {
       "id": 6,
-      "type": "timeseries",
-      "title": "State store rows",
-      "description": "Silver: event IDs remembered for deduplication. Gold: open windows.",
+      "type": "stat",
+      "title": "Out-of-memory kills",
+      "description": "Current pods whose last exit was an out-of-memory kill. Should be 0.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 8,
-        "y": 9,
-        "w": 8,
-        "h": 8
+        "x": 15,
+        "y": 3,
+        "w": 3,
+        "h": 5
       },
       "targets": [
         {
@@ -259,8 +269,9 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "gnip_streaming_state_rows",
-          "legendFormat": "{{query}}",
+          "expr": "count(kube_pod_container_status_last_terminated_reason{namespace=\"gnip\", reason=\"OOMKilled\"} == 1 and on (pod) kube_pod_info{namespace=\"gnip\"}) or vector(0)",
+          "legendFormat": "",
+          "instant": false,
           "refId": "A"
         }
       ],
@@ -273,36 +284,49 @@
               {
                 "color": "green",
                 "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
               }
             ]
-          }
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi"
-        }
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "vertical"
       }
     },
     {
       "id": 7,
-      "type": "timeseries",
-      "title": "Rows dropped by the watermark (per 15 min)",
-      "description": "Late rows a windowed query ignored. Expected for G4 (event-date watermarks); elsewhere a warning sign (e.g. a split Silver snapshot).",
+      "type": "stat",
+      "title": "Late rows dropped (last hour)",
+      "description": "Rows a windowed query ignored as late. Excludes G4, which drops late reports by design (the late-data comparison). Anything above 0 elsewhere is a warning (see report lesson 11).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 16,
-        "y": 9,
-        "w": 8,
-        "h": 8
+        "x": 18,
+        "y": 3,
+        "w": 3,
+        "h": 5
       },
       "targets": [
         {
@@ -310,8 +334,9 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (query) (increase(gnip_streaming_dropped_by_watermark_total[15m]))",
-          "legendFormat": "{{query}}",
+          "expr": "round(sum(increase(gnip_streaming_dropped_by_watermark_total{query!~\"gold_daily_wm_.*\"}[1h]))) or vector(0)",
+          "legendFormat": "",
+          "instant": false,
           "refId": "A"
         }
       ],
@@ -324,36 +349,49 @@
               {
                 "color": "green",
                 "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
               }
             ]
-          }
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi"
-        }
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "vertical"
       }
     },
     {
       "id": 8,
-      "type": "timeseries",
-      "title": "Watermark per query (GDELT time)",
-      "description": "How far each windowed query has got in GDELT time. Gold behind Silver = backlog between layers.",
+      "type": "stat",
+      "title": "Components not measured",
+      "description": "Spark drivers, MinIO and ClickHouse Prometheus cannot scrape. Should be 0.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 0,
-        "y": 17,
-        "w": 24,
-        "h": 7
+        "x": 21,
+        "y": 3,
+        "w": 3,
+        "h": 5
       },
       "targets": [
         {
@@ -361,44 +399,58 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "gnip_streaming_watermark_timestamp_seconds * 1000",
-          "legendFormat": "{{query}}",
+          "expr": "count(up{namespace=\"gnip\"} == 0) or vector(0)",
+          "legendFormat": "",
+          "instant": false,
           "refId": "A"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "dateTimeAsIso",
+          "unit": "short",
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
                 "color": "green",
                 "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
               }
             ]
-          }
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi"
-        }
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "vertical"
       }
     },
     {
       "id": 9,
       "type": "row",
-      "title": "Resources",
+      "title": "2. Is data flowing?",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 24,
+        "y": 8,
         "w": 24,
         "h": 1
       },
@@ -407,16 +459,16 @@
     {
       "id": 10,
       "type": "timeseries",
-      "title": "Memory per pod (share of its limit)",
-      "description": "Above ~95% the kernel kills the container (OOMKilled).",
+      "title": "Rows per second, per layer",
+      "description": "Rows read by each layer (one representative query per layer). During a replay the three lines rise and fall one after another; a line that stays high while the next one is flat means the next layer is not keeping up.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
         "x": 0,
-        "y": 25,
-        "w": 8,
+        "y": 9,
+        "w": 24,
         "h": 8
       },
       "targets": [
@@ -425,8 +477,103 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (pod) (container_memory_working_set_bytes{namespace=\"gnip\"}) / sum by (pod) (kube_pod_container_resource_limits{namespace=\"gnip\", resource=\"memory\"})",
+          "expr": "sum(rate(gnip_streaming_input_rows_total{query=\"bronze_events\"}[2m])) or vector(0)",
+          "legendFormat": "Bronze",
+          "instant": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(gnip_streaming_input_rows_total{query=\"silver_events\"}[2m])) or vector(0)",
+          "legendFormat": "Silver",
+          "instant": false,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(gnip_streaming_input_rows_total{query=\"gold_events_15m\"}[2m])) or vector(0)",
+          "legendFormat": "Gold",
+          "instant": false,
+          "refId": "C"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "row",
+      "title": "3. Are we running out of resources?",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 12,
+      "type": "bargauge",
+      "title": "Memory per pod (share of its limit)",
+      "description": "The 10 fullest pods. At 100% the kernel kills the container (out-of-memory).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 14,
+        "h": 10
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "topk(10, max by (pod) (container_memory_working_set_bytes{namespace=\"gnip\"}) / sum by (pod) (kube_pod_container_resource_limits{namespace=\"gnip\", resource=\"memory\"}))",
           "legendFormat": "{{pod}}",
+          "instant": false,
           "refId": "A"
         }
       ],
@@ -449,150 +596,44 @@
                 "value": 0.95
               }
             ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
-    },
-    {
-      "id": 11,
-      "type": "timeseries",
-      "title": "CPU per pod (cores)",
-      "description": "",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 8,
-        "y": 25,
-        "w": 8,
-        "h": 8
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
           },
-          "expr": "max by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"gnip\"}[2m]))",
-          "legendFormat": "{{pod}}",
-          "refId": "A"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
-    },
-    {
-      "id": 12,
-      "type": "bargauge",
-      "title": "Restarts in the last hour and OOM kills (current pods)",
-      "description": "Restarts of each existing pod within the last hour (a planned Minikube restart counts as 1), and pods whose last exit was an out-of-memory kill. Replaced pods are not listed.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 16,
-        "y": 25,
-        "w": 8,
-        "h": 8
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+          "color": {
+            "mode": "thresholds"
           },
-          "expr": "sum by (pod) (max_over_time(kube_pod_container_status_restarts_total{namespace=\"gnip\"}[1h]) - min_over_time(kube_pod_container_status_restarts_total{namespace=\"gnip\"}[1h])) > 0 and on (pod) kube_pod_info{namespace=\"gnip\"}",
-          "legendFormat": "{{pod}} restarts",
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "sum by (pod) (kube_pod_container_status_last_terminated_reason{namespace=\"gnip\", reason=\"OOMKilled\"}) > 0 and on (pod) kube_pod_info{namespace=\"gnip\"}",
-          "legendFormat": "{{pod}} last exit OOMKilled",
-          "refId": "B"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "red",
-                "value": 1
-              }
-            ]
-          },
-          "decimals": 0
+          "decimals": 0,
+          "min": 0,
+          "max": 1
         },
         "overrides": []
       },
       "options": {
         "orientation": "horizontal",
-        "displayMode": "basic",
+        "displayMode": "gradient",
+        "valueMode": "color",
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
           ]
-        }
+        },
+        "showUnfilled": true,
+        "namePlacement": "left",
+        "sizing": "auto"
       }
     },
     {
       "id": 13,
-      "type": "timeseries",
-      "title": "Node memory pressure (share of time stalled)",
-      "description": "Linux pressure stall information. At 16 GB the node was stalled ~44% of the time.",
+      "type": "gauge",
+      "title": "Node memory used",
+      "description": "Memory used on the Minikube node.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 0,
-        "y": 33,
-        "w": 12,
-        "h": 8
+        "x": 14,
+        "y": 18,
+        "w": 5,
+        "h": 5
       },
       "targets": [
         {
@@ -600,18 +641,10 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rate(node_pressure_memory_stalled_seconds_total[2m])",
-          "legendFormat": "all tasks stalled (full)",
+          "expr": "1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes",
+          "legendFormat": "",
+          "instant": false,
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "rate(node_pressure_memory_waiting_seconds_total[2m])",
-          "legendFormat": "some tasks waiting",
-          "refId": "B"
         }
       ],
       "fieldConfig": {
@@ -626,41 +659,47 @@
               },
               {
                 "color": "orange",
-                "value": 0.1
+                "value": 0.8
               },
               {
                 "color": "red",
-                "value": 0.3
+                "value": 0.9
               }
             ]
-          }
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0,
+          "min": 0,
+          "max": 1
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
         },
-        "tooltip": {
-          "mode": "multi"
-        }
+        "showThresholdMarkers": true,
+        "showThresholdLabels": false
       }
     },
     {
       "id": 14,
-      "type": "timeseries",
-      "title": "Node memory",
-      "description": "",
+      "type": "gauge",
+      "title": "Node disk used",
+      "description": "Fullest disk of the node; the persistent volumes (Kafka, MinIO, ClickHouse) live there.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 12,
-        "y": 33,
-        "w": 12,
-        "h": 8
+        "x": 19,
+        "y": 18,
+        "w": 5,
+        "h": 5
       },
       "targets": [
         {
@@ -668,81 +707,9 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes",
-          "legendFormat": "used",
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "node_memory_MemTotal_bytes",
-          "legendFormat": "total",
-          "refId": "B"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "bytes",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
-    },
-    {
-      "id": 15,
-      "type": "row",
-      "title": "Storage and serving",
-      "collapsed": false,
-      "gridPos": {
-        "x": 0,
-        "y": 41,
-        "w": 24,
-        "h": 1
-      },
-      "panels": []
-    },
-    {
-      "id": 16,
-      "type": "timeseries",
-      "title": "Node disk usage",
-      "description": "Persistent volumes (Kafka, MinIO, ClickHouse) live on the node's disk.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 42,
-        "w": 8,
-        "h": 8
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "1 - node_filesystem_avail_bytes{fstype=~\"ext4|xfs\"} / node_filesystem_size_bytes{fstype=~\"ext4|xfs\"}",
-          "legendFormat": "{{mountpoint}}",
+          "expr": "max(1 - node_filesystem_avail_bytes{fstype=~\"ext4|xfs\"} / node_filesystem_size_bytes{fstype=~\"ext4|xfs\"})",
+          "legendFormat": "",
+          "instant": false,
           "refId": "A"
         }
       ],
@@ -765,34 +732,40 @@
                 "value": 0.8
               }
             ]
-          }
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0,
+          "min": 0,
+          "max": 1
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
         },
-        "tooltip": {
-          "mode": "multi"
-        }
+        "showThresholdMarkers": true,
+        "showThresholdLabels": false
       }
     },
     {
-      "id": 17,
-      "type": "timeseries",
-      "title": "MinIO: lakehouse size and objects",
-      "description": "",
+      "id": 15,
+      "type": "gauge",
+      "title": "Memory pressure",
+      "description": "Share of time all tasks on the node were stalled waiting for memory. Near 0 is healthy; at 16 GB of memory it reached about 44%.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 8,
-        "y": 42,
-        "w": 8,
-        "h": 8
+        "x": 14,
+        "y": 23,
+        "w": 10,
+        "h": 5
       },
       "targets": [
         {
@@ -800,132 +773,78 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(minio_cluster_usage_total_bytes)",
-          "legendFormat": "bytes",
+          "expr": "rate(node_pressure_memory_stalled_seconds_total[5m])",
+          "legendFormat": "",
+          "instant": false,
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "max(minio_cluster_usage_object_total)",
-          "legendFormat": "objects",
-          "refId": "B"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "percentunit",
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
                 "color": "green",
                 "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
-    },
-    {
-      "id": 18,
-      "type": "timeseries",
-      "title": "ClickHouse: inserted rows/s and failed queries",
-      "description": "",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 16,
-        "y": 42,
-        "w": 8,
-        "h": 8
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "sum(rate(ClickHouseProfileEvents_InsertedRows[2m]))",
-          "legendFormat": "inserted rows/s",
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "sum(rate(ClickHouseProfileEvents_FailedQuery[5m]))",
-          "legendFormat": "failed queries/s",
-          "refId": "B"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
+              },
               {
-                "color": "green",
-                "value": null
+                "color": "orange",
+                "value": 0.05
+              },
+              {
+                "color": "red",
+                "value": 0.2
               }
             ]
-          }
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0,
+          "min": 0,
+          "max": 1
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
         },
-        "tooltip": {
-          "mode": "multi"
-        }
+        "showThresholdMarkers": true,
+        "showThresholdLabels": false
       }
     },
     {
-      "id": 19,
+      "id": 16,
       "type": "row",
-      "title": "Data quality (G6, all loaded data, from ClickHouse) and collection",
+      "title": "4. What has been processed? (all loaded data)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 50,
+        "y": 28,
         "w": 24,
         "h": 1
       },
       "panels": []
     },
     {
-      "id": 20,
-      "type": "table",
-      "title": "Valid vs quarantined rows, soft flags",
-      "description": "valid / quarantined rows per category; 'reason' = hard rule (quarantine), 'flag' = soft flag.",
+      "id": 17,
+      "type": "stat",
+      "title": "Events validated",
+      "description": "Events that passed Silver's hard rules, in closed 15-minute windows (G6, from ClickHouse); the newest windows are counted once they close.",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "gnip-clickhouse"
       },
       "gridPos": {
         "x": 0,
-        "y": 51,
-        "w": 12,
-        "h": 9
+        "y": 29,
+        "w": 6,
+        "h": 5
       },
       "targets": [
         {
@@ -936,7 +855,7 @@
           "editorType": "sql",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT category, if(code = '', '-', code) AS code, sum(rows) AS rows FROM gnip.v_data_quality_15m GROUP BY category, code ORDER BY category, rows DESC",
+          "rawSql": "SELECT sumIf(rows, category = 'valid') AS events FROM gnip.v_data_quality_15m",
           "refId": "A"
         }
       ],
@@ -947,60 +866,15 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "blue",
                 "value": null
               }
             ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "showHeader": true
-      }
-    },
-    {
-      "id": 21,
-      "type": "stat",
-      "title": "Scrape targets up",
-      "description": "1 = Prometheus is collecting from it (Spark drivers, MinIO, ClickHouse). Red = not being measured.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 51,
-        "w": 12,
-        "h": 9
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
           },
-          "expr": "sum by (job_name) (up{namespace=\"gnip\", job_name!=\"\"}) or sum by (service) (up{namespace=\"gnip\", service!=\"\"})",
-          "legendFormat": "{{job_name}}{{service}}",
-          "refId": "A"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "red",
-                "value": null
-              },
-              {
-                "color": "green",
-                "value": 1
-              }
-            ]
-          }
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0
         },
         "overrides": []
       },
@@ -1008,10 +882,215 @@
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
-          ]
+          ],
+          "fields": "",
+          "values": false
         },
         "colorMode": "background",
-        "textMode": "value_and_name"
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "vertical"
+      }
+    },
+    {
+      "id": 18,
+      "type": "stat",
+      "title": "Quarantine share",
+      "description": "Share of events Silver rejected (hard rules). Should be near 0.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "gnip-clickhouse"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 29,
+        "w": 6,
+        "h": 5
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "gnip-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT sumIf(rows, category = 'quarantined') / nullIf(sumIf(rows, category IN ('valid', 'quarantined')), 0) AS share FROM gnip.v_data_quality_15m",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.001
+              },
+              {
+                "color": "red",
+                "value": 0.01
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "vertical"
+      }
+    },
+    {
+      "id": 19,
+      "type": "stat",
+      "title": "Lakehouse size (MinIO)",
+      "description": "Data, metadata and checkpoints of the Iceberg lakehouse.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 29,
+        "w": 6,
+        "h": 5
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(minio_cluster_usage_total_bytes)",
+          "legendFormat": "",
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "vertical"
+      }
+    },
+    {
+      "id": 20,
+      "type": "stat",
+      "title": "ClickHouse failed queries (last hour)",
+      "description": "Inserts from Gold and dashboard queries that ClickHouse rejected.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 29,
+        "w": 6,
+        "h": 5
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "round(sum(increase(ClickHouseProfileEvents_FailedQuery[1h]))) or vector(0)",
+          "legendFormat": "",
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 10
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "vertical"
       }
     }
   ],

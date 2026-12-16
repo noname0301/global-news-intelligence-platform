@@ -449,14 +449,16 @@ Spark's Kafka source keeps its own offsets in its checkpoint, so Kafka's usual c
 
 ### 12.2 Dashboard
 
-One Grafana dashboard, *GNIP pipeline (Kubernetes)*, with 17 panels in four rows, generated from code ([build_dashboard.py](../deployment/k8s/monitoring/build_dashboard.py)) like the Superset dashboards:
+One Grafana dashboard, *GNIP pipeline (Kubernetes)*, generated from code ([build_dashboard.py](../deployment/k8s/monitoring/build_dashboard.py)) like the Superset dashboards. A first version had 17 time-series charts, mostly one line per streaming query; it was hard to read. The final design has **15 panels in four rows, one per question an operator asks**, read top to bottom. Most panels are single numbers coloured **green / orange / red**, so the state is visible at a glance:
 
-1. **Streaming pipeline:** rows per second, seconds since the last progress per query, batch duration, Kafka backlog, state rows, rows dropped by the watermark, the watermark of each query in GDELT time (the backlog between layers).
-2. **Resources:** memory per pod as a share of its limit (red above 95%), CPU, restarts and out-of-memory kills, node memory pressure.
-3. **Storage and serving:** node disk (red above 80%), MinIO size and objects, ClickHouse inserts and failed queries.
-4. **Data quality and collection:** G6 outcomes from ClickHouse, and whether each component is being scraped.
+| Row | Question | Panels |
+|---|---|---|
+| 1 | Is the pipeline healthy right now? | Seconds since the last progress, per job (red above 10 minutes: a stuck micro-batch); Kafka backlog; restarts in the last hour; out-of-memory kills; late rows dropped (excluding G4, which drops by design); components Prometheus cannot reach |
+| 2 | Is data flowing? | One chart, rows per second with one line per layer (Bronze, Silver, Gold) |
+| 3 | Are we running out of resources? | Memory per pod as a share of its limit, as sorted bars (the 10 fullest; red above 95%); node memory, disk and memory pressure as gauges |
+| 4 | What has been processed? | Events validated and quarantine share (G6, from ClickHouse), lakehouse size, ClickHouse failed queries |
 
-Every problem in section 11.4 was diagnosed by hand, from logs and `kubectl top`; each corresponds to a panel now: an out-of-memory kill, a stalled query (seconds since the last progress keeps rising), rows dropped by a watermark, memory pressure on the node.
+Detail metrics (batch duration and state rows per query, watermarks, CPU) stay in Prometheus for debugging but are not on the dashboard. Every problem in section 11.4 was diagnosed by hand, from logs and `kubectl top`; each now shows as a coloured number in row 1 or 3: an out-of-memory kill, a stalled query, late rows dropped, a pod near its memory limit, memory pressure on the node.
 
 ---
 
