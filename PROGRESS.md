@@ -186,5 +186,5 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 
 ## Next steps
 
-1. Demo: paced replay, a late batch, a re-send, and a reprocessing run (Kappa rule 4); report: Kubernetes section and lessons.
+1. Demo: runbook written ([docs/demo.md](docs/demo.md): 7 steps in 15 minutes on Kubernetes, preparation, fallbacks). Rehearse it once with the 10 days and record the real timings; not yet tried under load: killing the Kafka pod while the producer is publishing (step 4; the e2e test kills Kafka while idle).
 2. **Last:** download and backfill ~16 months (30 GB) through the Kubernetes pipeline, monitored in Grafana; update the report's numbers and finish it.

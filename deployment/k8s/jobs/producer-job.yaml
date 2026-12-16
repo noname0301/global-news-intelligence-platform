@@ -1,11 +1,11 @@
 # Producer run (on demand): a TEMPLATE, not part of kustomization.yaml. scripts/k8s_publish.ps1 copies
 # the GDELT files onto the Minikube node, fills in the placeholders (upper-case words between double
-# underscores: the node folder and the producer's options) and applies it.
+# underscores: the Job name, the node folder and the producer's options) and applies it.
 # The ledger lives on the ingestion-state volume: re-running skips files already published.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: producer
+  name: __JOB_NAME__
   namespace: gnip
   labels: {app.kubernetes.io/part-of: gnip, app: producer}
 spec:

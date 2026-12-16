@@ -24,6 +24,8 @@ python -m pytest -q                         # host unit tests
 
 ## Demo from scratch
 
+The presentation demo on Kubernetes (live replay, re-send, pod failures, late data, reprocessing, analytics) has its own runbook: [docs/demo.md](docs/demo.md). The steps below are the Docker Compose version.
+
 Prerequisites: Docker Desktop with about 10 GB of memory for its VM, Python 3.11+ with `.venv` (see Quick start), `.env` created from `.env.example`. `data/raw` is not in git, so download it first; the lookups in `data/lookups` are.
 
 ```powershell

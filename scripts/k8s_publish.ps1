@@ -11,12 +11,14 @@ cluster, next to Kafka: no port-forward in the data path (a port-forward died tw
   powershell -ExecutionPolicy Bypass -File scripts\k8s_publish.ps1 -SourceDir data\raw -Speed 3600
   powershell -ExecutionPolicy Bypass -File scripts\k8s_publish.ps1 -SourceDir data\raw -Speed 3600 -Force   # re-send
   -LimitBatches N publishes only the first N 15-minute batches (as --limit-batches).
+  -JobName X runs as Job X instead of "producer", so it does not replace a publish that is still running.
 #>
 param(
     [Parameter(Mandatory)][string]$SourceDir,
     [double]$Speed = 0,          # producer --speed (GDELT time multiplier); 0 = unpaced
     [int]$LimitBatches = 0,
     [switch]$Force,              # re-publish files already in the ledger (dedup test)
+    [string]$JobName = 'producer',   # another name runs next to a running publish (e.g. a re-send during a live replay)
     [int]$TimeoutSec = 7200
 )
 $ErrorActionPreference = 'Stop'
@@ -42,19 +44,19 @@ if ($LimitBatches -gt 0) { $args_ += @('--limit-batches', [string]$LimitBatches)
 if ($Force) { $args_ += '--force' }
 $producerArgs = ($args_ | ForEach-Object { "            - `"$_`"" }) -join "`n"
 $manifest = (Get-Content deployment/k8s/jobs/producer-job.yaml -Raw).
-    Replace('__PRODUCER_ARGS__', $producerArgs).Replace('__NODE_DIR__', $nodeDir)
-$file = Join-Path $env:TEMP 'gnip-producer.yaml'
+    Replace('__PRODUCER_ARGS__', $producerArgs).Replace('__NODE_DIR__', $nodeDir).Replace('__JOB_NAME__', $JobName)
+$file = Join-Path $env:TEMP "gnip-$JobName.yaml"
 [IO.File]::WriteAllText($file, $manifest, (New-Object Text.UTF8Encoding $false))   # no pipe: PS 5.1 re-encodes
 
-& kubectl @ctx delete job producer --ignore-not-found | Out-Null
+& kubectl @ctx delete job $JobName --ignore-not-found | Out-Null
 & kubectl --context gnip apply -f $file | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'could not create the producer job' }
 Write-Host "producer started ($(if ($Speed -gt 0) { "--speed $Speed" } else { 'unpaced' })$(if ($Force) { ', --force' }))"
 $deadline = (Get-Date).AddSeconds($TimeoutSec)
 do {
     Start-Sleep 10
-    $s = & kubectl @ctx get job producer -o 'jsonpath={.status.succeeded}/{.status.failed}'
+    $s = & kubectl @ctx get job $JobName -o 'jsonpath={.status.succeeded}/{.status.failed}'
 } while ($s -notmatch '^1/|/1$' -and (Get-Date) -lt $deadline)
-& kubectl @ctx logs job/producer | Select-String 'done:|ERROR|Error|Traceback' | ForEach-Object { $_.Line }
+& kubectl @ctx logs job/$JobName | Select-String 'done:|ERROR|Error|Traceback' | ForEach-Object { $_.Line }
 if ($s -notmatch '^1/') { throw "producer did not succeed (succeeded/failed = '$s'); re-run to resume" }
 Write-Host ("published in {0:mm\:ss}" -f $watch.Elapsed) -ForegroundColor Green
