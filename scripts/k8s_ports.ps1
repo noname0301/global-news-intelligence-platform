@@ -8,7 +8,8 @@ ports as Docker Compose, so the producer, the browser and the e2e checks use the
   Grafana http://127.0.0.1:3000, Prometheus http://127.0.0.1:9090 (when monitoring is installed)
 
 Each forward runs as a hidden kubectl process; their PIDs are kept in state/k8s_port_forwards.json.
-Re-running the script first stops the previous forwards (a forward dies when its pod restarts).
+Re-running the script first stops the previous forwards (a forward dies when its pod restarts),
+then checks that each web UI answers. After `minikube -p gnip start`, run it again.
 
   powershell -ExecutionPolicy Bypass -File scripts\k8s_ports.ps1          # (re)start all
   powershell -ExecutionPolicy Bypass -File scripts\k8s_ports.ps1 -Only kafka
@@ -16,7 +17,8 @@ Re-running the script first stops the previous forwards (a forward dies when its
 #>
 param(
     [switch]$Stop,
-    [string[]]$Only = @()   # names from $forwards below, e.g. -Only kafka
+    [string[]]$Only = @(),   # names from $forwards below, e.g. -Only kafka
+    [switch]$NoHealthCheck   # internal: skip the web-UI check (used when restarting one forward)
 )
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
@@ -78,5 +80,21 @@ foreach ($name in $forwards.Keys) {
     while (-not (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)) {
         if ((Get-Date) -gt $deadline) { Write-Warning "$name is not listening on 127.0.0.1:$port (pod not running?)"; break }
         Start-Sleep -Milliseconds 300
+    }
+}
+
+# A new forward can drop its first connection and then exit ("refused to connect" in the browser):
+# request each web UI once, and restart a forward that does not answer (twice at most).
+$health = @{ superset = 'http://127.0.0.1:8088/health'; grafana = 'http://127.0.0.1:3000/api/health'
+             prometheus = 'http://127.0.0.1:9090/-/ready'; clickhouse = 'http://127.0.0.1:8123/ping'
+             minio = 'http://127.0.0.1:9001/'; iceberg = 'http://127.0.0.1:8181/v1/config' }
+if (-not $NoHealthCheck) {
+    foreach ($name in @($health.Keys)) {
+        if (-not $state.ContainsKey($name) -or ($Only.Count -and $Only -notcontains $name)) { continue }
+        foreach ($attempt in 1..3) {
+            try { $null = Invoke-WebRequest -UseBasicParsing $health[$name] -TimeoutSec 10; break } catch { }
+            if ($attempt -eq 3) { Write-Warning "$name does not answer at $($health[$name])"; break }
+            & $PSCommandPath -Only $name -NoHealthCheck | Out-Null
+        }
     }
 }

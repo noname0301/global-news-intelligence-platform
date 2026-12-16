@@ -517,8 +517,8 @@
     {
       "id": 12,
       "type": "bargauge",
-      "title": "Restarts and OOM kills (last hour)",
-      "description": "",
+      "title": "Restarts in the last hour and OOM kills (current pods)",
+      "description": "Restarts of each existing pod within the last hour (a planned Minikube restart counts as 1), and pods whose last exit was an out-of-memory kill. Replaced pods are not listed.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -535,7 +535,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (pod) (increase(kube_pod_container_status_restarts_total{namespace=\"gnip\"}[1h])) > 0",
+          "expr": "sum by (pod) (max_over_time(kube_pod_container_status_restarts_total{namespace=\"gnip\"}[1h]) - min_over_time(kube_pod_container_status_restarts_total{namespace=\"gnip\"}[1h])) > 0 and on (pod) kube_pod_info{namespace=\"gnip\"}",
           "legendFormat": "{{pod}} restarts",
           "refId": "A"
         },
@@ -544,7 +544,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (pod) (kube_pod_container_status_last_terminated_reason{namespace=\"gnip\", reason=\"OOMKilled\"}) > 0",
+          "expr": "sum by (pod) (kube_pod_container_status_last_terminated_reason{namespace=\"gnip\", reason=\"OOMKilled\"}) > 0 and on (pod) kube_pod_info{namespace=\"gnip\"}",
           "legendFormat": "{{pod}} last exit OOMKilled",
           "refId": "B"
         }
@@ -564,7 +564,8 @@
                 "value": 1
               }
             ]
-          }
+          },
+          "decimals": 0
         },
         "overrides": []
       },

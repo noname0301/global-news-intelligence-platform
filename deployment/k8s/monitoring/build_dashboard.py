@@ -25,13 +25,14 @@ def prom(expr: str, legend: str = "") -> dict:
 
 def panel(title: str, kind: str, targets: list[dict], x: int, y: int, w: int = 8, h: int = 8,
           unit: str = "short", desc: str = "", thresholds: list[tuple[str, float | None]] | None = None,
-          options: dict | None = None, datasource: dict = PROM) -> dict:
+          options: dict | None = None, datasource: dict = PROM, decimals: int | None = None) -> dict:
     for i, t in enumerate(targets):
         t["refId"] = chr(ord("A") + i)
     steps = [{"color": c, "value": v} for c, v in (thresholds or [("green", None)])]
     return {"id": next(_next_id), "type": kind, "title": title, "description": desc, "datasource": datasource,
             "gridPos": {"x": x, "y": y, "w": w, "h": h}, "targets": targets,
-            "fieldConfig": {"defaults": {"unit": unit, "thresholds": {"mode": "absolute", "steps": steps}},
+            "fieldConfig": {"defaults": {"unit": unit, "thresholds": {"mode": "absolute", "steps": steps},
+                                         **({"decimals": decimals} if decimals is not None else {})},
                             "overrides": []},
             "options": options or {"legend": {"displayMode": "list", "placement": "bottom"},
                                    "tooltip": {"mode": "multi"}}}
@@ -83,11 +84,19 @@ panels = [
           desc="Above ~95% the kernel kills the container (OOMKilled)."),
     panel("CPU per pod (cores)", "timeseries",
           [prom(f"max by (pod) (rate(container_cpu_usage_seconds_total{{{NS}}}[2m]))", "{{pod}}")], 8, 25),
-    panel("Restarts and OOM kills (last hour)", "bargauge",
-          [prom('sum by (pod) (increase(kube_pod_container_status_restarts_total{namespace="gnip"}[1h])) > 0', "{{pod}} restarts"),
-           prom('sum by (pod) (kube_pod_container_status_last_terminated_reason{namespace="gnip", reason="OOMKilled"}) > 0', "{{pod}} last exit OOMKilled")],
+    # Whole numbers: the counter's rise within the hour (increase() extrapolates to the window's edges and
+    # shows 1.05 for one restart). Current pods only: "and kube_pod_info" drops pods that were replaced.
+    panel("Restarts in the last hour and OOM kills (current pods)", "bargauge",
+          [prom('sum by (pod) (max_over_time(kube_pod_container_status_restarts_total{namespace="gnip"}[1h]) '
+                '- min_over_time(kube_pod_container_status_restarts_total{namespace="gnip"}[1h])) > 0 '
+                'and on (pod) kube_pod_info{namespace="gnip"}', "{{pod}} restarts"),
+           prom('sum by (pod) (kube_pod_container_status_last_terminated_reason{namespace="gnip", reason="OOMKilled"}) > 0 '
+                'and on (pod) kube_pod_info{namespace="gnip"}', "{{pod}} last exit OOMKilled")],
           16, 25, thresholds=[("green", None), ("red", 1)],
-          options={"orientation": "horizontal", "displayMode": "basic", "reduceOptions": {"calcs": ["lastNotNull"]}}),
+          options={"orientation": "horizontal", "displayMode": "basic", "reduceOptions": {"calcs": ["lastNotNull"]}},
+          decimals=0,
+          desc="Restarts of each existing pod within the last hour (a planned Minikube restart counts as 1), "
+               "and pods whose last exit was an out-of-memory kill. Replaced pods are not listed."),
     panel("Node memory pressure (share of time stalled)", "timeseries",
           [prom("rate(node_pressure_memory_stalled_seconds_total[2m])", "all tasks stalled (full)"),
            prom("rate(node_pressure_memory_waiting_seconds_total[2m])", "some tasks waiting")],
