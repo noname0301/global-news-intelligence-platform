@@ -14,7 +14,7 @@ Last updated: 2026-12-11. This file describes the **current state**; the history
 | 3 | Bronze streaming job | ✅ Done |
 | 4 | Reference data + Silver streaming job | ✅ Done |
 | 5 | Gold (G1–G6) → ClickHouse → Superset | ✅ Done |
-| 6 | Data download / 30 GB backfill | 🟡 Downloader done; 10 days downloaded (1,920 files, 1,524,281 events); backfill to ~16 months todo |
+| 6 | Data download / 30 GB backfill | 🟡 Downloader done; 10 days downloaded (1,920 files, 1,524,281 events); the ~16-month backfill is the **last step**, on Kubernetes with monitoring |
 | 7 | Batch analytics (A1 join / pivot / plan study, A2 MLlib classifier) | ✅ Done (run on the full 10 days) |
 | 8 | Kubernetes (Minikube) deployment | ⬜ Todo |
 | 9 | Monitoring (Prometheus + Grafana) | ⬜ Todo |
@@ -158,7 +158,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 
 ## Next steps
 
-1. Download and backfill ~16 months (watch disk).
-2. Kubernetes (Minikube) with Apache Polaris.
-3. Monitoring with Prometheus and Grafana (streaming progress: rows, watermark, state), including the data-quality counts of G6 (`gnip.v_data_quality_15m`: valid vs quarantined rows, flags, reasons), which are not on the Superset dashboard.
-4. Demo: paced replay, a late batch, a re-send, and a reprocessing run (Kappa rule 4); finish the report.
+1. Kubernetes (Minikube) with Apache Polaris.
+2. Monitoring with Prometheus and Grafana (streaming progress: rows, watermark, state), including the data-quality counts of G6 (`gnip.v_data_quality_15m`: valid vs quarantined rows, flags, reasons), which are not on the Superset dashboard.
+3. Demo: paced replay, a late batch, a re-send, and a reprocessing run (Kappa rule 4).
+4. **Last:** download and backfill ~16 months (30 GB) through the Kubernetes pipeline, monitored in Grafana; update the report's numbers and finish it.

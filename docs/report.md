@@ -396,9 +396,9 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 **Done:** ingestion, Bronze, Silver, Gold (G1–G6), the ClickHouse serving copy, both dashboards, the batch analytics (A1, A2) and the test suites. The full 10 days (1,524,281 events, both feeds) pass all 48 end-to-end checks.
 
 **Next:**
-1. Download and backfill about 16 months of data to reach 30 GB.
-2. Kubernetes deployment (Minikube), with Apache Polaris as the catalog.
-3. Monitoring with Prometheus and Grafana.
+1. Kubernetes deployment (Minikube), with Apache Polaris as the catalog.
+2. Monitoring with Prometheus and Grafana.
+3. Last: backfill about 16 months of data (30 GB) through the Kubernetes pipeline, with monitoring.
 
 **Known limitations:**
 - DLQ messages stay in Kafka (14-day retention) and do not reach the lakehouse.
