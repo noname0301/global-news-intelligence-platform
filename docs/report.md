@@ -2,7 +2,7 @@
 
 A Kappa-architecture streaming platform for GDELT 2.0 news events, built with Kafka, Spark Structured Streaming, Apache Iceberg on MinIO, ClickHouse and Superset.
 
-**Status of this report:** updated on 2026-12-11, after the streaming layers (ingestion, Bronze, Silver, Gold, serving, dashboards) and the batch analytics were completed. The 30 GB backfill, the Kubernetes deployment and monitoring are not built yet; [section 12](#12-status-and-next-steps) lists what remains. All numbers come from runs of the pipeline or from the exploratory data analysis ([eda/EDA_SUMMARY.md](../eda/EDA_SUMMARY.md)); the detailed engineering log is [PROGRESS.md](../PROGRESS.md) and the design is [transformation_plan.md](transformation_plan.md).
+**Status of this report:** updated on 2026-12-16, after the streaming layers (ingestion, Bronze, Silver, Gold, serving, dashboards), the batch analytics, the Kubernetes deployment and monitoring were completed. The 30 GB backfill is the last step; [section 14](#14-status-and-next-steps) lists what remains. All numbers come from runs of the pipeline or from the exploratory data analysis ([eda/EDA_SUMMARY.md](../eda/EDA_SUMMARY.md)); the detailed engineering log is [PROGRESS.md](../PROGRESS.md) and the design is [transformation_plan.md](transformation_plan.md).
 
 ## Contents
 
@@ -16,9 +16,11 @@ A Kappa-architecture streaming platform for GDELT 2.0 news events, built with Ka
 8. [Gold layer](#8-gold-layer)
 9. [Batch analytics](#9-batch-analytics)
 10. [Serving and dashboards](#10-serving-and-dashboards)
-11. [Testing and verification](#11-testing-and-verification)
-12. [Status and next steps](#12-status-and-next-steps)
-13. [Lessons learned](#13-lessons-learned)
+11. [Deployment on Kubernetes](#11-deployment-on-kubernetes)
+12. [Monitoring](#12-monitoring)
+13. [Testing and verification](#13-testing-and-verification)
+14. [Status and next steps](#14-status-and-next-steps)
+15. [Lessons learned](#15-lessons-learned)
 
 ---
 
@@ -46,8 +48,8 @@ The project builds a platform that turns this stream into **news intelligence**:
 
 - **GDELT 2.0 Events only**, English and translated feeds. The Mentions and GKG datasets were dropped on 2026-12-05 to keep the project focused; the architecture would take them as extra topics and jobs.
 - **Data source:** GDELT files are downloaded first and then **replayed** into Kafka by a producer that can follow GDELT's own timeline at any speed. A real-time poller is not needed for the platform's logic: the replay keeps all event timestamps unchanged, so the pipeline behaves exactly as it would live.
-- **Test data so far:** 10 days (2026-01-01 → 01-10, 1,920 files, 1,524,281 events). The 30 GB target (about 16 months of GDELT) is the next stage.
-- **Single-node deployment** on Docker Compose today; Kubernetes is planned.
+- **Test data so far:** 10 days (2026-01-01 → 01-10, 1,920 files, 1,524,281 events). The 30 GB target (about 16 months of GDELT) is the last stage.
+- **Single-node deployment:** Kubernetes on Minikube (one node), with Docker Compose for development (section 11).
 - Every serving claim is **effectively-once, not end-to-end exactly-once** (section 3.5).
 
 ---
@@ -102,10 +104,11 @@ Iceberg tables live in **MinIO** as **Parquet** files, registered in an **Iceber
 | Object storage | MinIO (S3 API) | Data files, metadata and checkpoints |
 | Table format | Apache Iceberg 1.10.1 | ACID commits, snapshots, schema evolution, `MERGE` |
 | File format | Apache Parquet (zstd) | Columnar storage |
-| Catalog | Iceberg REST catalog (reference server, JDBC on SQLite) | Table metadata; Apache Polaris is the planned replacement |
+| Catalog | Iceberg REST catalog (Apache Iceberg's reference server, JDBC on SQLite) | Table metadata. Kept after evaluating Apache Polaris; its limits are in section 14 |
 | Serving | ClickHouse 26.8 | Fast analytical queries for the dashboard (accepted by the instructor as the database component) |
 | Visualization | Apache Superset 6.1 | Dashboard defined in code |
-| Packaging | Docker, Docker Compose | All services; Kubernetes planned |
+| Packaging and deployment | Docker; Kubernetes 1.37 on Minikube, manifests with Kustomize (Docker Compose for development) | All services (section 11) |
+| Monitoring | Prometheus and Grafana (kube-prometheus-stack 96.3.0) | Metrics collection and dashboards (section 12) |
 
 ### 3.3 Data flow and responsibilities
 
@@ -133,7 +136,7 @@ Because windows and watermarks use GDELT time only, a replay at any speed produc
 
 | Hop | Guarantee | Mechanism |
 |---|---|---|
-| Producer → Kafka | At-least-once | Idempotent producer; a ledger (`state/ingestion_ledger.jsonl`) records fully acknowledged files so a restart resumes without re-sending |
+| Producer → Kafka | At-least-once | Idempotent producer; a ledger records fully acknowledged files so a restart resumes without re-sending (a file in `state/` on Compose, a volume on Kubernetes) |
 | Kafka → Bronze → Silver | Exactly-once per query | Offsets / Iceberg snapshot positions in checkpoints; Iceberg's streaming sink skips batch IDs it already committed |
 | Duplicates from upstream | Removed in Silver | `dropDuplicatesWithinWatermark` on `GlobalEventID` |
 | Gold → Iceberg | Effectively-once | Appends tagged with (query id, batch id), skipped if already committed; `MERGE` upserts are idempotent |
@@ -143,7 +146,12 @@ The system therefore does **not** claim end-to-end exactly-once delivery; it gua
 
 ### 3.6 Deployment
 
-Today the whole platform runs on Docker Compose on one machine: Kafka, MinIO, the Iceberg catalog, a Spark standalone master and one worker (6 cores, 6 GB), one container per streaming job (Bronze 1 core, Silver 2, Gold 2), ClickHouse, Superset and its Postgres. Configuration is in [compose.yaml](../compose.yaml), [spark-defaults.conf](../deployment/docker/spark/conf/spark-defaults.conf) and `.env` (secrets, not committed). Checkpoints are on MinIO through S3A, so the same paths will work unchanged on Kubernetes.
+The platform has two environments, running the same code and images:
+
+- **Kubernetes (Minikube): the deployment** (section 11). One file of manifests per component, organised with Kustomize; Spark runs natively on Kubernetes (each driver creates its own executor pods); monitoring with Prometheus and Grafana (section 12).
+- **Docker Compose: the development loop.** Kafka, MinIO, the catalog, a Spark standalone master and worker, one container per streaming job, ClickHouse, Superset and its Postgres ([compose.yaml](../compose.yaml)). Faster to rebuild and test; no memory limits per container, which hid problems that Kubernetes exposed (lesson 10).
+
+Secrets live only in `.env` (not committed), from which both environments read them. Checkpoints and data are on MinIO through S3A in both.
 
 ---
 
@@ -357,22 +365,113 @@ Context carries real signal (AUC 0.725, well above 0.5) but beats the baseline b
 
 - **ClickHouse** holds one table per Gold table (`ReplacingMergeTree`, newest version wins), a country dimension, the analytics results, and views that deduplicate (`FINAL`), add country names, and provide additive helper columns so weighted means can be recombined over any range. Two users: a writer for Spark and a read-only user for Superset. The schema ([schema.sql](../storage/clickhouse/schema.sql)) is reapplied idempotently on every start.
 - **Superset**, defined in code ([build_bundle.py](../superset/build_bundle.py)) with stable IDs so a re-import updates instead of duplicating:
-  - *GDELT global news: live overview*, 13 charts, refreshed every 10 seconds, all by publication time, with one Period filter (the latest hour, 24 hours, week, month or year of data, or all time; counted back from the newest GDELT window, so it follows a replay): cards (events, conflict share, article-weighted tone, countries); a world map of conflict share and a table of top countries; events per 15 minutes by QuadClass, conflict share by continent, events per hour for the top countries (sliding window); sentiment (article-weighted tone and stability over time, the most negatively reported countries); relationships (a directed graph of the 40 strongest country pairs, and a table of top pairs). Pipeline measurements are not on this dashboard: the late-data comparison (G3 vs G4) is read from the ClickHouse view `v_late_data_completeness` for this report, and the data-quality counts (G6, `v_data_quality_15m`) are for the monitoring stage (Grafana).
+  - *GDELT global news: live overview*, 13 charts, refreshed every 10 seconds, all by publication time, with one Period filter (the latest hour, 24 hours, week, month or year of data, or all time; counted back from the newest GDELT window, so it follows a replay): cards (events, conflict share, article-weighted tone, countries); a world map of conflict share and a table of top countries; events per 15 minutes by QuadClass, conflict share by continent, events per hour for the top countries (sliding window); sentiment (article-weighted tone and stability over time, the most negatively reported countries); relationships (a directed graph of the 40 strongest country pairs, and a table of top pairs). Pipeline measurements are not on this dashboard: the late-data comparison (G3 vs G4) is read from the ClickHouse view `v_late_data_completeness` for this report, and the data-quality counts (G6, `v_data_quality_15m`) are shown in Grafana (section 12).
   - *GNIP analytics: Spark study (A1) and conflict classifier (A2)*, 3 tables: A1's experiments and its pivot, and A2's test metrics against the baseline, each for the latest run. Every run is kept in ClickHouse (keyed by run ID), so runs on different data volumes can be compared with one query. Before the jobs have run, the tables are empty rather than broken.
 
 ---
 
-## 11. Testing and verification
+## 11. Deployment on Kubernetes
+
+The whole platform runs on a single-node Kubernetes cluster (Minikube 1.37, Docker driver, 14 CPUs, 18 GB). One script deploys it from the repository ([k8s_up.ps1](../scripts/k8s_up.ps1)); the manifests are in [deployment/k8s/](../deployment/k8s/).
+
+### 11.1 Workloads
+
+| Component | Kubernetes object | State |
+|---|---|---|
+| Kafka, MinIO, ClickHouse, Superset's Postgres | StatefulSet, one replica each | PersistentVolumeClaim |
+| Iceberg REST catalog | Deployment (`Recreate`, one replica: one SQLite file) | PersistentVolumeClaim |
+| Bronze, Silver, Gold streaming jobs | Deployment per job (`Recreate`: two drivers must never write one checkpoint) | Checkpoints on MinIO |
+| Superset | Deployment | Metadata in Postgres |
+| Bucket and service account, ClickHouse schema, Kafka topics, reference tables | Jobs, re-run on every deploy (all idempotent) | — |
+| Producer, A1, A2, serving reload | Jobs created on demand ([k8s_publish.ps1](../scripts/k8s_publish.ps1), [k8s_job.ps1](../scripts/k8s_job.ps1)) | Producer ledger on a volume |
+
+- **Configuration without copies:** Kustomize generates the ConfigMaps from the repository's files (Spark defaults for Kubernetes, ClickHouse schema, Superset bundle) and the Secret from `.env`. A ConfigMap's name carries a hash of its content, so a changed configuration file rolls the pods that use it.
+- **Spark on Kubernetes:** each streaming job's pod is its Spark driver (client mode); the driver asks the Kubernetes API for its executor pods (a service account with a Role limited to pods, services and config maps). Executor pods are owned by the driver pod and disappear with it. The code is baked into an application image, because executors run the pandas UDFs too.
+- **Start order by init containers:** Bronze waits for the Kafka topic and the catalog; Silver for the reference tables and `bronze.events`; Gold for the Silver tables and the ClickHouse schema; Superset for its database and the ClickHouse views. A fresh deploy therefore starts in the right order without restarts.
+- **Ingestion inside the cluster:** the producer runs as a Job next to Kafka, reading the GDELT files copied onto the node. An earlier version published from the host through `kubectl port-forward`, which failed twice under load.
+
+### 11.2 Sizing
+
+Memory is the scarce resource on one node. Sizes come from measurements under the 10-day load (`kubectl top`), not from defaults:
+
+| Pod | Measured | Limit |
+|---|---|---|
+| Gold executor (2 cores) | 2.0–2.5 GB | 1 GB heap + 1.5 GB overhead |
+| Gold driver (7 queries; ClickHouse writes in its Python process) | 1.7–1.8 GB | 3 GB |
+| Silver executor (2 cores) | ~1.9 GB | 1 GB heap + 1 GB overhead |
+| Kafka | at its limit at 1.5 GB | 3 GB (1 GB heap, the rest page cache) |
+
+Each executor's memory outside the Java heap is set explicitly (pandas workers and RocksDB live there), and RocksDB is capped at 256 MB. Bronze and Silver read at most 100,000 and 50,000 rows per micro-batch, so their memory does not depend on the backlog; Gold reads whole Silver snapshots (lesson 11). The cluster needed Docker Desktop's VM raised from 16 to 24 GB: at 16 GB the node was stalled on memory 44% of the time (lesson 10).
+
+### 11.3 Results
+
+The full 10 days (1,524,281 events, both feeds) produce **exactly the Compose results in every layer**:
+
+| Check | Kubernetes = Compose |
+|---|---|
+| Kafka = Bronze = Silver | 1,524,281 (all distinct, 0 quarantined, 0 unknown codes) |
+| G1 = G3 | 1,524,281 |
+| G1 final windows = G6 valid | 1,521,990 |
+| G2 hour-aligned windows / G5 cross-border | 1,521,078 / 280,929 |
+| A1 / A2 as Jobs | Same plans and results; A2 accuracy 72.7% vs 70.3% baseline, AUC 0.725 |
+
+Publishing took 4 min 24 s (paced at 3,600× real time) and Gold caught up 2 minutes after the last file. An automated end-to-end test ([k8s_e2e_test.ps1](../scripts/k8s_e2e_test.ps1)) adds **failure tests**: it deletes the Kafka pod, the three driver pods and an executor while idle, and kills executors and the Gold driver while a full re-send is being processed. Kubernetes recreates every pod, the jobs resume from their checkpoints, and every count stays exact (51 checks, section 13).
+
+### 11.4 Problems found on the way
+
+Kubernetes exposed problems that Docker Compose hid. All are fixed:
+
+- **Service links:** a Service named `kafka` or `superset` makes Kubernetes inject `KAFKA_PORT` / `SUPERSET_PORT` (`tcp://…`) into pods, which those images read as their own settings and fail; turned off per pod.
+- **Memory limits:** executors and drivers killed for running out of memory, and Kafka thrashing at its limit (lesson 10).
+- **A row cap that dropped data** silently (lesson 11).
+- **Silent stalls and failed commits:** Gold's queries sharing one ClickHouse session stalled for two hours, and the SQLite catalog failed concurrent commits, once leaving a checkpoint pointing at a snapshot that never became part of its table (lesson 12).
+- **A reset that did not reset:** Minikube's storage provisioner reuses a folder per volume-claim name and did not delete it, so re-created volumes got the old Kafka log back. The reset now deletes the old volumes and their folders.
+
+---
+
+## 12. Monitoring
+
+**Prometheus collects metrics and Grafana visualises them** ([deployment/k8s/monitoring/](../deployment/k8s/monitoring/), installed with [k8s_monitoring.ps1](../scripts/k8s_monitoring.ps1)). Monitoring runs in its own namespace, so resetting GNIP leaves it intact.
+
+**Decision: no alerting.** There is no Alertmanager and there are no alert rules; problems show as red and orange thresholds on the dashboard. The architecture document asks for alerts on failures, lag and processing errors; this simplification is a deliberate deviation, chosen because nobody would receive notifications for a local single-machine deployment.
+
+### 12.1 What is collected
+
+| Source | Metrics |
+|---|---|
+| **The Spark drivers** (our code: the progress listener that writes the log lines also serves Prometheus metrics, [common.py](../streaming/common.py)) | Per streaming query: rows read and written, micro-batches, batch duration, rows/s, **wall-clock time of the last progress event** (Spark reports one per trigger, also when idle, so a stuck batch is visible), watermark, state rows, rows dropped by the watermark, Kafka offsets not yet read by Bronze |
+| kube-state-metrics, cAdvisor | Memory and CPU per pod against its limit, restarts, out-of-memory kills |
+| node-exporter | Node memory, memory pressure (share of time stalled), disk usage |
+| MinIO, ClickHouse (built-in endpoints) | Lakehouse size and object count; inserted rows, failed queries |
+| ClickHouse (Grafana data source, read-only user) | Data quality: valid vs quarantined rows, soft flags (G6) |
+
+Spark's Kafka source keeps its own offsets in its checkpoint, so Kafka's usual consumer-group lag does not apply; the backlog comes from Spark's progress events instead.
+
+### 12.2 Dashboard
+
+One Grafana dashboard, *GNIP pipeline (Kubernetes)*, with 17 panels in four rows, generated from code ([build_dashboard.py](../deployment/k8s/monitoring/build_dashboard.py)) like the Superset dashboards:
+
+1. **Streaming pipeline:** rows per second, seconds since the last progress per query, batch duration, Kafka backlog, state rows, rows dropped by the watermark, the watermark of each query in GDELT time (the backlog between layers).
+2. **Resources:** memory per pod as a share of its limit (red above 95%), CPU, restarts and out-of-memory kills, node memory pressure.
+3. **Storage and serving:** node disk (red above 80%), MinIO size and objects, ClickHouse inserts and failed queries.
+4. **Data quality and collection:** G6 outcomes from ClickHouse, and whether each component is being scraped.
+
+Every problem in section 11.4 was diagnosed by hand, from logs and `kubectl top`; each corresponds to a panel now: an out-of-memory kill, a stalled query (seconds since the last progress keeps rising), rows dropped by a watermark, memory pressure on the node.
+
+---
+
+## 13. Testing and verification
 
 | Level | What it covers | Result |
 |---|---|---|
 | Unit tests (host) | Parser, pacing, lookup builders | 35 passed |
-| Unit tests (Spark image) | Every Bronze rule, every Silver hard rule and soft flag, deduplication, enrichment, every Gold table, the sinks (including retries and a real update-mode stream over two micro-batches), A1 (including a storage-partitioned join with 0 shuffles) and A2 (no leakage, time split, a real fit) | 58 passed |
+| Unit tests (Spark image) | Every Bronze rule, every Silver hard rule and soft flag, deduplication, enrichment, every Gold table, the sinks (including retries and a real update-mode stream over two micro-batches), A1 (including a storage-partitioned join with 0 shuffles), A2 (no leakage, time split, a real fit) and the streaming metrics | 61 passed |
 | End-to-end test ([e2e_test.ps1](../scripts/e2e_test.ps1)) | From empty volumes: files → producer → Kafka → Bronze → Silver → Gold → ClickHouse → Superset; then restart from checkpoints, a producer re-run (ledger) and a full re-send (deduplication). Every chart's own query is executed on both dashboards. | **48 checks**: all passed on the full 10 days (1,524,281 events, both feeds) in 13 minutes, and in about 5 minutes on a 2-hour sample; a `-Quick` mode runs 40 checks in about 2.5 minutes |
+| End-to-end test on Kubernetes ([k8s_e2e_test.ps1](../scripts/k8s_e2e_test.ps1)) | The same checks (shared code, [e2e_lib.ps1](../scripts/e2e_lib.ps1)), run inside the cluster, from a reset; the restart step is replaced by failure tests: deleting the Kafka pod, the three drivers and an executor while idle, and killing executors and the Gold driver during a full re-send | **51 checks**: all passed, in about 7 minutes on a 2-hour sample; the 10 days were verified by hand with the same queries (section 11.3) |
 
 Examples of what the end-to-end test asserts: Kafka = Bronze = expected count computed from the files; Silver + quarantine = distinct event IDs; Silver IDs unique; no unknown codes; G1 = all Silver events and its final windows = Silver events in closed windows; G3 = all Silver events with one row per key; G5 = Silver cross-border events; ClickHouse = Iceberg for every served table; nothing changes after a restart or a full re-send; the analytics dashboard loads before any job has run.
 
-### 11.1 Coverage of the course's Spark requirements
+### 13.1 Coverage of the course's Spark requirements
 
 | Requirement | Where |
 |---|---|
@@ -391,27 +490,29 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 
 ---
 
-## 12. Status and next steps
+## 14. Status and next steps
 
-**Done:** ingestion, Bronze, Silver, Gold (G1–G6), the ClickHouse serving copy, both dashboards, the batch analytics (A1, A2) and the test suites. The full 10 days (1,524,281 events, both feeds) pass all 48 end-to-end checks.
+**Done:** ingestion, Bronze, Silver, Gold (G1–G6), the ClickHouse serving copy, both dashboards, the batch analytics (A1, A2), the Kubernetes deployment, monitoring, and the test suites. The full 10 days (1,524,281 events, both feeds) give identical results on Docker Compose and on Kubernetes.
 
 **Next:**
-1. Kubernetes deployment (Minikube), with Apache Polaris as the catalog.
-2. Monitoring with Prometheus and Grafana.
-3. Last: backfill about 16 months of data (30 GB) through the Kubernetes pipeline, with monitoring.
+1. Demo: paced replay, a late batch, a re-send and a reprocessing run.
+2. Last: backfill about 16 months of data (30 GB) through the Kubernetes pipeline, watched in Grafana; update this report's numbers.
 
 **Known limitations:**
+- **Catalog:** the Iceberg REST reference server is a test server: metadata in one SQLite file (one writer at a time; commits wait for each other rather than fail since the fixes in lesson 12), one replica, no authentication. Apache Polaris on PostgreSQL is the remedy if commit problems return during the backfill; the catalog volume is backed up before it.
+- **No alerting:** monitoring shows problems but notifies nobody (section 12).
+- **One node:** a single Kafka broker with replication factor 1, one replica of every service; a node failure stops everything (the data survives on its volumes). A production cluster would use three brokers and several nodes.
+- **Access through port-forwards** to the UIs, which stop after a connection error.
 - DLQ messages stay in Kafka (14-day retention) and do not reach the lakehouse.
 - The quarantine table is not deduplicated.
 - No Iceberg maintenance job: snapshots and the files replaced by `MERGE` accumulate until expired by hand.
-- Single broker and replication factor 1 in Compose.
 
 ---
 
 
-## 13. Lessons learned
+## 15. Lessons learned
 
-These are the lessons that shaped the project most: two technology choices and the problems that changed the design. Each notes the guideline category it belongs to. Lessons from the later stages (30 GB backfill, Kubernetes, monitoring) will be added when those stages are done.
+These are the lessons that shaped the project most: two technology choices and the problems that changed the design. Each notes the guideline category it belongs to. Lessons 10–12 come from the Kubernetes and monitoring stages; lessons from the 30 GB backfill will be added when it is done.
 
 ### Lesson 1: Iceberg instead of plain Parquet folders
 
@@ -644,3 +745,80 @@ The costs:
 - Measure a slow test before optimising it.
 - Test through the interface users use: counting charts is not the same as running them.
 - Verification code needs the same care as pipeline code.
+
+### Lesson 10: On Kubernetes, memory limits cover everything outside the Java heap
+
+*Category: Scaling / Performance (resource allocation)*
+
+#### Problem Description
+- **Context:** Docker Compose containers had no memory limits. On Kubernetes every pod has one, and the kernel kills a container that exceeds it.
+- **Challenges:** Under the 10-day load:
+  - Silver's and Gold's executors were killed again and again (exit 137, `OOMKilled`), and Gold's driver lost its Python process;
+  - Kafka sat at its 1.5 GB limit using 9 CPU cores, missed its controller heartbeats, fenced itself and rejected writes.
+  The whole node (16 GB) was stalled on memory 44% of the time (Linux pressure stall information).
+- **System impact:** Jobs restarted in a loop and never caught up; the producer failed.
+
+#### Approaches Tried
+- **A larger Java heap:** wrong place. The heap was not full; the killed memory was outside it.
+- **Smaller micro-batches:** helped Silver, but a row cap on Gold dropped data (lesson 11).
+- **Measuring instead of guessing:** `kubectl top` per pod and the node's pressure counters.
+
+#### Final Solution
+- Each Spark executor's limit is heap plus an explicit `memoryOverhead` (768 MB; Silver 1 GB, Gold 1.5 GB). That overhead holds one Python worker per running task (pandas UDFs) and RocksDB's native memory, which is capped at 256 MB. The default (40% of the heap) was too small.
+- Gold's driver gets 3 GB (its ClickHouse writes go through pandas). Kafka gets 3 GB: 1 GB of heap, the rest for the file cache it relies on.
+- Docker Desktop's VM went from 16 to 24 GB, and the cluster from 12 to 18 GB.
+- Measured afterwards: Gold executor 2.0–2.5 GB, Gold driver 1.7–1.8 GB. The 10 days ran with no out-of-memory kill and identical results.
+
+#### Key Takeaways
+- A container's limit counts the JVM heap and everything else: Python workers, native libraries, the file cache. Size the part outside the heap explicitly.
+- A development environment without limits hides memory problems. Test under the production limits with realistic volume.
+- A single-machine cluster is bounded by memory first. Monitor memory pressure on the node (section 12), not just per pod.
+
+### Lesson 11: Capping a streaming source can silently drop data
+
+*Category: Stream Processing (windowing)*
+
+#### Problem Description
+- **Context:** To bound memory during a backlog, every streaming job got a row cap per micro-batch. Gold's was Iceberg's `streaming-max-rows-per-micro-batch` on its reads of Silver.
+- **Challenges:** After the 10-day run, G1 was missing events **only from the days processed under the cap**, up to 91,546 events a day. No error, no restart.
+- **System impact:** Wrong dashboard numbers that looked plausible.
+
+#### Approaches Tried
+- **Comparing G1 with Silver per publication day:** this located the loss (Jan 5–10) and tied it to the capped period.
+- **Reading how Iceberg applies the cap:** file by file, also in the middle of a snapshot.
+
+#### Final Solution
+- **Root cause:** every file of a Silver snapshot spans several hours of publication time. A micro-batch that ends halfway through a snapshot moves the watermark to the latest time it has seen. The rest of the snapshot then arrives more than 30 minutes "late" and the windows drop it.
+- **Caps only at the head of the pipeline:** Bronze caps Kafka offsets, and Silver caps Bronze rows (its only stateful step is deduplication with a 1-day watermark, far longer than a snapshot spans). Gold reads whole Silver snapshots, which Silver's cap keeps small. The reason is written in the code.
+- **Verified:** on the 10 days, G1 = Silver for every day.
+
+#### Key Takeaways
+- Rate limits interact with event time: splitting input that isn't ordered by event time makes on-time data look late.
+- Watermark drops are silent by design. Count them: the progress events report them, and they are now a dashboard panel.
+- Compare aggregates against their source per day, not only in total. A daily comparison found this at once.
+
+### Lesson 12: "Running" is not "progressing": silent stalls at the boundaries
+
+*Category: Monitoring & Debugging / Fault Tolerance*
+
+#### Problem Description
+- **Context:** Gold runs 7 streaming queries in parallel threads in one driver. All layers commit to one catalog.
+- **Challenges:**
+  - **Gold's micro-batches stalled for two hours.** The pod was running, with no restart and no error in its status.
+  - **The catalog failed concurrent commits**, first with `SQLITE_BUSY`, then, after a redeploy restarted every driver at once, with `SQLITE_BUSY_SNAPSHOT`. One failed commit left Silver's checkpoint pointing at a Bronze snapshot that never became part of the table, and the query could not resume.
+- **System impact:** A pipeline that looks healthy but makes no progress, and a deployment that had to be reset.
+
+#### Approaches Tried
+- **Pod status and restart counts:** showed nothing; the stalled pod looked healthy.
+- **Logs and Spark's own job list:** the stall appeared as micro-batches lasting `7,221,861 ms`, with "concurrent queries within the same session" warnings from ClickHouse; the catalog's log showed the SQLite errors.
+
+#### Final Solution
+- **ClickHouse:** the 7 queries shared one client and therefore one ClickHouse session, and ClickHouse runs one query per session at a time. Each driver thread now has its own client without a session, with a request timeout, so a stuck request fails and is retried. It was a hidden bug in Docker Compose too.
+- **Catalog:** SQLite in WAL mode with a 30-second busy timeout and `transaction_mode=IMMEDIATE`, so a transaction takes the write lock when it starts and waits, instead of failing when another connection writes first. The catalog was kept, with Polaris as the remedy if commit problems return.
+- **Detection:** a heartbeat metric, the wall-clock time of each query's last progress event, which Spark reports on every trigger, also when idle. A stuck micro-batch is a rising line on the dashboard (section 12).
+- **Verified:** the Kubernetes end-to-end test kills Kafka, every driver and executors, including while a re-send is processed: 51/51 checks, 0 catalog errors.
+
+#### Key Takeaways
+- Concurrency bugs hide in shared clients, sessions and embedded databases at the edges of a pipeline, not in the Spark code.
+- Monitor *progress*, not only *liveness*. A pod can be running and doing nothing.
+- A failure test is only valid from a truly empty state: the "reset" itself had kept old data (section 11.4) until the test caught it.
