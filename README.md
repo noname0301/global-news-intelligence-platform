@@ -102,6 +102,15 @@ powershell -ExecutionPolicy Bypass -File scripts\e2e_test.ps1 -Yes -Quick -RawDi
 
 **`-Quick`** skips steps 11–13 (restart from checkpoints, ledger re-run, full re-send) and sends unpaced unless `-Speed` is given: 40 checks in about **2.5 minutes** on the 2-hour folder. Use it while developing and run the full test before committing. Each step prints its duration and the summary lists them, so a slow step is easy to spot. While waiting, the script reads Bronze/Silver progress from the jobs' progress log lines and Gold progress from ClickHouse; `spark-sql` (a new JVM, ~15 s per call) only confirms the final counts.
 
+**On Kubernetes:** `scripts/k8s_e2e_test.ps1` runs the same checks (shared in `scripts/e2e_lib.ps1`) against the Minikube cluster, from a reset (`k8s_up.ps1 -Reset`), with the in-cluster producer, and replaces the restart step with **failure tests**: it deletes the Kafka pod, the three driver pods and an executor (step 11), and kills the Silver and Bronze executors and the Gold driver *while a full re-send is being processed* (step 13). Every count must stay exact. 51 checks in about **7 minutes** on the 2-hour sample:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\k8s_e2e_test.ps1 -Yes -RawDir <2-hour folder>      # add -SkipBuild if the code did not change
+powershell -ExecutionPolicy Bypass -File scripts\k8s_e2e_test.ps1 -Yes -Quick -RawDir <2-hour folder>
+```
+
+All checks run inside the cluster (`kubectl exec`, a temporary `spark-sql` client pod), not through port-forwards, except Superset's. Compose and Minikube do not fit in memory together: stop one before testing the other (`minikube -p gnip stop` / `docker compose stop`).
+
 For transformation changes, the Spark unit tests are faster still: one file takes seconds, e.g. `docker compose run --rm --no-deps spark-master python3 -m pytest -q /opt/app/tests/streaming/test_gold.py`.
 
 ## Operating individual services

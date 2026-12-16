@@ -16,7 +16,7 @@ Last updated: 2026-12-11. This file describes the **current state**; the history
 | 5 | Gold (G1–G6) → ClickHouse → Superset | ✅ Done |
 | 6 | Data download / 30 GB backfill | 🟡 Downloader done; 10 days downloaded (1,920 files, 1,524,281 events); the ~16-month backfill is the **last step**, on Kubernetes with monitoring |
 | 7 | Batch analytics (A1 join / pivot / plan study, A2 MLlib classifier) | ✅ Done (run on the full 10 days) |
-| 8 | Kubernetes (Minikube) deployment | 🟡 Full 10 days verified on Minikube (= Compose in every layer), A1/A2 as Jobs; automated e2e on Kubernetes and Apache Polaris todo |
+| 8 | Kubernetes (Minikube) deployment | ✅ Done: full 10 days verified (= Compose in every layer), A1/A2 as Jobs, automated e2e with pod-failure tests (51/51) |
 | 9 | Monitoring (Prometheus + Grafana) | ⬜ Todo |
 | 10 | Demo and report | 🟡 Report drafted ([docs/report.md](docs/report.md)) |
 
@@ -44,7 +44,8 @@ Last updated: 2026-12-11. This file describes the **current state**; the history
 - **Host access** through `scripts/k8s_ports.ps1` (port-forwards on the Compose ports). A forward stops after one failed connection or a pod restart: re-run the script. Checks run inside the cluster (`kubectl exec`, a temporary pod for `spark-sql`), never through forwards, and never inside a driver's container (a `spark-sql` there pushed the Silver driver over its limit).
 - **Verified (2026-12-16, full 10 days, both feeds, paced `--speed 3600`):** published 1,524,281 in 4:24; Gold caught up 2:01 after the last file; Kafka = Bronze = Silver = **1,524,281** (distinct, 0 unparsed, 0 quarantined, 0 unknown codes); G1 = G3 = 1,524,281; G1 final windows = G6 valid = 1,521,990; G2 hour-aligned 1,521,078; G5 = Silver cross-border = 280,929; ClickHouse = Iceberg; **identical to the Compose run in every layer**. A1 (3,838,530 rows per join; storage-partitioned 0 shuffles vs 2) and A2 (accuracy 72.7% vs 70.3% baseline, AUC 0.725) as Jobs, same results as Compose; both dashboards load. 0 OOM events, 0 catalog lock errors. Earlier, on the 2-hour sample: a full re-send left Silver/Gold/ClickHouse unchanged.
 - **Problems found on the way** (all fixed): Kubernetes service links inject `KAFKA_PORT` / `SUPERSET_PORT` (`tcp://…`), read by the Confluent and Superset images as their own settings (`enableServiceLinks: false`); executor memory requests exceeded the node; the SQLite catalog failed concurrent commits (`SQLITE_BUSY` → HTTP 500 → streaming queries stopped; WAL + 30 s busy timeout); executors and drivers OOMKilled (overheads above); **Gold's 7 queries shared one ClickHouse client and therefore one session**, and ClickHouse runs one query per session ("concurrent queries within the same session"): inserts failed or waited, micro-batches stalled for 2 hours (one session-less client per driver thread, with a request timeout; a latent bug in Compose too); the Gold row cap dropping data (above); `ingestion.topics create` failed when the topics already existed (now idempotent); Windows PowerShell 5.1 quirks in the scripts (native stderr, quoting, piping).
-- **Lesson (catalog reliability):** before the SQLite fix, commits that failed with `CommitStateUnknownException` left a Gold checkpoint pointing at a Silver snapshot that never became part of the table ("snapshot was expired or removed"); Gold could not resume and the deployment had to be reset. Exactly-once across layers is only as reliable as the catalog's commits: the strongest reason for Polaris on PostgreSQL.
+- **Automated e2e on Kubernetes** ([scripts/k8s_e2e_test.ps1](scripts/k8s_e2e_test.ps1), checks shared with the Compose test in [scripts/e2e_lib.ps1](scripts/e2e_lib.ps1)): **51/51 in 6:48** on the 2-hour sample (2026-12-16). Failure tests: deleting the Kafka pod (log intact on its volume), all three driver pods and an executor while idle, and the Silver and Bronze executors plus the Gold driver while a full re-send is processed: every count exact, ClickHouse unchanged, every pod healthy at the end. A full Minikube stop/start also resumed every job from its checkpoint. The Compose test still passes after the refactor (40/40 quick).
+- **Lesson (catalog reliability):** before the SQLite fix, commits that failed with `CommitStateUnknownException` left a Gold checkpoint pointing at a Silver snapshot that never became part of the table ("snapshot was expired or removed"); Gold could not resume and the deployment had to be reset. Exactly-once across layers is only as reliable as the catalog's commits (the REST catalog was kept with WAL + busy timeout; Polaris on PostgreSQL is the remedy if commit problems return).
 
 ### Infrastructure ([compose.yaml](compose.yaml), [deployment/docker/](deployment/docker/))
 
@@ -164,7 +165,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 
 ## Open items and known limitations
 
-- **Catalog:** the Iceberg REST reference server has no authentication; Apache Polaris is planned for the Kubernetes stage (Spark jobs unchanged; the catalog name `lakehouse` stays).
+- **Catalog (decision 2026-12-16): the Iceberg REST reference server stays** (Apache Iceberg's own REST catalog, so the architecture's "Iceberg REST catalog implementation" holds; Polaris was not adopted). Known limitations: a test server; metadata in one SQLite file (one writer at a time: WAL + 30 s busy timeout make commits wait instead of fail, 0 lock errors over the 10 days; its jar bundles only the SQLite JDBC driver); one replica; no authentication. Before the backfill, back up the catalog volume (one small file), and watch catalog errors and commit waits in Grafana during it; Polaris on PostgreSQL is the remedy if they appear.
 - **No Iceberg maintenance job:** snapshots and files replaced by `MERGE` accumulate; for long runs, expire them by hand (transformation plan §9).
 - **DLQ messages stay in Kafka** (14 days) and don't reach the lakehouse.
 - **The quarantine table is not deduplicated.**
@@ -174,7 +175,6 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 
 ## Next steps
 
-1. Finish Kubernetes: an automated e2e run against the cluster (the Compose checks, plus killing pods: driver, executor, Kafka), then Apache Polaris as the catalog.
-2. Monitoring with Prometheus and Grafana (streaming progress: rows, watermark, state), including the data-quality counts of G6 (`gnip.v_data_quality_15m`: valid vs quarantined rows, flags, reasons), which are not on the Superset dashboard.
-3. Demo: paced replay, a late batch, a re-send, and a reprocessing run (Kappa rule 4).
-4. **Last:** download and backfill ~16 months (30 GB) through the Kubernetes pipeline, monitored in Grafana; update the report's numbers and finish it.
+1. Monitoring with Prometheus and Grafana on the cluster (streaming progress: rows, watermark, state), including the data-quality counts of G6 (`gnip.v_data_quality_15m`: valid vs quarantined rows, flags, reasons), which are not on the Superset dashboard.
+2. Demo: paced replay, a late batch, a re-send, and a reprocessing run (Kappa rule 4); report: Kubernetes section and lessons.
+3. **Last:** download and backfill ~16 months (30 GB) through the Kubernetes pipeline, monitored in Grafana; update the report's numbers and finish it.
