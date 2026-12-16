@@ -6,8 +6,9 @@
 # of each config file, shared with Docker Compose) and .env, which sit outside this folder.
 #
 # ConfigMaps get a content hash in their name: editing a config file and applying again rolls the pods
-# that use it. The Secret keeps a fixed name (gnip-secrets) because the Spark executor pods reference
-# it by name from spark-defaults.conf; after changing .env, restart the pods (kubectl rollout restart).
+# that use it. Two names are fixed: spark-init, because the Job templates (jobs/) and the test pods
+# refer to it (k8s_up.ps1 restarts the Spark drivers when it changes), and the Secret gnip-secrets,
+# which the executor pods reference from spark-defaults.conf (after changing .env, restart the pods).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -29,13 +30,10 @@ resources:
   - spark.yaml
 
 configMapGenerator:
-  - name: spark-conf
+  - name: spark-init   # every Spark pod's init container: config template + script
     files:
       - spark/spark-defaults.conf
-  - name: catalog-tools   # fixed name: the batch-job template and test pods refer to it
-    files:
-      - catalog-tools/spark-conf.sh
-      - catalog-tools/wait-catalog.sh
+      - spark/spark-init.sh
     options:
       disableNameSuffixHash: true
   - name: polaris-setup

@@ -19,7 +19,7 @@ kubeProxy: {enabled: false}
 
 prometheus:
   prometheusSpec:
-    # pick up every ServiceMonitor / PodMonitor / PrometheusRule, not only the chart's own
+    # pick up every ServiceMonitor and PodMonitor (GNIP's in monitoring.yaml), not only the chart's own
     serviceMonitorSelectorNilUsesHelmValues: false
     podMonitorSelectorNilUsesHelmValues: false
     scrapeInterval: 15s
@@ -62,7 +62,7 @@ grafana:
     limits: {memory: 512Mi}
   plugins:
     - grafana-clickhouse-datasource
-  # ClickHouse read-only user (the one Superset uses), for the data-quality and backlog panels
+  # ClickHouse read-only user (the one Superset uses), for the two data-quality panels
   envValueFrom:
     CLICKHOUSE_READER_PASSWORD:
       secretKeyRef: {name: clickhouse-reader, key: password}

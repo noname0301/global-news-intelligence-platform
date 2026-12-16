@@ -23,7 +23,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
-$ctx = @('--context', 'gnip', '-n', 'gnip')
+. (Join-Path $PSScriptRoot 'k8s_lib.ps1')
 $source = (Resolve-Path $SourceDir).Path
 $nodeDir = '/data/gnip/' + (Split-Path $source -Leaf)   # minikube keeps /data across restarts
 $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -42,21 +42,15 @@ $args_ = @()
 if ($Speed -gt 0) { $args_ += @('--speed', [string]$Speed) }
 if ($LimitBatches -gt 0) { $args_ += @('--limit-batches', [string]$LimitBatches) }
 if ($Force) { $args_ += '--force' }
-$producerArgs = ($args_ | ForEach-Object { "            - `"$_`"" }) -join "`n"
-$manifest = (Get-Content deployment/k8s/jobs/producer-job.yaml -Raw).
-    Replace('__PRODUCER_ARGS__', $producerArgs).Replace('__NODE_DIR__', $nodeDir).Replace('__JOB_NAME__', $JobName)
-$file = Join-Path $env:TEMP "gnip-$JobName.yaml"
-[IO.File]::WriteAllText($file, $manifest, (New-Object Text.UTF8Encoding $false))   # no pipe: PS 5.1 re-encodes
+$manifest = New-FromTemplate 'producer-job.yaml' @{
+    PRODUCER_ARGS = ($args_ | ForEach-Object { "            - `"$_`"" }) -join "`n"
+    NODE_DIR = $nodeDir; JOB_NAME = $JobName
+}
 
-& kubectl @ctx delete job $JobName --ignore-not-found | Out-Null
-& kubectl --context gnip apply -f $file | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'could not create the producer job' }
+& kubectl @kctx delete job $JobName --ignore-not-found | Out-Null
+Submit-Manifest $manifest $JobName
 Write-Host "producer started ($(if ($Speed -gt 0) { "--speed $Speed" } else { 'unpaced' })$(if ($Force) { ', --force' }))"
-$deadline = (Get-Date).AddSeconds($TimeoutSec)
-do {
-    Start-Sleep 10
-    $s = & kubectl @ctx get job $JobName -o 'jsonpath={.status.succeeded}/{.status.failed}'
-} while ($s -notmatch '^1/|/1$' -and (Get-Date) -lt $deadline)
-& kubectl @ctx logs job/$JobName | Select-String 'done:|ERROR|Error|Traceback' | ForEach-Object { $_.Line }
-if ($s -notmatch '^1/') { throw "producer did not succeed (succeeded/failed = '$s'); re-run to resume" }
+$ok = Wait-JobDone $JobName $TimeoutSec
+& kubectl @kctx logs job/$JobName | Select-String 'done:|ERROR|Error|Traceback' | ForEach-Object { $_.Line }
+if (-not $ok) { throw 'producer did not succeed; re-run to resume' }
 Write-Host ("published in {0:mm\:ss}" -f $watch.Elapsed) -ForegroundColor Green

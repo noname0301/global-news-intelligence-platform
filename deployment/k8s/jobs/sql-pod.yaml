@@ -1,0 +1,41 @@
+# Spark SQL client pod: a TEMPLATE, not part of kustomization.yaml. The test and replay scripts
+# (scripts/k8s_lib.ps1 Start-SqlPod) fill in its name and run spark-sql in it with kubectl exec, in
+# local mode: queries get their own memory, never a streaming driver's. Same image, spark-defaults.conf
+# and S3 credentials as the drivers.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: __NAME__
+  namespace: gnip
+  labels: {app.kubernetes.io/part-of: gnip, app: __NAME__}
+spec:
+  enableServiceLinks: false
+  initContainers:
+    - name: spark-init        # spark-defaults.conf, then wait for Polaris (spark/spark-init.sh)
+      image: busybox:1.37
+      command: ["sh", "/spark-init/spark-init.sh"]
+      env:
+        - {name: POLARIS_ROOT_CLIENT_ID, valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_ID}}}
+        - {name: POLARIS_ROOT_CLIENT_SECRET, valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_SECRET}}}
+      volumeMounts:
+        - {name: spark-init, mountPath: /spark-init}
+        - {name: spark-conf, mountPath: /conf}
+  containers:
+    - name: sql
+      image: gnip/spark-app:dev
+      imagePullPolicy: Never
+      command: ["sleep", "infinity"]
+      env:
+        - {name: AWS_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_ACCESS_KEY}}}
+        - {name: AWS_SECRET_ACCESS_KEY, valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_SECRET_KEY}}}
+        - {name: AWS_REGION, valueFrom: {secretKeyRef: {name: gnip-secrets, key: S3_REGION}}}
+      resources:
+        requests: {memory: 1Gi}
+        limits: {memory: 4Gi}
+      volumeMounts:
+        - {name: spark-conf, mountPath: /opt/spark/conf/spark-defaults.conf, subPath: spark-defaults.conf}
+  volumes:
+    - name: spark-init
+      configMap: {name: spark-init}
+    - name: spark-conf
+      emptyDir: {}

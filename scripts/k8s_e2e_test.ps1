@@ -38,7 +38,7 @@ Set-Location $root
 $python = Join-Path $root '.venv\Scripts\python.exe'
 $env:PYTHONIOENCODING = 'utf-8'
 . (Join-Path $PSScriptRoot 'e2e_lib.ps1')   # checks shared with scripts/e2e_test.ps1
-$kctx = @('--context', 'gnip', '-n', 'gnip')
+. (Join-Path $PSScriptRoot 'k8s_lib.ps1')   # kubectl helpers shared with the other k8s scripts
 
 function Invoke-Required([string]$what, [scriptblock]$block) {
     & $block
@@ -48,7 +48,7 @@ function Invoke-Required([string]$what, [scriptblock]$block) {
 # ---- how this test reaches the system (the lib calls these) -------------------------------------
 function Invoke-SparkSql([string]$sql, [int]$columns) {
     # spark-sql (local mode) in the e2e-sql client pod: its own memory, never a driver's container.
-    $out = & kubectl @kctx exec e2e-sql -- /opt/spark/bin/spark-sql --master 'local[4]' --driver-memory 3g -S -e $sql 2>$null
+    $out = Invoke-SqlPod 'e2e-sql' $sql
     $pattern = '^' + ((1..$columns | ForEach-Object { '-?\d+' }) -join '\s+') + '$'
     $line = @($out | Where-Object { $_ -match $pattern }) | Select-Object -Last 1
     if (-not $line) { return $null }
@@ -60,42 +60,6 @@ function Invoke-ClickHouse([string]$q) {
 }
 
 # ---- Kubernetes-specific helpers ------------------------------------------------------------------
-function Start-SqlClient {
-    # An idle pod with the Spark app image, the cluster's spark-defaults.conf and the S3 credentials.
-    $conf = & kubectl @kctx get deployment spark-silver -o 'jsonpath={.spec.template.spec.volumes[0].configMap.name}'
-    $spec = @"
-apiVersion: v1
-kind: Pod
-metadata: {name: e2e-sql, namespace: gnip, labels: {app: e2e-sql}}
-spec:
-  enableServiceLinks: false
-  initContainers:
-    - name: spark-conf
-      image: busybox:1.37
-      command: ["sh", "/tools/spark-conf.sh"]
-      env:
-        - {name: POLARIS_ROOT_CLIENT_ID, valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_ID}}}
-        - {name: POLARIS_ROOT_CLIENT_SECRET, valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_SECRET}}}
-      volumeMounts: [{name: conf-template, mountPath: /conf-template}, {name: conf, mountPath: /conf}, {name: tools, mountPath: /tools}]
-  containers:
-    - name: sql
-      image: gnip/spark-app:dev
-      imagePullPolicy: Never
-      command: ["sleep", "infinity"]
-      env:
-        - {name: AWS_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_ACCESS_KEY}}}
-        - {name: AWS_SECRET_ACCESS_KEY, valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_SECRET_KEY}}}
-        - {name: AWS_REGION, valueFrom: {secretKeyRef: {name: gnip-secrets, key: S3_REGION}}}
-      resources: {requests: {memory: 1Gi}, limits: {memory: 4Gi}}
-      volumeMounts: [{name: conf, mountPath: /opt/spark/conf/spark-defaults.conf, subPath: spark-defaults.conf}]
-  volumes: [{name: conf-template, configMap: {name: $conf}}, {name: conf, emptyDir: {}}, {name: tools, configMap: {name: catalog-tools}}]
-"@
-    $file = Join-Path $env:TEMP 'gnip-e2e-sql.yaml'
-    [IO.File]::WriteAllText($file, $spec, (New-Object Text.UTF8Encoding $false))
-    & kubectl --context gnip apply -f $file | Out-Null
-    & kubectl @kctx wait --for=condition=Ready pod/e2e-sql --timeout=120s | Out-Null
-}
-
 function Get-KafkaCount([string]$topic) {
     # Sum of the end offsets of all partitions (= messages ever written: the topic is never compacted).
     $out = & kubectl @kctx exec kafka-0 -- kafka-get-offsets --bootstrap-server localhost:29092 --topic $topic --time -1 2>$null
@@ -165,7 +129,7 @@ if ($Quick -and -not $PSBoundParameters.ContainsKey('Speed')) { $Speed = 0 }
 Write-Step '1-5. Reset and deploy (scripts/k8s_up.ps1 -Reset): infrastructure, topics, reference tables, jobs'
 $upArgs = @('-Reset'); if ($SkipBuild) { $upArgs += '-SkipBuild' }
 Invoke-Required 'deploy' { powershell -ExecutionPolicy Bypass -File scripts\k8s_up.ps1 @upArgs }
-Start-SqlClient
+Start-SqlPod 'e2e-sql'
 $refSql = 'SELECT (SELECT count(*) FROM lakehouse.ref.cameo_event_codes), ' +
           '(SELECT count(*) - count(DISTINCT code) FROM lakehouse.ref.cameo_event_codes) + ' +
           '(SELECT count(*) - count(DISTINCT code) FROM lakehouse.ref.cameo_countries) + ' +
@@ -209,7 +173,7 @@ try {
     # through spark-sql in the client pod: Polaris's API needs an OAuth token, spark-sql has one
     # (silent spark-sql prints table names only: a marker row before each namespace tells them apart)
     $show = ('bronze', 'silver', 'gold', 'ref' | ForEach-Object { "SELECT 'NS:$_'; SHOW TABLES IN lakehouse.$_;" }) -join ' '
-    $out = & kubectl @kctx exec e2e-sql -- /opt/spark/bin/spark-sql --master 'local[1]' -S -e $show 2>$null
+    $out = Invoke-SqlPod 'e2e-sql' $show
     $names = @(); $ns = $null
     foreach ($line in @($out)) {
         if ($line -match '^NS:(\w+)$') { $ns = $Matches[1] } elseif ($ns -and $line -match '^(\w+)$') { $names += "$ns.$($Matches[1])" }

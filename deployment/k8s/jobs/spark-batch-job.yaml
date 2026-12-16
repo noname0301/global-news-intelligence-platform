@@ -1,9 +1,8 @@
-# On-demand Spark batch job (A1, A2, serving reload): a TEMPLATE, not part of kustomization.yaml.
-# scripts/k8s_job.ps1 fills in the placeholders (upper-case words between double underscores) and
-# applies it, so each run is a fresh Job: the job name (e.g. spark-a1), the spark-conf ConfigMap the
-# streaming jobs use (its name carries a content hash), the executor sizing, and the program with its
-# arguments as YAML list items. (This comment avoids the placeholders themselves: they are replaced
-# everywhere.)
+# On-demand Spark batch job (A1, A2, serving reload, Gold replay): a TEMPLATE, not part of
+# kustomization.yaml. scripts/k8s_job.ps1 fills in the placeholders (upper-case words between double
+# underscores) and applies it, so each run is a fresh Job: the job name (e.g. spark-a1), the executor
+# sizing, and the program with its arguments as YAML list items. (This comment avoids the placeholders
+# themselves: they are replaced everywhere.)
 # Same driver setup as the streaming jobs (deployment/k8s/spark.yaml), plus the ClickHouse writer:
 # A1 and A2 copy their results for the analytics dashboard, the serving reload copies Gold.
 apiVersion: batch/v1
@@ -17,34 +16,23 @@ spec:
   ttlSecondsAfterFinished: 86400  # removed a day after it finishes (its logs with it)
   template:
     metadata:
-      labels: {app: __NAME__, role: spark-driver}
+      labels: {app: __NAME__}
     spec:
       serviceAccountName: spark
       enableServiceLinks: false
       restartPolicy: Never
       initContainers:
-        - name: spark-conf        # spark-defaults.conf + the Polaris credential (catalog-tools/spark-conf.sh)
+        - name: spark-init        # spark-defaults.conf, then wait for Polaris (spark/spark-init.sh)
           image: busybox:1.37
-          command: ["sh", "/tools/spark-conf.sh"]
+          command: ["sh", "/spark-init/spark-init.sh"]
           env:
             - name: POLARIS_ROOT_CLIENT_ID
               valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_ID}}
             - name: POLARIS_ROOT_CLIENT_SECRET
               valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_SECRET}}
           volumeMounts:
-            - {name: spark-conf-template, mountPath: /conf-template}
+            - {name: spark-init, mountPath: /spark-init}
             - {name: spark-conf, mountPath: /conf}
-            - {name: catalog-tools, mountPath: /tools}
-        - name: wait-catalog
-          image: busybox:1.37
-          command: ["sh", "/tools/wait-catalog.sh"]
-          env:
-            - name: POLARIS_ROOT_CLIENT_ID
-              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_ID}}
-            - name: POLARIS_ROOT_CLIENT_SECRET
-              valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_SECRET}}
-          volumeMounts:
-            - {name: catalog-tools, mountPath: /tools}
       containers:
         - name: driver
           image: gnip/spark-app:dev
@@ -93,9 +81,7 @@ __APP_ARGS__
           volumeMounts:
             - {name: spark-conf, mountPath: /opt/spark/conf/spark-defaults.conf, subPath: spark-defaults.conf}
       volumes:
-        - name: spark-conf-template
-          configMap: {name: __SPARK_CONF__}
+        - name: spark-init
+          configMap: {name: spark-init}
         - name: spark-conf
           emptyDir: {}
-        - name: catalog-tools
-          configMap: {name: catalog-tools}

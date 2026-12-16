@@ -122,7 +122,7 @@ panels = [
          steps=((GREEN, None), (ORANGE, 1))),
     stat("Components not measured",
          [prom('count(up{namespace="gnip"} == 0) or vector(0)')],
-         (21, 3, 3, 5), "Spark drivers, MinIO and ClickHouse Prometheus cannot scrape. Should be 0.",
+         (21, 3, 3, 5), "Scrape targets that do not answer: Spark drivers, MinIO, ClickHouse, Polaris. Should be 0.",
          steps=((GREEN, None), (RED, 1))),
 
     row("2. Is data flowing?", 8),

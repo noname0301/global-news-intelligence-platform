@@ -382,7 +382,7 @@
       "id": 8,
       "type": "stat",
       "title": "Components not measured",
-      "description": "Spark drivers, MinIO and ClickHouse Prometheus cannot scrape. Should be 0.",
+      "description": "Scrape targets that do not answer: Spark drivers, MinIO, ClickHouse, Polaris. Should be 0.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

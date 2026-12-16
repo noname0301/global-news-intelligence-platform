@@ -7,56 +7,20 @@ the new version would hold changed logic, and serving would be switched to its t
   powershell -ExecutionPolicy Bypass -File scripts\k8s_replay.ps1          # clean, replay, compare
   powershell -ExecutionPolicy Bypass -File scripts\k8s_replay.ps1 -Clean   # remove the replay's tables and checkpoints
 
-Uses scripts/k8s_job.ps1 gold-replay; queries run in a temporary spark-sql pod (replay-sql).
+Uses scripts/k8s_job.ps1 gold-replay; queries run in a temporary spark-sql pod (replay-sql,
+deployment/k8s/jobs/sql-pod.yaml).
 #>
 param([switch]$Clean)
 # Continue, not Stop: spark-sql and kubectl write progress to stderr, which Windows PowerShell 5.1 turns into
 # terminating errors under Stop (even with 2>$null). Failures are checked explicitly instead.
 $ErrorActionPreference = 'Continue'
 Set-Location (Split-Path -Parent $PSScriptRoot)
-$ctx = @('--context', 'gnip', '-n', 'gnip')
+. (Join-Path $PSScriptRoot 'k8s_lib.ps1')
 $replayNs = 'lakehouse.gold_v2'
 $tables = 'events_15m', 'dyads_daily', 'events_hourly_sliding', 'data_quality_15m', 'daily_by_event_date',
           'daily_by_event_date_log', 'top_countries_daily', 'daily_by_event_date_wm'
 
-function Start-SqlPod {
-    $conf = & kubectl @ctx get deployment spark-silver -o 'jsonpath={.spec.template.spec.volumes[0].configMap.name}'
-    $spec = @"
-apiVersion: v1
-kind: Pod
-metadata: {name: replay-sql, namespace: gnip}
-spec:
-  enableServiceLinks: false
-  initContainers:
-    - name: spark-conf
-      image: busybox:1.37
-      command: ["sh", "/tools/spark-conf.sh"]
-      env:
-        - {name: POLARIS_ROOT_CLIENT_ID, valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_ID}}}
-        - {name: POLARIS_ROOT_CLIENT_SECRET, valueFrom: {secretKeyRef: {name: gnip-secrets, key: POLARIS_ROOT_CLIENT_SECRET}}}
-      volumeMounts: [{name: conf-template, mountPath: /conf-template}, {name: conf, mountPath: /conf}, {name: tools, mountPath: /tools}]
-  containers:
-    - name: sql
-      image: gnip/spark-app:dev
-      imagePullPolicy: Never
-      command: ["sleep", "infinity"]
-      env:
-        - {name: AWS_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_ACCESS_KEY}}}
-        - {name: AWS_SECRET_ACCESS_KEY, valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_SECRET_KEY}}}
-        - {name: AWS_REGION, valueFrom: {secretKeyRef: {name: gnip-secrets, key: S3_REGION}}}
-      resources: {requests: {memory: 1Gi}, limits: {memory: 4Gi}}
-      volumeMounts: [{name: conf, mountPath: /opt/spark/conf/spark-defaults.conf, subPath: spark-defaults.conf}]
-  volumes: [{name: conf-template, configMap: {name: $conf}}, {name: conf, emptyDir: {}}, {name: tools, configMap: {name: catalog-tools}}]
-"@
-    $file = Join-Path $env:TEMP 'gnip-replay-sql.yaml'
-    [IO.File]::WriteAllText($file, $spec, (New-Object Text.UTF8Encoding $false))
-    & kubectl --context gnip apply -f $file | Out-Null
-    & kubectl @ctx wait --for=condition=Ready pod/replay-sql --timeout=120s | Out-Null
-}
-
-function Invoke-Sql([string]$sql) {
-    & kubectl @ctx exec replay-sql -- /opt/spark/bin/spark-sql --master 'local[4]' --driver-memory 3g -S -e $sql 2>$null
-}
+function Invoke-Sql([string]$sql) { Invoke-SqlPod 'replay-sql' $sql }
 
 function Remove-Replay {
     Write-Host "removing $replayNs and its checkpoints"
@@ -79,16 +43,14 @@ spec:
         - {name: AK, valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_ACCESS_KEY}}}
         - {name: SK, valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_SECRET_KEY}}}
 "@
-    $file = Join-Path $env:TEMP 'gnip-replay-mc.yaml'
-    [IO.File]::WriteAllText($file, $pod, (New-Object Text.UTF8Encoding $false))
-    & kubectl @ctx delete pod replay-mc --ignore-not-found | Out-Null
-    & kubectl --context gnip apply -f $file | Out-Null
-    & kubectl @ctx wait --for=jsonpath='{.status.phase}'=Succeeded pod/replay-mc --timeout=120s | Out-Null
-    & kubectl @ctx logs replay-mc | ForEach-Object { "  $_" }
-    & kubectl @ctx delete pod replay-mc --wait=false | Out-Null
+    & kubectl @kctx delete pod replay-mc --ignore-not-found | Out-Null
+    Submit-Manifest $pod 'replay-mc'
+    & kubectl @kctx wait --for=jsonpath='{.status.phase}'=Succeeded pod/replay-mc --timeout=120s | Out-Null
+    & kubectl @kctx logs replay-mc | ForEach-Object { "  $_" }
+    & kubectl @kctx delete pod replay-mc --wait=false | Out-Null
 }
 
-Start-SqlPod
+Start-SqlPod 'replay-sql'
 try {
     Remove-Replay
     if ($Clean) { return }
@@ -118,5 +80,5 @@ try {
     Write-Host "reads everything in a few large batches, so it keeps late reports the paced live run dropped"
     Write-Host "(report lesson 3). Windows on publication time do not depend on it. Remove the replay with -Clean."
 } finally {
-    & kubectl @ctx delete pod replay-sql --wait=false 2>$null | Out-Null
+    & kubectl @kctx delete pod replay-sql --wait=false 2>$null | Out-Null
 }

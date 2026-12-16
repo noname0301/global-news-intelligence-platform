@@ -1,9 +1,17 @@
 #!/bin/sh
-# Init container: wait until Polaris is ready and, if given, until tables exist (namespace.table ...).
+# Init container of every Spark pod (streaming drivers, batch Jobs, the test and replay SQL pods):
+#   1. spark-defaults.conf = the template next to this script + the Polaris credential (from the Secret,
+#      via env), written to a pod-local volume: the credential is in no ConfigMap and on no command line
+#   2. wait until Polaris is ready (realm bootstrapped, catalog "gnip" created)
+#   3. wait until the given tables exist, so the start order is deterministic
+#      spark-init.sh                                        # steps 1-2
+#      spark-init.sh silver.events silver.events_quarantine # ... and these tables
 # Polaris needs an OAuth token even to check a table, so one is requested (again on every try).
-#   wait-catalog.sh                          # Polaris ready, realm bootstrapped, catalog "gnip" set up
-#   wait-catalog.sh ref.cameo_event_codes    # ... and these tables exist
 set -u
+cp /spark-init/spark-defaults.conf /conf/spark-defaults.conf || exit 1
+printf '\nspark.sql.catalog.lakehouse.credential %s:%s\n' "$POLARIS_ROOT_CLIENT_ID" "$POLARIS_ROOT_CLIENT_SECRET" >> /conf/spark-defaults.conf
+echo "spark-defaults.conf written (catalog credential added)"
+
 API=http://polaris:8181/api/catalog
 token() {
   wget -qO- --header "Polaris-Realm: POLARIS" \

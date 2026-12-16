@@ -18,10 +18,7 @@ Set-Location (Split-Path -Parent $PSScriptRoot)
 $helmVersion = 'v3.16.4'
 $chartVersion = '96.3.0'   # kube-prometheus-stack
 $helm = 'tools\helm\helm.exe'
-function Invoke-Native([string]$what, [scriptblock]$cmd) {
-    & $cmd
-    if ($LASTEXITCODE -ne 0) { throw "$what failed (exit $LASTEXITCODE)" }
-}
+. (Join-Path $PSScriptRoot 'k8s_lib.ps1')
 
 Write-Host '=== 1. helm'
 if (-not (Test-Path $helm)) {

@@ -386,7 +386,7 @@ The whole platform runs on a single-node Kubernetes cluster (Minikube 1.37, Dock
 | Bucket and service account, ClickHouse schema, Kafka topics, reference tables | Jobs, re-run on every deploy (all idempotent) | — |
 | Producer, A1, A2, serving reload | Jobs created on demand ([k8s_publish.ps1](../scripts/k8s_publish.ps1), [k8s_job.ps1](../scripts/k8s_job.ps1)) | Producer ledger on a volume |
 
-- **Catalog credentials:** Spark authenticates to Polaris with OAuth client credentials. An init container writes each pod's `spark-defaults.conf` from the ConfigMap template plus the credential from the Secret, so the credential is in no ConfigMap and on no command line.
+- **Catalog credentials:** Spark authenticates to Polaris with OAuth client credentials. One init container per Spark pod ([spark-init.sh](../deployment/k8s/spark/spark-init.sh)) writes its `spark-defaults.conf` from the ConfigMap template plus the credential from the Secret, so the credential is in no ConfigMap and on no command line, then waits for the tables the job reads.
 - **Configuration without copies:** Kustomize generates the ConfigMaps from the repository's files (Spark defaults for Kubernetes, ClickHouse schema, Superset bundle) and the Secret from `.env`. A ConfigMap's name carries a hash of its content, so a changed configuration file rolls the pods that use it.
 - **Spark on Kubernetes:** each streaming job's pod is its Spark driver (client mode); the driver asks the Kubernetes API for its executor pods (a service account with a Role limited to pods, services and config maps). Executor pods are owned by the driver pod and disappear with it. The code is baked into an application image, because executors run the pandas UDFs too.
 - **Start order by init containers:** Bronze waits for the Kafka topic and the catalog; Silver for the reference tables and `bronze.events`; Gold for the Silver tables and the ClickHouse schema; Superset for its database and the ClickHouse views. A fresh deploy therefore starts in the right order without restarts.
@@ -445,7 +445,7 @@ Kubernetes exposed problems that Docker Compose hid. All are fixed:
 | **The Spark drivers** (our code: the progress listener that writes the log lines also serves Prometheus metrics, [common.py](../streaming/common.py)) | Per streaming query: rows read and written, micro-batches, batch duration, rows/s, **wall-clock time of the last progress event** (Spark reports one per trigger, also when idle, so a stuck batch is visible), watermark, state rows, rows dropped by the watermark, Kafka offsets not yet read by Bronze |
 | kube-state-metrics, cAdvisor | Memory and CPU per pod against its limit, restarts, out-of-memory kills |
 | node-exporter | Node memory, memory pressure (share of time stalled), disk usage |
-| MinIO, ClickHouse (built-in endpoints) | Lakehouse size and object count; inserted rows, failed queries |
+| MinIO, ClickHouse, Polaris (built-in endpoints) | Lakehouse size and object count; inserted rows, failed queries; catalog requests and errors |
 | ClickHouse (Grafana data source, read-only user) | Data quality: valid vs quarantined rows, soft flags (G6) |
 
 Spark's Kafka source keeps its own offsets in its checkpoint, so Kafka's usual consumer-group lag does not apply; the backlog comes from Spark's progress events instead.

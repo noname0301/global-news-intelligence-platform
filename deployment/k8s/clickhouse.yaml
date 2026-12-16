@@ -8,8 +8,8 @@ metadata:
 spec:
   selector: {app: clickhouse}
   ports:
-    - {name: http, port: 8123, targetPort: 8123}
-    - {name: native, port: 9000, targetPort: 9000}
+    - {name: http, port: 8123, targetPort: 8123}   # Gold, Superset, Grafana
+    - {name: native, port: 9000, targetPort: 9000} # clickhouse-init (storage/clickhouse/init.sh)
     - {name: metrics, port: 9363, targetPort: 9363}   # Prometheus (clickhouse/prometheus.xml)
 ---
 apiVersion: apps/v1

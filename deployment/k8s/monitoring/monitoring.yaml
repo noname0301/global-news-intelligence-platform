@@ -4,8 +4,8 @@
 # Everything lives in the monitoring namespace and selects the gnip namespace, so resetting GNIP
 # (k8s_up.ps1 -Reset deletes the gnip namespace) keeps monitoring intact.
 
-# Streaming metrics of the Spark drivers (streaming/common.py StreamingMetrics, port "metrics").
-# Batch Jobs have no metrics port and are not scraped.
+# Streaming metrics of the Spark drivers (streaming/common.py StreamingMetrics, port "metrics"): the pods
+# labelled role=spark-driver in spark.yaml. Batch Jobs have no metrics endpoint and are not scraped.
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
@@ -21,47 +21,20 @@ spec:
       relabelings:
         - {sourceLabels: [__meta_kubernetes_pod_label_app], targetLabel: job_name}
 ---
-# MinIO's built-in metrics (MINIO_PROMETHEUS_AUTH_TYPE=public in minio.yaml): capacity, objects, requests
+# The services' built-in endpoints. Each endpoint names a Service port that only one GNIP Service has:
+#   s3          MinIO (MINIO_PROMETHEUS_AUTH_TYPE=public in minio.yaml): capacity, objects, requests
+#   metrics     ClickHouse (clickhouse/prometheus.xml): inserts, queries, errors, merges
+#   management  Polaris, the Iceberg catalog (Quarkus): request rates, latencies, errors
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: minio
+  name: gnip-services
   namespace: monitoring
 spec:
   namespaceSelector: {matchNames: [gnip]}
   selector:
     matchLabels: {app.kubernetes.io/part-of: gnip}
   endpoints:
-    - port: s3
-      path: /minio/v2/metrics/cluster
-      interval: 30s
----
-# ClickHouse's built-in endpoint (clickhouse/prometheus.xml): inserts, queries, errors, merges
-apiVersion: monitoring.coreos.com/v1
-kind: ServiceMonitor
-metadata:
-  name: clickhouse
-  namespace: monitoring
-spec:
-  namespaceSelector: {matchNames: [gnip]}
-  selector:
-    matchLabels: {app.kubernetes.io/part-of: gnip}
-  endpoints:
-    - port: metrics
-      path: /metrics
-      interval: 30s
----
-# Polaris (the Iceberg catalog): request rates, latencies and errors, Quarkus endpoint on 8182
-apiVersion: monitoring.coreos.com/v1
-kind: ServiceMonitor
-metadata:
-  name: polaris
-  namespace: monitoring
-spec:
-  namespaceSelector: {matchNames: [gnip]}
-  selector:
-    matchLabels: {app.kubernetes.io/part-of: gnip}
-  endpoints:
-    - port: management
-      path: /q/metrics
-      interval: 30s
+    - {port: s3, path: /minio/v2/metrics/cluster, interval: 30s}
+    - {port: metrics, path: /metrics, interval: 30s}
+    - {port: management, path: /q/metrics, interval: 30s}

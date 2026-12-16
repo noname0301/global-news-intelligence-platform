@@ -1,9 +1,8 @@
 <#
-Port-forwards from localhost to the GNIP services on Kubernetes (Minikube profile "gnip"), the same
-ports as Docker Compose, so the producer, the browser and the e2e checks use the same addresses:
+Port-forwards from localhost to the GNIP web UIs on Kubernetes (Minikube profile "gnip"), on the same
+ports as Docker Compose. Only for the browser: the data path and the e2e checks stay inside the cluster.
 
-  Kafka 127.0.0.1:9092 (host producer)   Superset http://127.0.0.1:8088   ClickHouse http://127.0.0.1:8123/play
-  MinIO console http://127.0.0.1:9001     Polaris (Iceberg REST) http://127.0.0.1:8181
+  Superset http://127.0.0.1:8088   ClickHouse http://127.0.0.1:8123/play   MinIO console http://127.0.0.1:9001
   Spark UIs: Bronze :4041, Silver :4042, Gold :4043
   Grafana http://127.0.0.1:3000, Prometheus http://127.0.0.1:9090 (when monitoring is installed)
 
@@ -12,12 +11,12 @@ Re-running the script first stops the previous forwards (a forward dies when its
 then checks that each web UI answers. After `minikube -p gnip start`, run it again.
 
   powershell -ExecutionPolicy Bypass -File scripts\k8s_ports.ps1          # (re)start all
-  powershell -ExecutionPolicy Bypass -File scripts\k8s_ports.ps1 -Only kafka
+  powershell -ExecutionPolicy Bypass -File scripts\k8s_ports.ps1 -Only superset
   powershell -ExecutionPolicy Bypass -File scripts\k8s_ports.ps1 -Stop
 #>
 param(
     [switch]$Stop,
-    [string[]]$Only = @(),   # names from $forwards below, e.g. -Only kafka
+    [string[]]$Only = @(),   # names from $forwards below, e.g. -Only superset
     [switch]$NoHealthCheck   # internal: skip the web-UI check (used when restarting one forward)
 )
 $ErrorActionPreference = 'Stop'
@@ -27,11 +26,9 @@ $ns = 'gnip'
 
 # name -> target and "local:remote" ports
 $forwards = [ordered]@{
-    kafka        = @('svc/kafka', '9092:9092')
     superset     = @('svc/superset', '8088:8088')
     clickhouse   = @('svc/clickhouse', '8123:8123')
     minio        = @('svc/minio', '9001:9001')
-    polaris      = @('svc/polaris', '8181:8181')   # Iceberg REST + management API (OAuth)
     'ui-bronze'  = @('deploy/spark-bronze', '4041:4040')
     'ui-silver'  = @('deploy/spark-silver', '4042:4040')
     'ui-gold'    = @('deploy/spark-gold', '4043:4040')
@@ -87,7 +84,7 @@ foreach ($name in $forwards.Keys) {
 # request each web UI once, and restart a forward that does not answer (twice at most).
 $health = @{ superset = 'http://127.0.0.1:8088/health'; grafana = 'http://127.0.0.1:3000/api/health'
              prometheus = 'http://127.0.0.1:9090/-/ready'; clickhouse = 'http://127.0.0.1:8123/ping'
-             minio = 'http://127.0.0.1:9001/' }   # polaris: an API without a page, not checked
+             minio = 'http://127.0.0.1:9001/' }
 if (-not $NoHealthCheck) {
     foreach ($name in @($health.Keys)) {
         if (-not $state.ContainsKey($name) -or ($Only.Count -and $Only -notcontains $name)) { continue }

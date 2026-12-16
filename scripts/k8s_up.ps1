@@ -21,7 +21,7 @@ Then publish data with the producer running in the cluster (scripts/k8s_publish.
 #>
 param(
     [switch]$Reset,       # delete the gnip namespace (all data: Kafka log, lakehouse, ClickHouse, Superset)
-    [switch]$SkipBuild,   # do not rebuild the Spark app image
+    [switch]$SkipBuild,   # do not rebuild the app images (Spark app, ingestion)
     [int]$TimeoutSec = 900
 )
 $ErrorActionPreference = 'Stop'
@@ -31,11 +31,8 @@ $ns = 'gnip'
 $watch = [Diagnostics.Stopwatch]::StartNew()
 
 function Write-Step([string]$text) { Write-Host ("`n=== {0}   [t+{1:mm\:ss}]" -f $text, $watch.Elapsed) -ForegroundColor Cyan }
-function Invoke-Native([string]$what, [scriptblock]$cmd) {
-    & $cmd
-    if ($LASTEXITCODE -ne 0) { throw "$what failed (exit $LASTEXITCODE)" }
-}
-function kc { & kubectl --context $profileName -n $ns @args }
+. (Join-Path $PSScriptRoot 'k8s_lib.ps1')
+function kc { & kubectl @kctx @args }
 # Windows PowerShell 5.1 turns a native command's stderr into a terminating error under
 # ErrorActionPreference=Stop, even with 2>$null: run probes that may fail through cmd instead.
 function Test-Native([string]$cmdline) { cmd /c "$cmdline >nul 2>&1"; return ($LASTEXITCODE -eq 0) }
@@ -103,10 +100,12 @@ Invoke-Native 'namespace' { kubectl --context $profileName apply -f deployment/k
 kc delete job minio-init clickhouse-init kafka-topics polaris-bootstrap polaris-setup spark-ref-seed --ignore-not-found | Out-Null
 $rendered = & kubectl kustomize --load-restrictor LoadRestrictionsNone deployment/k8s
 if ($LASTEXITCODE -ne 0) { throw 'kustomize render failed' }
-$rendered | & kubectl --context $profileName apply -f -
+$applied = $rendered | & kubectl --context $profileName apply -f -
 if ($LASTEXITCODE -ne 0) { throw 'kubectl apply failed' }
-if (-not $SkipBuild) {
-    # same image tag, new content: restart the Spark drivers so they use it
+$applied | Where-Object { $_ -notmatch ' unchanged$' }
+# Restart the Spark drivers when what they run changed without a change to their pod spec: the image
+# (same tag, new content) or the spark-init ConfigMap (fixed name, see kustomization.yaml).
+if (-not $SkipBuild -or ($applied -match '^configmap/spark-init configured')) {
     kc rollout restart deployment/spark-bronze deployment/spark-silver deployment/spark-gold | Out-Null
 }
 
