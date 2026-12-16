@@ -1,0 +1,116 @@
+<#
+Deploy GNIP to Kubernetes (Minikube profile "gnip") from the repository, idempotently:
+
+  1. Minikube profile "gnip" running (created on first use: 14 CPUs, 18 GB, Docker runtime; Docker
+     Desktop needs ~24 GB, see README)
+  2. Images in the cluster: third-party and base images copied from Docker Desktop if missing
+     (build them first with `docker compose build`); the Spark app and ingestion images (code baked
+     in) always rebuilt
+  3. Render deployment/k8s with Kustomize and apply it; the init Jobs are deleted first so they run
+     again (they are idempotent, like the Compose init services on every `up`)
+  4. Wait in order: storage and catalog -> init Jobs (bucket, ClickHouse schema, Kafka topics)
+     -> reference tables -> streaming jobs -> Superset
+  5. Port-forwards to localhost (scripts/k8s_ports.ps1)
+
+  powershell -ExecutionPolicy Bypass -File scripts\k8s_up.ps1
+  powershell -ExecutionPolicy Bypass -File scripts\k8s_up.ps1 -Reset      # delete all GNIP data first
+  powershell -ExecutionPolicy Bypass -File scripts\k8s_up.ps1 -SkipBuild  # manifests only
+
+Then publish data with the producer running in the cluster (scripts/k8s_publish.ps1):
+  powershell -ExecutionPolicy Bypass -File scripts\k8s_publish.ps1 -SourceDir data\raw -Speed 3600
+#>
+param(
+    [switch]$Reset,       # delete the gnip namespace (all data: Kafka log, lakehouse, ClickHouse, Superset)
+    [switch]$SkipBuild,   # do not rebuild the Spark app image
+    [int]$TimeoutSec = 900
+)
+$ErrorActionPreference = 'Stop'
+Set-Location (Split-Path -Parent $PSScriptRoot)
+$profileName = 'gnip'
+$ns = 'gnip'
+$watch = [Diagnostics.Stopwatch]::StartNew()
+
+function Write-Step([string]$text) { Write-Host ("`n=== {0}   [t+{1:mm\:ss}]" -f $text, $watch.Elapsed) -ForegroundColor Cyan }
+function Invoke-Native([string]$what, [scriptblock]$cmd) {
+    & $cmd
+    if ($LASTEXITCODE -ne 0) { throw "$what failed (exit $LASTEXITCODE)" }
+}
+function kc { & kubectl --context $profileName -n $ns @args }
+# Windows PowerShell 5.1 turns a native command's stderr into a terminating error under
+# ErrorActionPreference=Stop, even with 2>$null: run probes that may fail through cmd instead.
+function Test-Native([string]$cmdline) { cmd /c "$cmdline >nul 2>&1"; return ($LASTEXITCODE -eq 0) }
+
+Write-Step '1. Minikube'
+$status = cmd /c "minikube -p $profileName status --format {{.Host}} 2>nul"
+if ($status -ne 'Running') {
+    Invoke-Native 'minikube start' { minikube start -p $profileName --driver=docker --container-runtime=docker --cpus=14 --memory=18g --disk-size=60g }
+}
+Invoke-Native 'kubectl context' { kubectl config use-context $profileName | Out-Null }
+
+if ($Reset) {
+    Write-Step '1b. Reset: delete the gnip namespace and all its data'
+    & scripts\k8s_ports.ps1 -Stop
+    & kubectl --context $profileName delete namespace $ns --ignore-not-found --wait=true
+}
+
+Write-Step '2. Images'
+$inCluster = & minikube -p $profileName image ls
+$images = @('gnip/spark:3.5.9-iceberg1.10.1', 'gnip/superset:6.1.0', 'confluentinc/cp-kafka:8.4.1',
+            'pgsty/silo:RELEASE.2026-10-26T00-00-00Z', 'pgsty/mc:RELEASE.2026-10-26T00-00-00Z',
+            'apache/iceberg-rest-fixture:1.10.1', 'clickhouse/clickhouse-server:26.8.55.16',
+            'postgres:17.12-alpine', 'busybox:1.37', 'python:3.12.12-slim')
+foreach ($img in $images) {
+    if ($inCluster -match [regex]::Escape($img)) { continue }
+    if (Test-Native "docker image inspect $img") {
+        Write-Host "loading $img from Docker Desktop"
+        Invoke-Native "image load $img" { minikube -p $profileName image load $img }
+    } else {
+        Write-Host "pulling $img inside the cluster"
+        Invoke-Native "image pull $img" { minikube -p $profileName ssh -- docker pull $img }
+    }
+}
+if (-not $SkipBuild) {
+    # Build straight into the cluster's Docker daemon (the context honours Dockerfile.dockerignore).
+    & minikube -p $profileName docker-env --shell powershell | Invoke-Expression
+    try {
+        Invoke-Native 'build gnip/spark-app' { docker build -q -f deployment/docker/spark-app/Dockerfile -t gnip/spark-app:dev . }
+        Invoke-Native 'build gnip/ingestion' { docker build -q -f deployment/docker/ingestion/Dockerfile -t gnip/ingestion:dev . }
+    } finally {
+        Remove-Item Env:DOCKER_TLS_VERIFY, Env:DOCKER_HOST, Env:DOCKER_CERT_PATH, Env:MINIKUBE_ACTIVE_DOCKERD -ErrorAction SilentlyContinue
+    }
+}
+
+Write-Step '3. Apply deployment/k8s (Kustomize)'
+Invoke-Native 'namespace' { kubectl --context $profileName apply -f deployment/k8s/namespace.yaml | Out-Null }
+kc delete job minio-init clickhouse-init kafka-topics spark-ref-seed --ignore-not-found | Out-Null
+$rendered = & kubectl kustomize --load-restrictor LoadRestrictionsNone deployment/k8s
+if ($LASTEXITCODE -ne 0) { throw 'kustomize render failed' }
+$rendered | & kubectl --context $profileName apply -f -
+if ($LASTEXITCODE -ne 0) { throw 'kubectl apply failed' }
+if (-not $SkipBuild) {
+    # same image tag, new content: restart the Spark drivers so they use it
+    kc rollout restart deployment/spark-bronze deployment/spark-silver deployment/spark-gold | Out-Null
+}
+
+Write-Step '4. Wait: storage, catalog, ClickHouse and their init jobs'
+foreach ($r in 'statefulset/kafka', 'statefulset/minio', 'statefulset/clickhouse', 'statefulset/superset-db', 'deployment/iceberg-rest') {
+    Invoke-Native "rollout $r" { kc rollout status $r --timeout "${TimeoutSec}s" }
+}
+foreach ($j in 'minio-init', 'clickhouse-init') {
+    Invoke-Native "job $j" { kc wait --for=condition=complete "job/$j" --timeout "${TimeoutSec}s" }
+}
+
+Write-Step '5. Kafka topics (Job in the cluster)'
+Invoke-Native 'job kafka-topics' { kc wait --for=condition=complete job/kafka-topics --timeout "${TimeoutSec}s" }
+kc logs job/kafka-topics
+
+Write-Step '6. Reference tables, streaming jobs, Superset'
+Invoke-Native 'job spark-ref-seed' { kc wait --for=condition=complete job/spark-ref-seed --timeout "${TimeoutSec}s" }
+foreach ($r in 'deployment/spark-bronze', 'deployment/spark-silver', 'deployment/spark-gold', 'deployment/superset') {
+    Invoke-Native "rollout $r" { kc rollout status $r --timeout "${TimeoutSec}s" }
+}
+
+Write-Step '7. Port-forwards'
+& scripts\k8s_ports.ps1
+kc get pods -o wide
+Write-Host ("`nGNIP is running on Kubernetes ({0:mm\:ss}). Superset http://127.0.0.1:8088" -f $watch.Elapsed) -ForegroundColor Green

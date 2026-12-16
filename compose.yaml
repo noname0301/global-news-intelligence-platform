@@ -1,5 +1,5 @@
-# Local development stack (Docker Compose). Kubernetes manifests come later;
-# Compose is the dev loop only. Secrets come from .env (copy .env.example).
+# Local development stack (Docker Compose). The deployment is Kubernetes: deployment/k8s
+# (scripts/k8s_up.ps1). Compose is the dev loop. Secrets come from .env (copy .env.example).
 # Host ports are bound to 127.0.0.1 only.
 name: gnip
 

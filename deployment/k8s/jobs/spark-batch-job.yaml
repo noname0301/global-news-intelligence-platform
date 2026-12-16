@@ -1,0 +1,76 @@
+# On-demand Spark batch job (A1, A2, serving reload): a TEMPLATE, not part of kustomization.yaml.
+# scripts/k8s_job.ps1 fills in the placeholders (upper-case words between double underscores) and
+# applies it, so each run is a fresh Job: the job name (e.g. spark-a1), the spark-conf ConfigMap the
+# streaming jobs use (its name carries a content hash), the executor sizing, and the program with its
+# arguments as YAML list items. (This comment avoids the placeholders themselves: they are replaced
+# everywhere.)
+# Same driver setup as the streaming jobs (deployment/k8s/spark.yaml), plus the ClickHouse writer:
+# A1 and A2 copy their results for the analytics dashboard, the serving reload copies Gold.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __NAME__
+  namespace: gnip
+  labels: {app.kubernetes.io/part-of: gnip, app: __NAME__}
+spec:
+  backoffLimit: 0                 # a failed analysis is reported, not retried
+  ttlSecondsAfterFinished: 86400  # removed a day after it finishes (its logs with it)
+  template:
+    metadata:
+      labels: {app: __NAME__, role: spark-driver}
+    spec:
+      serviceAccountName: spark
+      enableServiceLinks: false
+      restartPolicy: Never
+      initContainers:
+        - name: wait-catalog
+          image: busybox:1.37
+          command: ["sh", "-c", "until wget -qO- http://iceberg-rest:8181/v1/config >/dev/null 2>&1; do echo waiting for the catalog; sleep 3; done"]
+      containers:
+        - name: driver
+          image: gnip/spark-app:dev
+          imagePullPolicy: Never
+          command: ["/opt/spark/bin/spark-submit"]
+          args:
+            - --conf
+            - spark.driver.host=$(POD_IP)
+            - --conf
+            - spark.kubernetes.driver.pod.name=$(POD_NAME)
+            - --conf
+            - spark.kubernetes.executor.podNamePrefix=__NAME__
+            - --conf
+            - spark.executor.instances=__EXECUTORS__
+            - --conf
+            - spark.executor.cores=__EXECUTOR_CORES__
+            - --conf
+            - spark.kubernetes.executor.request.cores=1
+            - --conf
+            - spark.executor.memory=__EXECUTOR_MEMORY__
+__APP_ARGS__
+          env:
+            - name: POD_IP
+              valueFrom: {fieldRef: {fieldPath: status.podIP}}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_ACCESS_KEY}}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_SECRET_KEY}}
+            - name: AWS_REGION
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: S3_REGION}}
+            - name: AWS_DEFAULT_REGION
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: S3_REGION}}
+            - {name: CLICKHOUSE_HOST, value: clickhouse}
+            - {name: CLICKHOUSE_PORT, value: "8123"}
+            - {name: CLICKHOUSE_USER, value: gnip_writer}
+            - {name: CLICKHOUSE_DATABASE, value: gnip}
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: CLICKHOUSE_WRITER_PASSWORD}}
+          resources:
+            requests: {cpu: 500m, memory: 1536Mi}
+            limits: {memory: 2560Mi}
+          volumeMounts:
+            - {name: spark-conf, mountPath: /opt/spark/conf/spark-defaults.conf, subPath: spark-defaults.conf}
+      volumes:
+        - name: spark-conf
+          configMap: {name: __SPARK_CONF__}

@@ -1,0 +1,6 @@
+# Build context = repository root: send only what the image copies (data/raw alone is >100 MB).
+*
+!streaming/
+!analytics/
+!data/lookups/
+**/__pycache__

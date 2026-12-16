@@ -27,7 +27,9 @@ def create(bootstrap: str, partitions: int, replication: int) -> int:
     ]
     existing = set(admin.list_topics(timeout=15).topics)
     rc = 0
-    for topic, fut in admin.create_topics([t for t in wanted if t.topic not in existing]).items():
+    missing = [t for t in wanted if t.topic not in existing]
+    # create_topics rejects an empty list: when every topic exists, there is nothing to do (idempotent)
+    for topic, fut in (admin.create_topics(missing).items() if missing else []):
         try:
             fut.result()
             print(f"created  {topic}")

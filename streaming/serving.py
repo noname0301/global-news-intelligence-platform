@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -84,15 +85,28 @@ class ClickHouseConfig:
                    database=os.environ.get("CLICKHOUSE_DATABASE", "gnip"))
 
 
-_clients: dict[ClickHouseConfig, object] = {}
+# One client per driver THREAD. Gold's streaming queries run their foreachBatch functions in parallel
+# threads; a shared client means a shared ClickHouse session, and ClickHouse runs one query per session
+# at a time ("Attempt to execute concurrent queries within the same session"): colliding inserts failed
+# or waited for the session (micro-batches stalled for 2 hours on Kubernetes). Inserts need no session
+# at all, and a request timeout turns a stuck request into a retry.
+_local = threading.local()
+
+
+def _clients() -> dict:
+    if not hasattr(_local, "clients"):
+        _local.clients = {}
+    return _local.clients
 
 
 def _client(cfg: ClickHouseConfig):
     import clickhouse_connect  # imported lazily: only the Gold driver needs it
-    if cfg not in _clients:
-        _clients[cfg] = clickhouse_connect.get_client(host=cfg.host, port=cfg.port, username=cfg.user,
-                                                      password=cfg.password, database=cfg.database)
-    return _clients[cfg]
+    clients = _clients()
+    if cfg not in clients:
+        clients[cfg] = clickhouse_connect.get_client(
+            host=cfg.host, port=cfg.port, username=cfg.user, password=cfg.password, database=cfg.database,
+            autogenerate_session_id=False, send_receive_timeout=120)
+    return clients[cfg]
 
 
 def to_rows(pdf: pd.DataFrame, key_columns: list[str]) -> list[list]:
@@ -123,7 +137,7 @@ def insert(cfg: ClickHouseConfig, table: str, pdf: pd.DataFrame, key_columns: li
             _client(cfg).insert(table, rows, column_names=list(pdf.columns))
             return
         except Exception as e:  # network errors, server restarts: retry with a fresh client
-            _clients.pop(cfg, None)
+            _clients().pop(cfg, None)
             if attempt == retries:
                 raise
             log.warning("clickhouse insert into %s failed (attempt %d/%d): %s", table, attempt, retries, e)

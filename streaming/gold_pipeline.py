@@ -233,6 +233,12 @@ def main(argv: list[str] | None = None) -> int:
         log.warning("serving copy disabled (CLICKHOUSE_HOST not set or --no-serving): Iceberg only")
 
     def stream(table: str) -> DataFrame:
+        # Whole Silver snapshots, never a row cap (streaming-max-rows-per-micro-batch): Iceberg applies
+        # a cap file by file, also in the middle of a snapshot, and every file of a Silver snapshot
+        # spans hours of publication time. A batch ending mid-snapshot moves the watermark to the
+        # snapshot's latest time, and the rest of the snapshot then arrives "late" and is dropped by
+        # the 30-minute windows (measured on Kubernetes: up to 91k events a day missing from G1).
+        # Batch size is bounded upstream instead: Silver's --max-rows keeps each snapshot small.
         return spark.readStream.format("iceberg").load(table)
 
     queries = [

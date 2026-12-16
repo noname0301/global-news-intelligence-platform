@@ -1,0 +1,54 @@
+# GNIP on Kubernetes (Minikube). Everything goes into the "gnip" namespace.
+#
+# Deploy with scripts/k8s_up.ps1 (builds the images, applies this, runs the init jobs, waits). By hand:
+#   kubectl kustomize --load-restrictor LoadRestrictionsNone deployment/k8s | kubectl apply -f -
+# --load-restrictor is needed because the generators below read files from the repository (one copy
+# of each config file, shared with Docker Compose) and .env, which sit outside this folder.
+#
+# ConfigMaps get a content hash in their name: editing a config file and applying again rolls the pods
+# that use it. The Secret keeps a fixed name (gnip-secrets) because the Spark executor pods reference
+# it by name from spark-defaults.conf; after changing .env, restart the pods (kubectl rollout restart).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: gnip
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: gnip
+    includeSelectors: false
+
+resources:
+  - namespace.yaml
+  - kafka.yaml
+  - ingestion.yaml
+  - minio.yaml
+  - iceberg-rest.yaml
+  - clickhouse.yaml
+  - superset.yaml
+  - spark.yaml
+
+configMapGenerator:
+  - name: spark-conf
+    files:
+      - spark/spark-defaults.conf
+  - name: minio-init
+    files:
+      - ../../storage/minio/init-buckets.sh
+  - name: clickhouse-init
+    files:
+      - ../../storage/clickhouse/init.sh
+      - ../../storage/clickhouse/schema.sql
+  - name: superset-gnip
+    files:
+      - ../../superset/superset_config.py
+      - ../../superset/bootstrap.sh
+      - ../../superset/build_bundle.py
+      - ../../superset/import_assets.py
+
+secretGenerator:
+  - name: gnip-secrets
+    envs:
+      - ../../.env
+    options:
+      disableNameSuffixHash: true

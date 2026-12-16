@@ -56,6 +56,38 @@ python -m ingestion.ingestion_scheduler --speed 180
 
 Repeating the live part requires either a reset (steps 1–5) or new days downloaded. Re-sending with `--force` is deduplicated by Silver, so the dashboard does not change.
 
+## Run on Kubernetes (Minikube)
+
+The same system on Kubernetes: manifests in [deployment/k8s/](deployment/k8s/), organised with Kustomize (built into `kubectl`). Docker Compose stays the fast development loop; Kubernetes is the deployment.
+
+**Machine:** Docker Desktop needs about 24 GB for the cluster (the default WSL2 limit of half the RAM, 16 GB here, starved Kafka and Spark under the 10-day load). Set it in `C:\Users\<you>\.wslconfig`:
+```ini
+[wsl2]
+memory=24GB
+processors=16
+```
+then `wsl --shutdown` and restart Docker Desktop.
+
+```powershell
+# Needs Docker Desktop, minikube and kubectl. Build the base images once with Docker Compose:
+docker compose build
+# Create/start the "gnip" Minikube profile (14 CPUs, 18 GB), load and build the images, apply
+# deployment/k8s, run the init jobs (bucket, ClickHouse schema, Kafka topics, reference tables),
+# wait for every component and open port-forwards (about 3 minutes from scratch):
+powershell -ExecutionPolicy Bypass -File scripts\k8s_up.ps1            # -Reset deletes all GNIP data first
+# Publish: copies the files onto the Minikube node and runs the producer as a Job IN the cluster
+# (no port-forward in the data path; its ledger is on a volume, so a re-run resumes):
+powershell -ExecutionPolicy Bypass -File scripts\k8s_publish.ps1 -SourceDir data\raw -Speed 3600
+# Batch jobs (A1/A2 pause the streaming jobs while they run, as with Compose):
+powershell -ExecutionPolicy Bypass -File scripts\k8s_job.ps1 a1        # also: a2, serving-reload
+```
+
+- **Same addresses as Compose** through `scripts/k8s_ports.ps1` (port-forwards; they stop after a connection error or a pod restart, so re-run it when a page stops loading): Superset http://127.0.0.1:8088, ClickHouse http://127.0.0.1:8123/play, MinIO console http://127.0.0.1:9001, Spark UIs :4041–4043.
+- **Spark runs natively on Kubernetes:** each streaming job is a Deployment whose pod is the Spark driver; the driver creates its executor pods (`bronze-exec-1`, …) through the Kubernetes API. The code is baked into `gnip/spark-app:dev` ([deployment/docker/spark-app/Dockerfile](deployment/docker/spark-app/Dockerfile)), rebuilt by `k8s_up.ps1`.
+- **Config files are not copied:** Kustomize generates the ConfigMaps from the repository's files (`spark-defaults.conf` for Kubernetes, ClickHouse schema, Superset bundle) and the Secret from `.env`.
+- **State:** Kafka, MinIO, ClickHouse, the catalog and Superset's database use PersistentVolumeClaims; checkpoints are on MinIO.
+- Inspect: `kubectl --context gnip -n gnip get pods`, logs: `kubectl --context gnip -n gnip logs deploy/spark-gold`.
+
 ## End-to-end test
 
 `scripts/e2e_test.ps1` checks the whole chain from an empty state: files → producer → Kafka → Bronze → ref seed → Silver → Gold in MinIO → ClickHouse → Superset, then a restart, a ledger re-run and a full re-send (deduplication), and runs every dashboard chart's query (both dashboards). 48 checks; expected counts are computed from `data/raw`. **It deletes the Kafka, MinIO, catalog, ClickHouse and Superset volumes first; `data/raw` is never touched.** It ends with PASS/FAIL (exit code 0/1) and leaves the stack running with all data loaded.

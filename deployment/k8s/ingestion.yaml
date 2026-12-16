@@ -1,0 +1,33 @@
+# Ingestion on Kubernetes: the Python producer and topic setup (ingestion/) run as Jobs next to Kafka
+# (kafka:29092), so no port-forward sits in the data path.
+#   kafka-topics (init Job, every deploy): creates the topics if missing (idempotent)
+#   the producer: on demand, scripts/k8s_publish.ps1 (template deployment/k8s/jobs/producer-job.yaml)
+# ingestion-state keeps the producer's ledger, so an interrupted publish resumes where it stopped.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ingestion-state
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 100Mi}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kafka-topics
+spec:
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      initContainers:
+        - name: wait-kafka
+          image: busybox:1.37
+          command: ["sh", "-c", "until nc -z kafka 29092; do echo waiting for kafka; sleep 3; done"]
+      containers:
+        - name: topics
+          image: gnip/ingestion:dev
+          imagePullPolicy: Never
+          args: ["ingestion.topics", "create", "--bootstrap", "kafka:29092"]

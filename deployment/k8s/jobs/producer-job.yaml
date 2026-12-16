@@ -1,0 +1,43 @@
+# Producer run (on demand): a TEMPLATE, not part of kustomization.yaml. scripts/k8s_publish.ps1 copies
+# the GDELT files onto the Minikube node, fills in the placeholders (upper-case words between double
+# underscores: the node folder and the producer's options) and applies it.
+# The ledger lives on the ingestion-state volume: re-running skips files already published.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: producer
+  namespace: gnip
+  labels: {app.kubernetes.io/part-of: gnip, app: producer}
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels: {app: producer}
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 1000        # the image runs as uid 1000; the ledger volume must be writable
+      containers:
+        - name: producer
+          image: gnip/ingestion:dev
+          imagePullPolicy: Never
+          args:
+            - ingestion.ingestion_scheduler
+            - --source-dir
+            - /data/raw
+            - --ledger
+            - /state/ingestion_ledger.jsonl
+__PRODUCER_ARGS__
+          resources:
+            requests: {cpu: 500m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          volumeMounts:
+            - {name: raw, mountPath: /data/raw, readOnly: true}
+            - {name: state, mountPath: /state}
+      volumes:
+        - name: raw
+          hostPath: {path: __NODE_DIR__, type: Directory}
+        - name: state
+          persistentVolumeClaim: {claimName: ingestion-state}

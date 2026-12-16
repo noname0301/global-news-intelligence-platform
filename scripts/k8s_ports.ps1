@@ -1,0 +1,75 @@
+<#
+Port-forwards from localhost to the GNIP services on Kubernetes (Minikube profile "gnip"), the same
+ports as Docker Compose, so the producer, the browser and the e2e checks use the same addresses:
+
+  Kafka 127.0.0.1:9092 (host producer)   Superset http://127.0.0.1:8088   ClickHouse http://127.0.0.1:8123/play
+  MinIO console http://127.0.0.1:9001     Iceberg REST http://127.0.0.1:8181
+  Spark UIs: Bronze :4041, Silver :4042, Gold :4043
+
+Each forward runs as a hidden kubectl process; their PIDs are kept in state/k8s_port_forwards.json.
+Re-running the script first stops the previous forwards (a forward dies when its pod restarts).
+
+  powershell -ExecutionPolicy Bypass -File scripts\k8s_ports.ps1          # (re)start all
+  powershell -ExecutionPolicy Bypass -File scripts\k8s_ports.ps1 -Only kafka
+  powershell -ExecutionPolicy Bypass -File scripts\k8s_ports.ps1 -Stop
+#>
+param(
+    [switch]$Stop,
+    [string[]]$Only = @()   # names from $forwards below, e.g. -Only kafka
+)
+$ErrorActionPreference = 'Stop'
+Set-Location (Split-Path -Parent $PSScriptRoot)
+$stateFile = 'state/k8s_port_forwards.json'
+$ns = 'gnip'
+
+# name -> target and "local:remote" ports
+$forwards = [ordered]@{
+    kafka        = @('svc/kafka', '9092:9092')
+    superset     = @('svc/superset', '8088:8088')
+    clickhouse   = @('svc/clickhouse', '8123:8123')
+    minio        = @('svc/minio', '9001:9001')
+    iceberg      = @('svc/iceberg-rest', '8181:8181')
+    'ui-bronze'  = @('deploy/spark-bronze', '4041:4040')
+    'ui-silver'  = @('deploy/spark-silver', '4042:4040')
+    'ui-gold'    = @('deploy/spark-gold', '4043:4040')
+}
+
+function Stop-Forwards([string[]]$names) {
+    if (-not (Test-Path $stateFile)) { return }
+    $state = Get-Content $stateFile -Raw | ConvertFrom-Json
+    $keep = @{}
+    foreach ($p in $state.PSObject.Properties) {
+        if ($names.Count -eq 0 -or $names -contains $p.Name) {
+            Stop-Process -Id $p.Value -Force -ErrorAction SilentlyContinue
+            Wait-Process -Id $p.Value -Timeout 10 -ErrorAction SilentlyContinue   # free the port first
+        } else { $keep[$p.Name] = $p.Value }
+    }
+    if ($keep.Count) { $keep | ConvertTo-Json | Set-Content $stateFile } else { Remove-Item $stateFile }
+}
+
+Stop-Forwards $Only
+if ($Stop) { Write-Host 'port-forwards stopped'; return }
+
+New-Item -ItemType Directory -Force state | Out-Null
+$state = @{}
+if (Test-Path $stateFile) { (Get-Content $stateFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $state[$_.Name] = $_.Value } }
+foreach ($name in $forwards.Keys) {
+    if ($Only.Count -and $Only -notcontains $name) { continue }
+    $target, $ports = $forwards[$name]
+    $p = Start-Process kubectl -ArgumentList @('--context', 'gnip', '-n', $ns, 'port-forward', '--address', '127.0.0.1', $target, $ports) `
+        -WindowStyle Hidden -PassThru
+    $state[$name] = $p.Id
+    Write-Host ("{0,-11} 127.0.0.1:{1}  -> {2}" -f $name, ($ports -split ':')[0], $target)
+}
+$state | ConvertTo-Json | Set-Content $stateFile
+
+# A forward exits at once if its port is still taken or its pod is not running: check each one listens.
+foreach ($name in $forwards.Keys) {
+    if ($Only.Count -and $Only -notcontains $name) { continue }
+    $port = [int](($forwards[$name][1] -split ':')[0])
+    $deadline = (Get-Date).AddSeconds(15)
+    while (-not (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)) {
+        if ((Get-Date) -gt $deadline) { Write-Warning "$name is not listening on 127.0.0.1:$port (pod not running?)"; break }
+        Start-Sleep -Milliseconds 300
+    }
+}

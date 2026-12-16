@@ -1,0 +1,126 @@
+# Dashboards: Apache Superset on ClickHouse, with PostgreSQL for Superset's own metadata.
+# The superset/ files (config, bootstrap, bundle builder, importer) come in as a ConfigMap generated
+# from the repo by kustomization.yaml: the same files as Docker Compose, one copy.
+apiVersion: v1
+kind: Service
+metadata:
+  name: superset-db
+spec:
+  selector: {app: superset-db}
+  ports:
+    - {name: postgres, port: 5432, targetPort: 5432}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: superset-db
+spec:
+  serviceName: superset-db
+  replicas: 1
+  selector:
+    matchLabels: {app: superset-db}
+  template:
+    metadata:
+      labels: {app: superset-db}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17.12-alpine
+          ports:
+            - {containerPort: 5432}
+          env:
+            - {name: POSTGRES_USER, value: superset}
+            - {name: POSTGRES_DB, value: superset}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: SUPERSET_DB_PASSWORD}}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}   # a subfolder of the volume
+          readinessProbe:
+            exec: {command: ["pg_isready", "-U", "superset", "-d", "superset"]}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 1Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: superset
+spec:
+  selector: {app: superset}
+  ports:
+    - {name: http, port: 8088, targetPort: 8088}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: superset
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # the bootstrap migrates and imports: never two at once
+  selector:
+    matchLabels: {app: superset}
+  template:
+    metadata:
+      labels: {app: superset}
+    spec:
+      # A Service named "superset" makes Kubernetes inject SUPERSET_PORT=tcp://..., which the image's
+      # start script reads as its own port ("'tcp' is not a valid port number"). No service links.
+      enableServiceLinks: false
+      initContainers:
+        - name: wait-db
+          image: busybox:1.37
+          command: ["sh", "-c", "until nc -z superset-db 5432; do echo waiting for superset-db; sleep 2; done"]
+        # the dashboards read ClickHouse views: wait until clickhouse-init has created them
+        - name: wait-clickhouse-schema
+          image: busybox:1.37
+          command:
+            - sh
+            - -c
+            - >-
+              until wget -qO- --header "X-ClickHouse-User: superset" --header "X-ClickHouse-Key: $CH_PW"
+              "http://clickhouse:8123/?query=EXISTS%20TABLE%20gnip.v_events_15m" 2>/dev/null | grep -q 1;
+              do echo waiting for the clickhouse schema; sleep 3; done
+          env:
+            - name: CH_PW
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: CLICKHOUSE_SUPERSET_PASSWORD}}
+      containers:
+        - name: superset
+          image: gnip/superset:6.1.0
+          imagePullPolicy: Never
+          command: ["bash", "-c", "bash /app/gnip/bootstrap.sh && exec /app/docker/entrypoints/run-server.sh"]
+          ports:
+            - {containerPort: 8088}
+          env:
+            - {name: SUPERSET_CONFIG_PATH, value: /app/gnip/superset_config.py}
+            - name: SUPERSET_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: SUPERSET_SECRET_KEY}}
+            - name: SUPERSET_DB_PASSWORD
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: SUPERSET_DB_PASSWORD}}
+            - name: SUPERSET_ADMIN_USER
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: SUPERSET_ADMIN_USER}}
+            - name: SUPERSET_ADMIN_PASSWORD
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: SUPERSET_ADMIN_PASSWORD}}
+            - name: CLICKHOUSE_SUPERSET_PASSWORD
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: CLICKHOUSE_SUPERSET_PASSWORD}}
+          readinessProbe:
+            httpGet: {path: /health, port: 8088}
+            initialDelaySeconds: 60
+            periodSeconds: 10
+            failureThreshold: 30
+          resources:
+            requests: {cpu: 250m, memory: 768Mi}
+            limits: {memory: 1536Mi}
+          volumeMounts:
+            - {name: gnip, mountPath: /app/gnip}
+      volumes:
+        - name: gnip
+          configMap: {name: superset-gnip}

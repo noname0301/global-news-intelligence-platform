@@ -1,0 +1,316 @@
+# Spark on Kubernetes (native mode). Memory is the scarce resource on one Minikube node: Silver
+# and Gold use ONE executor with 2 cores (one JVM) rather than two executors with 1 core each.
+# Each streaming job is a Deployment whose pod is the Spark DRIVER
+# (client mode); the driver asks the Kubernetes API for its EXECUTOR pods (spark-defaults.conf:
+# image, sizes, S3 secret). Executor pods are owned by the driver pod, so they disappear with it.
+#   - replicas 1 + Recreate: two drivers must never write the same checkpoint
+#   - restarts: Kubernetes restarts a failed driver; the job resumes from its checkpoint on MinIO
+#   - init containers wait for what each job reads, so the start order is deterministic
+# The batch jobs (ref seed, analytics, serving reload) run as Jobs with the same driver settings.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: spark
+---
+# What a driver may do in its namespace: create and clean up its executor pods (and the services and
+# config maps Spark creates for them).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: spark-driver
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, configmaps, persistentvolumeclaims]
+    verbs: [create, get, list, watch, delete, deletecollection, patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: spark-driver
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: spark-driver
+subjects:
+  - kind: ServiceAccount
+    name: spark
+---
+# ------------------------------------------------------------------ Bronze: Kafka -> bronze.events
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-bronze
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: spark-bronze}
+  template:
+    metadata:
+      labels: {app: spark-bronze, role: spark-driver}
+    spec:
+      serviceAccountName: spark
+      enableServiceLinks: false
+      initContainers:
+        - name: wait-topic
+          image: confluentinc/cp-kafka:8.4.1
+          command: ["bash", "-c", "until kafka-topics --bootstrap-server kafka:29092 --describe --topic gdelt.events.raw >/dev/null 2>&1; do echo 'waiting for topic gdelt.events.raw (python -m ingestion.topics create)'; sleep 5; done"]
+        - name: wait-catalog
+          image: busybox:1.37
+          command: ["sh", "-c", "until wget -qO- http://iceberg-rest:8181/v1/config >/dev/null 2>&1; do echo waiting for the catalog; sleep 3; done"]
+      containers:
+        - name: driver
+          image: gnip/spark-app:dev
+          imagePullPolicy: Never
+          command: ["/opt/spark/bin/spark-submit"]
+          args:
+            - --conf
+            - spark.driver.host=$(POD_IP)
+            - --conf
+            - spark.kubernetes.driver.pod.name=$(POD_NAME)
+            - --conf
+            - spark.kubernetes.executor.podNamePrefix=bronze
+            - --conf
+            - spark.executor.instances=1
+            - /opt/app/streaming/bronze_pipeline.py
+            - --max-offsets             # bounded micro-batches: bounded memory, whatever backlog is waiting
+            - "100000"
+          env:
+            - name: POD_IP
+              valueFrom: {fieldRef: {fieldPath: status.podIP}}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_ACCESS_KEY}}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_SECRET_KEY}}
+            - name: AWS_REGION
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: S3_REGION}}
+            - name: AWS_DEFAULT_REGION
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: S3_REGION}}
+          ports:
+            - {name: ui, containerPort: 4040}
+          resources:
+            requests: {cpu: 250m, memory: 1Gi}
+            limits: {memory: 2Gi}
+          volumeMounts:
+            - {name: spark-conf, mountPath: /opt/spark/conf/spark-defaults.conf, subPath: spark-defaults.conf}
+      volumes:
+        - name: spark-conf
+          configMap: {name: spark-conf}
+---
+# ------------------------------------------------------------------ Silver: bronze -> silver (+ quarantine)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-silver
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: spark-silver}
+  template:
+    metadata:
+      labels: {app: spark-silver, role: spark-driver}
+    spec:
+      serviceAccountName: spark
+      enableServiceLinks: false
+      initContainers:
+        # Silver joins the lookups: wait until spark-ref-seed has written them
+        - name: wait-ref-tables
+          image: busybox:1.37
+          command: ["sh", "-c", "until wget -qO- http://iceberg-rest:8181/v1/namespaces/ref/tables/cameo_event_codes >/dev/null 2>&1; do echo waiting for the ref tables; sleep 5; done"]
+        - name: wait-bronze
+          image: busybox:1.37
+          command: ["sh", "-c", "until wget -qO- http://iceberg-rest:8181/v1/namespaces/bronze/tables/events >/dev/null 2>&1; do echo waiting for bronze.events; sleep 5; done"]
+      containers:
+        - name: driver
+          image: gnip/spark-app:dev
+          imagePullPolicy: Never
+          command: ["/opt/spark/bin/spark-submit"]
+          args:
+            - --conf
+            - spark.driver.host=$(POD_IP)
+            - --conf
+            - spark.kubernetes.driver.pod.name=$(POD_NAME)
+            - --conf
+            - spark.kubernetes.executor.podNamePrefix=silver
+            - --conf
+            - spark.executor.instances=1
+            - --conf
+            - spark.executor.cores=2              # 2 tasks at a time, as spark.cores.max=2 in Compose
+            - --conf
+            - spark.kubernetes.executor.request.cores=1
+            - --conf
+            - spark.executor.memoryOverhead=1g   # Python workers + RocksDB outside the heap
+            - /opt/app/streaming/silver_pipeline.py
+            # Bounded micro-batches, bounded memory whatever backlog waits. Safe here: Silver only
+            # deduplicates (1-day watermark), and a split Bronze snapshot spans a few hours.
+            - --max-rows
+            - "50000"
+          env:
+            - name: POD_IP
+              valueFrom: {fieldRef: {fieldPath: status.podIP}}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_ACCESS_KEY}}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_SECRET_KEY}}
+            - name: AWS_REGION
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: S3_REGION}}
+            - name: AWS_DEFAULT_REGION
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: S3_REGION}}
+          ports:
+            - {name: ui, containerPort: 4040}
+          resources:
+            requests: {cpu: 250m, memory: 1Gi}
+            limits: {memory: 2Gi}
+          volumeMounts:
+            - {name: spark-conf, mountPath: /opt/spark/conf/spark-defaults.conf, subPath: spark-defaults.conf}
+      volumes:
+        - name: spark-conf
+          configMap: {name: spark-conf}
+---
+# ------------------------------------------------------------------ Gold: silver -> gold + ClickHouse
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-gold
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: spark-gold}
+  template:
+    metadata:
+      labels: {app: spark-gold, role: spark-driver}
+    spec:
+      serviceAccountName: spark
+      enableServiceLinks: false
+      initContainers:
+        - name: wait-silver
+          image: busybox:1.37
+          command: ["sh", "-c", "until wget -qO- http://iceberg-rest:8181/v1/namespaces/silver/tables/events >/dev/null 2>&1 && wget -qO- http://iceberg-rest:8181/v1/namespaces/silver/tables/events_quarantine >/dev/null 2>&1; do echo waiting for the silver tables; sleep 5; done"]
+        # Gold writes the ClickHouse serving copy: wait until clickhouse-init has created the schema
+        - name: wait-clickhouse-schema
+          image: busybox:1.37
+          command:
+            - sh
+            - -c
+            - >-
+              until wget -qO- --header "X-ClickHouse-User: gnip_writer" --header "X-ClickHouse-Key: $CH_PW"
+              "http://clickhouse:8123/?query=EXISTS%20TABLE%20gnip.events_15m" 2>/dev/null | grep -q 1;
+              do echo waiting for the clickhouse schema; sleep 3; done
+          env:
+            - name: CH_PW
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: CLICKHOUSE_WRITER_PASSWORD}}
+      containers:
+        - name: driver
+          image: gnip/spark-app:dev
+          imagePullPolicy: Never
+          command: ["/opt/spark/bin/spark-submit"]
+          args:
+            - --conf
+            - spark.driver.host=$(POD_IP)
+            - --conf
+            - spark.kubernetes.driver.pod.name=$(POD_NAME)
+            - --conf
+            - spark.kubernetes.executor.podNamePrefix=gold
+            - --conf
+            - spark.executor.instances=1
+            - --conf
+            - spark.executor.cores=2              # 2 tasks at a time, as spark.cores.max=2 in Compose
+            - --conf
+            - spark.kubernetes.executor.request.cores=1
+            - --conf
+            - spark.executor.memoryOverhead=1536m   # Python workers + RocksDB outside the heap
+            # No row cap on Gold: it must read whole Silver snapshots, or its windows drop rows as late
+            # (see stream() in gold_pipeline.py). Silver's cap keeps those snapshots small.
+            - /opt/app/streaming/gold_pipeline.py
+          env:
+            - name: POD_IP
+              valueFrom: {fieldRef: {fieldPath: status.podIP}}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_ACCESS_KEY}}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_SECRET_KEY}}
+            - name: AWS_REGION
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: S3_REGION}}
+            - name: AWS_DEFAULT_REGION
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: S3_REGION}}
+            # ClickHouse serving copy (least-privilege writer)
+            - {name: CLICKHOUSE_HOST, value: clickhouse}
+            - {name: CLICKHOUSE_PORT, value: "8123"}
+            - {name: CLICKHOUSE_USER, value: gnip_writer}
+            - {name: CLICKHOUSE_DATABASE, value: gnip}
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: CLICKHOUSE_WRITER_PASSWORD}}
+          ports:
+            - {name: ui, containerPort: 4040}
+          resources:
+            # 7 queries; ClickHouse writes go through pandas in the driver's Python process
+            requests: {cpu: 250m, memory: 1536Mi}
+            limits: {memory: 3Gi}
+          volumeMounts:
+            - {name: spark-conf, mountPath: /opt/spark/conf/spark-defaults.conf, subPath: spark-defaults.conf}
+      volumes:
+        - name: spark-conf
+          configMap: {name: spark-conf}
+---
+# ------------------------------------------------------------------ Ref seed (batch): data/lookups -> ref.*
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: spark-ref-seed
+spec:
+  backoffLimit: 4
+  template:
+    metadata:
+      labels: {app: spark-ref-seed, role: spark-driver}
+    spec:
+      serviceAccountName: spark
+      enableServiceLinks: false
+      restartPolicy: OnFailure
+      initContainers:
+        - name: wait-catalog
+          image: busybox:1.37
+          command: ["sh", "-c", "until wget -qO- http://iceberg-rest:8181/v1/config >/dev/null 2>&1; do echo waiting for the catalog; sleep 3; done"]
+      containers:
+        - name: driver
+          image: gnip/spark-app:dev
+          imagePullPolicy: Never
+          command: ["/opt/spark/bin/spark-submit"]
+          args:
+            - --conf
+            - spark.driver.host=$(POD_IP)
+            - --conf
+            - spark.kubernetes.driver.pod.name=$(POD_NAME)
+            - --conf
+            - spark.kubernetes.executor.podNamePrefix=ref-seed
+            - --conf
+            - spark.executor.instances=1
+            - /opt/app/streaming/ref_seed.py
+          env:
+            - name: POD_IP
+              valueFrom: {fieldRef: {fieldPath: status.podIP}}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_ACCESS_KEY}}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_SECRET_KEY}}
+            - name: AWS_REGION
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: S3_REGION}}
+            - name: AWS_DEFAULT_REGION
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: S3_REGION}}
+          resources:
+            requests: {cpu: 250m, memory: 1Gi}
+            limits: {memory: 2Gi}
+          volumeMounts:
+            - {name: spark-conf, mountPath: /opt/spark/conf/spark-defaults.conf, subPath: spark-defaults.conf}
+      volumes:
+        - name: spark-conf
+          configMap: {name: spark-conf}
