@@ -520,7 +520,7 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 
 ## 15. Lessons learned
 
-These are the lessons that shaped the project most: two technology choices and the problems that changed the design. Each notes the guideline category it belongs to. Lessons 10–12 come from the Kubernetes and monitoring stages; lessons from the 30 GB backfill will be added when it is done.
+These are the lessons that shaped the project most: two technology choices and the problems that changed the design. Each notes the guideline category it belongs to. Lessons 10–12 come from the Kubernetes and monitoring stages. Every mistake found and fixed during development, the raw material for these lessons, is listed in [fixes_log.md](fixes_log.md).
 
 ### Lesson 1: Iceberg instead of plain Parquet folders
 
