@@ -24,8 +24,10 @@ _ids = iter(range(1, 1000))
 GREEN, ORANGE, RED, BLUE = "green", "orange", "red", "blue"
 
 
-def prom(expr: str, legend: str = "") -> dict:
-    return {"datasource": PROM, "expr": expr, "legendFormat": legend, "instant": False}
+def prom(expr: str, legend: str = "", instant: bool = False) -> dict:
+    """instant=True: the value now only. A range query keeps every series seen in the time range,
+    so a per-pod panel would also list pods deleted since (each restart or rollout is a new pod name)."""
+    return {"datasource": PROM, "expr": expr, "legendFormat": legend, "instant": instant, "range": not instant}
 
 
 def ch(sql: str) -> dict:
@@ -136,9 +138,11 @@ panels = [
 
     row("3. Are we running out of resources?", 17),
     bars("Memory per pod (share of its limit)",
-         [prom('topk(10, max by (pod) (container_memory_working_set_bytes{namespace="gnip"}) / '
-               'sum by (pod) (kube_pod_container_resource_limits{namespace="gnip", resource="memory"}))', "{{pod}}")],
-         (0, 18, 14, 10), "The 10 fullest pods. At 100% the kernel kills the container (out-of-memory).",
+         [prom('topk(10, (max by (pod) (container_memory_working_set_bytes{namespace="gnip"}) / '
+               'sum by (pod) (kube_pod_container_resource_limits{namespace="gnip", resource="memory"})) '
+               f'{CURRENT})', "{{pod}}", instant=True)],
+         (0, 18, 14, 10), "The 10 fullest pods right now (pods that exist; earlier pods are not shown). "
+         "At 100% the kernel kills the container (out-of-memory).",
          steps=((GREEN, None), (ORANGE, 0.8), (RED, 0.95))),
     gauge("Node memory used",
           [prom("1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes")],
