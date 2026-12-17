@@ -194,6 +194,22 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 - **Native memory (later the same day):** the Gold and Silver executors still peaked at 95–97% of their limits. Inside the JVM: ~100 glibc malloc arenas, and 96 S3A client thread pools (up to 1,800 threads in Gold's executor) because Spark's default checkpoint manager (`FileContext`) builds a new S3A client on nearly every call. Fixed with `spark.sql.streaming.checkpointFileManagerClass = FileSystemBasedCheckpointFileManager` and `MALLOC_ARENA_MAX=2` (executors and drivers, Compose and Kubernetes). 9-day preload peaks: Gold executor 97% → 83% (1,783 → 321 threads), Silver executor 95% → 79%, Gold driver 74% → 56%; one day at max speed: Gold executor 79% → 70%. Kubernetes e2e 51/51 with the new settings.
 - **Verified (9 + 1 days):** prepare 7:45 after the deploy; restore 96 s, after which every count (Kafka, Bronze, Silver, G1, G3, G5, ClickHouse, ledger, analytics) equals the snapshot; streaming the day again (180× → 900× → pause → resume → max) gives exactly the full 10-day results (1,524,281 events, G5 280,929), no pod restarts.
 
+## Pipeline audit under load (2026-12-17)
+
+**Method:** the heaviest load available, run three times from a reset: 9 days preloaded at 3600× (1,396,185 events) through Kafka → Bronze → Silver → Gold → ClickHouse, then A1/A2 and the demo snapshot; plus one day at max speed. Measured from Prometheus over the load window (peak RSS, CPU, threads per pod; batch duration, rows, state and dropped rows per query; trend first vs last third), all logs, ClickHouse's query log and parts, and Iceberg's metadata tables. Results identical in every run (G1 1,396,185 events in 76,698 windows, G6 1,391,734 valid rows); no restart, no OOM kill.
+
+| Area | Finding | Decision |
+|---|---|---|
+| Memory | Executors peak at 81–85% (Silver, Gold), drivers 37–64%, node 63%, memory pressure 0–0.3% | Fine after the native-memory settings; no change |
+| Connections | No error in any log or in ClickHouse under load; inserts average 16–21 ms | No change |
+| Config | Iceberg warned on every start that it guessed the REST auth type and token URI | **Fixed:** `rest.auth.type=oauth2` and `oauth2-server-uri` set explicitly; warnings gone |
+| Redundant reads | G3 and G6 read every Silver micro-batch twice (2.89 M input rows for 1.44 M): G3 joins two aggregations of the batch (the pandas UDAF needs its own), G6 unioned two selects of the same stream | **Fixed:** G6 builds all outcome rows from one scan (`explode`); G3 caches the batch's 7 columns it needs. Caching the whole batch (~90 columns) was measured first and made G3 slower (14.9 s vs 11.7 s): rejected |
+| Bottleneck | Gold: 7 queries share one 2-core executor (CPU peak ~3 cores); batches 6–10 s on average against the 10 s trigger, peaks 11–23 s; G3 is the slowest (10.3 s after the fix, was 11.7 s). Bronze 3.3 s, Silver 5.6 s | Keep 2 cores: at the demo's speeds (≤ 3600×) Gold catches up within about a minute after the producer stops, and batch durations do not grow with the history (trend ×0.7–1.2 over the 9 days), so the final 5.5 months preload in about 18× the time at the same pace. A faster preload would need a third Gold core |
+| State | Silver's deduplication state plateaus at ~470,000 IDs (one day, its watermark); Gold's window states 60–8,100 rows; only G4 drops rows (by design) | Bounded; no change |
+| Duplicated work kept on purpose | Silver's 2 queries each read Bronze; Gold's 7 queries each read Silver | Kept: one query per output table keeps each table exactly-once with its own checkpoint (lesson 4) |
+| Duplicated state, option | G2 (1-hour sliding window) equals the sum of four consecutive G1 windows, so ClickHouse could derive it | Kept for now (the sliding-window example on the dashboard); removing it would save one of Gold's 7 queries |
+| Storage | Silver writes small files: 496 files of ~408 KB after 9 days (16 buckets × day × micro-batch), ~9,000 for 6 months. Gold is mostly metadata: 874 objects for 15 MB; snapshots are never expired | For the final run: compact Silver after the preload (`rewrite_data_files`) and expire old snapshots, keeping the demo tag. Not needed at 10 days |
+
 ## Next steps
 
 1. Rehearse the demo once with the panel and record the timings.

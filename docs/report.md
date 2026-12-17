@@ -420,7 +420,15 @@ The full 10 days (1,524,281 events, both feeds) produce **exactly the Compose re
 
 Publishing took 4 min 24 s (paced at 3,600× real time) and Gold caught up 2 minutes after the last file. An automated end-to-end test ([k8s_e2e_test.ps1](../scripts/k8s_e2e_test.ps1)) adds **failure tests**: it deletes the Kafka pod, the three driver pods and an executor while idle, and kills executors and the Gold driver while a full re-send is being processed. Kubernetes recreates every pod, the jobs resume from their checkpoints, and every count stays exact (51 checks, section 13).
 
-### 11.4 Problems found on the way
+### 11.4 Audit under load
+
+The whole pipeline was measured under its heaviest load (9 days preloaded at 3600×, three runs from a reset; Prometheus, logs, ClickHouse's query log and Iceberg's metadata):
+- **Memory and connections:** executors peak at 81–85% of their limits, the node at 63% with no memory pressure; no error in any log or in ClickHouse.
+- **Bottleneck:** Gold, whose 7 queries share one 2-core executor. Its micro-batches take 6–10 s on average against the 10-second trigger, so it catches up within about a minute after the producer stops. Durations do not grow with the history, so a longer preload takes proportionally longer at the same pace.
+- **Fixed:** G3 and G6 read every Silver micro-batch twice (G3 joins two aggregations of the batch, G6 unioned two selects of the same stream). G6 now builds its rows from one scan, and G3 caches the 7 columns it needs, which made its batches about 12% faster; caching the whole batch had made them 27% slower. Iceberg's REST authentication is now configured explicitly instead of guessed.
+- **Kept on purpose:** one query per output table, although Silver reads Bronze twice and Gold reads Silver 7 times: each table stays exactly-once with its own checkpoint (lesson 4).
+
+### 11.5 Problems found on the way
 
 Kubernetes exposed problems that Docker Compose hid. All are fixed:
 
@@ -513,7 +521,8 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 - **Access through port-forwards** to the UIs, which stop after a connection error.
 - DLQ messages stay in Kafka (14-day retention) and do not reach the lakehouse.
 - The quarantine table is not deduplicated.
-- No Iceberg maintenance job: snapshots and the files replaced by `MERGE` accumulate until expired by hand.
+- No Iceberg maintenance job: snapshots and the files replaced by `MERGE` accumulate until expired by hand, and Silver writes small files (~400 KB; about 9,000 for 6 months). Compaction and snapshot expiry (keeping the demo's tag) are planned for the final data.
+- Gold runs near its capacity at 3600× (one 2-core executor for 7 queries): a faster preload would need more cores.
 
 ---
 
@@ -833,4 +842,4 @@ The costs:
 - Concurrency bugs hide in shared clients, sessions and embedded databases at the edges of a pipeline, not in the Spark code.
 - A single-file embedded database is not a catalog for concurrent writers: tuning it made the failures rarer, not gone. Use a catalog built on a transactional database.
 - Monitor *progress*, not only *liveness*. A pod can be running and doing nothing.
-- A failure test is only valid from a truly empty state: the "reset" itself had kept old data (section 11.4) until the test caught it.
+- A failure test is only valid from a truly empty state: the "reset" itself had kept old data (section 11.5) until the test caught it.

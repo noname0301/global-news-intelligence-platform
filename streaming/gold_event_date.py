@@ -61,10 +61,14 @@ def _null_safe_join(left: DataFrame, right: DataFrame, keys: list[str]) -> DataF
 # G3 building blocks (pure DataFrame functions, unit-tested)
 # ---------------------------------------------------------------------------
 
+# The Silver columns G3 reads (the sink caches just these, see DailyByEventDateSink).
+DAILY_INPUT_COLUMNS = ["event_date", "action_geo_country_iso3", "event_root_code", "is_conflict", "is_late",
+                       "num_articles", "avg_tone"]
+
+
 def daily_partials(silver: DataFrame) -> DataFrame:
     """Partial totals of one micro-batch per (event_date, country, root code)."""
-    base = silver.select("event_date", F.col("action_geo_country_iso3").alias("country_iso3"),
-                         "event_root_code", "is_conflict", "is_late", "num_articles", "avg_tone")
+    base = silver.select(*DAILY_INPUT_COLUMNS).withColumnRenamed("action_geo_country_iso3", "country_iso3")
     has_tone = F.col("avg_tone").isNotNull() & F.col("num_articles").isNotNull()
     sums = base.groupBy(*KEY).agg(
         F.count("*").alias("events"),
@@ -130,6 +134,11 @@ class DailyByEventDateSink:
         query_id = spark.sparkContext.getLocalProperty("sql.streaming.queryId")
         if not query_id:
             raise RuntimeError("DailyByEventDateSink must run inside a streaming foreachBatch")
+        # daily_partials aggregates the batch twice (counts, and the pandas UDAF, which needs its own
+        # aggregation) and joins them, so each branch would read the batch from MinIO again (measured:
+        # G3 read 2x the Silver rows). Cache only the 7 columns it needs: caching the whole batch
+        # (~90 columns) made G3 slower than reading it twice.
+        batch_df = batch_df.select(*DAILY_INPUT_COLUMNS).persist()
         partials = daily_partials(batch_df).persist()   # computed once, used for the log and the dates
         try:
             if partials.isEmpty():
@@ -138,6 +147,7 @@ class DailyByEventDateSink:
             dates = sorted(r[0] for r in partials.select("event_date").distinct().collect())
         finally:
             partials.unpersist()
+            batch_df.unpersist()
         self.refresh(spark, dates)
         log.info("G3 batch %s: %d event dates refreshed (%s .. %s)", batch_id, len(dates), dates[0], dates[-1])
 

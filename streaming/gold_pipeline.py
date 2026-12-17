@@ -152,14 +152,17 @@ def data_quality_15m(silver: DataFrame, quarantine: DataFrame) -> DataFrame:
     Quarantined messages whose envelope JSON is unreadable have no batch time; they can't be placed
     in a GDELT-time window (Kafka arrival time is a different clock and would push the watermark
     ahead), so they are left out here and remain visible in silver.events_quarantine."""
-    s = silver.select("_batch_ts", "dq_flags")
-    q = quarantine.filter(F.col("_batch_ts").isNotNull()).select("_batch_ts", "reasons")
-    outcomes = (
-        s.select("_batch_ts", F.lit("valid").alias("category"), F.lit(None).cast("string").alias("code"))
-        .unionByName(s.select("_batch_ts", F.lit("flag").alias("category"), F.explode("dq_flags").alias("code")))
-        .unionByName(q.select("_batch_ts", F.lit("quarantined").alias("category"), F.lit(None).cast("string").alias("code")))
-        .unionByName(q.select("_batch_ts", F.lit("reason").alias("category"), F.explode("reasons").alias("code")))
-    )
+    def outcomes_of(df: DataFrame, row_category: str, list_column: str, item_category: str) -> DataFrame:
+        # One output row for the event itself plus one per flag (or reason), from ONE scan of the
+        # stream: a union of two selects of the same stream would read every micro-batch twice.
+        o = lambda category, code: F.struct(F.lit(category).alias("category"), code.cast("string").alias("code"))
+        items = F.transform(F.coalesce(F.col(list_column), F.array().cast("array<string>")),
+                            lambda c: o(item_category, c))
+        return (df.select("_batch_ts", F.explode(F.concat(F.array(o(row_category, F.lit(None))), items)).alias("o"))
+                .select("_batch_ts", "o.category", "o.code"))
+
+    outcomes = outcomes_of(silver, "valid", "dq_flags", "flag").unionByName(
+        outcomes_of(quarantine.filter(F.col("_batch_ts").isNotNull()), "quarantined", "reasons", "reason"))
     agg = (outcomes.withWatermark("_batch_ts", WATERMARK)
            .groupBy(F.window("_batch_ts", WINDOW).alias("w"), "category", "code")
            .agg(F.count("*").alias("rows")))

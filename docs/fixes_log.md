@@ -30,6 +30,7 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 | 2.4 | 12-11 | Spark | A1's join plan changed with data size (broadcast below 10 MB) | M | — |
 | 2.5 | 12-16 | Spark | Default executor memory overhead too small: OOMKilled | H | L10 |
 | 2.6 | 12-17 | Spark | Executors at 95–97% memory: S3A client per checkpoint call, ~100 malloc arenas | H | L10 (partly) |
+| 2.7 | 12-17 | Spark | G3 and G6 read every Silver micro-batch twice; caching the whole batch made G3 slower | M | 11.4 |
 | 3.1 | 12-05 | Streaming | Unpaced replay made watermarks keep 100% of late data | H | L3 |
 | 3.2 | 12-11 | Streaming | "Late data" table misleading on short runs (first micro-batch keeps all) | M | L3 |
 | 3.3 | 12-10 | Streaming | Every query was append mode; a MERGE in `foreachBatch` is not an output mode | M | L5 |
@@ -54,6 +55,7 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 | 5.7 | 12-17 | Integration | Port 9000 removed as "unused"; the ClickHouse setup Job needed it | M | — |
 | 5.8 | 12-17 | Integration | Port-forward script killed a process whose ID Windows had reused | M | — |
 | 5.9 | 12-05→12-16 | Integration | Duplicated definitions and docs that drifted from the code | M | — |
+| 5.10 | 12-17 | Integration | Iceberg guessed the REST auth type and token URI (a warning on every start) | L | 11.4 |
 | 6.1 | 12-10 | Performance | End-to-end test too slow: mostly waiting, not work | M | L9 |
 | 6.2 | 12-05 | Performance | Dashboard up to 2 minutes behind (60 s refresh + 60 s cache) | L | — |
 | 6.3 | 12-11 | Performance | Charts capped at 10,000 rows sorted by value: would drop windows at scale | M | — |
@@ -76,7 +78,7 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 | 9.7 | 12-05 | Quality | Misleading charts: ratio as bubble size, 0/100% swings, "1,957,600%" | M | — |
 | 9.8 | 12-11 | Quality | Country graph showed alphabetical pairs; a dataset overwrote another | M | — |
 | 9.9 | 12-05 | Quality | False "duplicate rows" from 32-bit hash collisions in the test | M | L9 |
-| 9.10 | 12-16 | Quality | `-Reset` did not reset: old volumes came back (31,977 vs 10,659) | H | 11.4 |
+| 9.10 | 12-16 | Quality | `-Reset` did not reset: old volumes came back (31,977 vs 10,659) | H | 11.5 |
 | 9.11 | 12-11 | Quality | A2 time split put the boundary batch in the test set | M | — |
 | 9.12 | 12-05 | Quality | Test setup: package name clash, cached catalog in a cloned session | L | — |
 | 9.13 | 12-16 | Quality | Kubernetes test assumed tools and output formats that were not there | L | — |
@@ -174,6 +176,14 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 - *Evidence:* 9-day preload peaks: Gold executor 97% → 83% (1,783 → 321 threads), Silver 95% → 79%, Gold driver 74% → 56%; e2e 51/51 and 48/48.
 - *Lesson:* before raising a limit, look inside the process; usage grew into every increase.
 
+**2.7 Every micro-batch read twice, and a cache that made it worse** (12-17, M) · *Report 11.4*
+- *Wrong:* in the load audit, G3 and G6 read 2.89 M input rows while Silver held 1.44 M. G3 joins two aggregations of the micro-batch (the pandas UDAF needs its own aggregation), so the plan scans the batch twice; G6 unioned two selects of the same stream (one row per event, one per flag).
+- *Found:* comparing each query's input rows with Silver's in the audit (`gnip_streaming_input_rows_total`).
+- *First fix, rejected:* caching the whole batch in G3 made its micro-batches 27% slower (11.7 s → 14.9 s) and fewer (19 → 15): serialising ~90 columns cost more than reading the batch twice.
+- *Fix:* G3 caches only the 7 columns it uses; G6 builds all its rows from one scan with `explode`.
+- *Evidence:* both read 1× the rows; G3 10.3 s average, 21 batches (was 11.7 s, 19); identical results in three runs.
+- *Lesson:* a plan that uses one input twice reads it twice; measure the cure as well, since caching has its own cost.
+
 ## 3. Stream Processing
 
 **3.1 An unpaced replay gave wrong watermark results** (12-05, H) · *Report L3*
@@ -267,6 +277,8 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 
 **5.8 Killing a reused process ID** (12-17, M) — the port-forward script stopped saved PIDs without checking them; Windows had reused one for the prepare script, which died. *Fix:* only stop `kubectl` processes.
 
+**5.10 Guessed configuration** (12-17, L) · *Report 11.4* — the Iceberg client warned on every start that it inferred `rest.auth.type=oauth2` and a default token URI. *Fix:* both set explicitly; warnings gone under load.
+
 **5.9 Duplicated definitions and drifting docs** (12-05 → 12-16, M)
 - Two copies of the Gold → ClickHouse table list had already diverged → one registry; the job fails at start if a table is missing.
 - README quick start started the jobs before topics and reference tables existed → Silver crash-looped.
@@ -333,7 +345,7 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 
 **9.9 The test's measuring tool was wrong** (12-05, M) · *Report L9* — "2 duplicate rows" came from 32-bit `hash()` collisions over 101,600 keys. *Fix:* `xxhash64`.
 
-**9.10 A reset that did not reset** (12-16, H) · *Report 11.4* — Minikube's storage provisioner reuses a folder per claim name: Kafka came back with **31,977 events instead of 10,659**. *Fix:* the reset deletes the old volumes and their folders. *Lesson:* verify the clean state is clean.
+**9.10 A reset that did not reset** (12-16, H) · *Report 11.5* — Minikube's storage provisioner reuses a folder per claim name: Kafka came back with **31,977 events instead of 10,659**. *Fix:* the reset deletes the old volumes and their folders. *Lesson:* verify the clean state is clean.
 
 **9.11 Boundary batch in the wrong split** (12-11, M) — A2's time split used `>=` at the cut: a 20% test share could become 50%. Found by a unit test. *Fix:* `>`.
 
