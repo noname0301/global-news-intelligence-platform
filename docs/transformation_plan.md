@@ -161,7 +161,7 @@ Spark 3.5 does not allow `pivot` or ranking window functions on streams: per-Qua
 | G5 | `gold.dyads_daily` | day (`dateadded_ts`) × actor-1 country → actor-2 country (ISO3, directed, cross-border only) | events; conflict events; articles; article-weighted tone; stability index | tumbling 1-day window | 30 min / **update** | `MergeSink` (upsert by day × pair) |
 | G6 | `gold.data_quality_15m` | 15-min window of `_batch_ts` × category (`valid` / `flag` / `quarantined` / `reason`) × code | rows | union of the Silver and quarantine streams; `_batch_ts` exists even when `DATEADDED` is unreadable | 30 min / append | `GoldSink` |
 
-`gold.top_countries_daily`: event date × position (1–10): country, events, conflict share, share of the day. Rows that drop out of the top 10 are deleted by the `MERGE`. Kept in Gold and ClickHouse for the window-function requirement; not on the dashboard.
+`gold.top_countries_daily`: event date × position (1–10): country, events, conflict share, share of the day. Rows that drop out of the top 10 are deleted by the `MERGE`. Kept in Gold (Iceberg only, no ClickHouse copy) for the window-function requirement; not on the dashboard.
 
 **Output modes:**
 

@@ -1,11 +1,74 @@
 <#
 Shared parts of the end-to-end tests (scripts/e2e_test.ps1 on Docker Compose, scripts/k8s_e2e_test.ps1
-on Kubernetes): step timing, checks and summary, the Iceberg and ClickHouse count queries, and the
-Superset checks. Dot-source it; the caller defines how to reach the system:
-  Invoke-SparkSql [string]$sql [int]$columns -> [long[]] (last line of integers) or $null
-  Invoke-ClickHouse [string]$query           -> output lines
-and the variables $envVars (.env) and $Quick. The checks are therefore identical on both platforms.
+on Kubernetes): pre-flight, step timing, checks and summary, the Iceberg and ClickHouse count queries,
+progress from the jobs' logs, and the Superset checks. Dot-source it; the caller defines only how to
+reach the system:
+  Invoke-SparkSqlRaw [string]$sql  -> spark-sql output lines (silent mode)
+  Invoke-ClickHouse [string]$query -> clickhouse-client output lines
+  Get-JobLog [string]$job          -> the whole log of a streaming job (spark-bronze | -silver | -gold)
+The checks are therefore identical on both platforms.
 #>
+
+function Invoke-Required([string]$what, [scriptblock]$block) {
+    & $block
+    if ($LASTEXITCODE -ne 0) { Write-Host "ABORT: $what failed (exit $LASTEXITCODE)" -ForegroundColor Red; exit 2 }
+}
+
+function Initialize-E2E([string]$rawDir, [bool]$yes, [string]$deletes) {
+    # Pre-flight: sets $python, $expected (counts computed from the files with the producer's parser) and
+    # $envVars (.env) in the calling script, and asks before the reset unless -Yes.
+    $script:python = Join-Path (Get-Location) '.venv\Scripts\python.exe'
+    $env:PYTHONIOENCODING = 'utf-8'
+    if (-not (Test-Path $python)) { Write-Host "ABORT: $python not found (create .venv, pip install -r requirements-dev.txt)" -ForegroundColor Red; exit 2 }
+    if (-not (Test-Path '.env')) { Write-Host 'ABORT: .env missing (Copy-Item .env.example .env)' -ForegroundColor Red; exit 2 }
+    $script:expected = & $python scripts\e2e_helpers.py expected --source-dir $rawDir | ConvertFrom-Json
+    Write-Host ("${rawDir}: {0} files -> expect events={1} distinct_ids={2} dlq={3}" -f $expected.files, $expected.events, $expected.distinct_ids, $expected.dlq)
+    if ($expected.files -eq 0) { Write-Host "ABORT: no GDELT files in $rawDir" -ForegroundColor Red; exit 2 }
+    $script:envVars = @{}
+    Get-Content '.env' | Where-Object { $_ -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$' } | ForEach-Object { $envVars[$Matches[1]] = $Matches[2].Trim() }
+    if (-not $yes) {
+        $answer = Read-Host "This deletes $deletes. Continue? [y/N]"
+        if ($answer -notmatch '^(y|yes)$') { Write-Host 'Cancelled.'; exit 1 }
+    }
+}
+
+function Invoke-SparkSql([string]$sql, [int]$columns) {
+    # The last output line made of $columns integers, as [long[]]; $null if there is none.
+    $pattern = '^' + ((1..$columns | ForEach-Object { '-?\d+' }) -join '\s+') + '$'
+    $line = @(Invoke-SparkSqlRaw $sql | Where-Object { $_ -match $pattern }) | Select-Object -Last 1
+    if (-not $line) { return $null }
+    return [long[]]($line -split '\s+')
+}
+
+# ---- progress of the streaming jobs, from their log lines (cheap: no spark-sql) ------------------------
+function Get-LoggedRows([string]$job, [string]$query) {
+    # Input rows a query has processed, summed from its ProgressLogger lines ("<query> batch=N rows=R ...").
+    $sum = [long]0
+    foreach ($m in [regex]::Matches((Get-JobLog $job), "(?m)\b$query batch=\d+ rows=(\d+)")) { $sum += [long]$m.Groups[1].Value }
+    return $sum
+}
+
+function Wait-LoggedRows([string]$job, [string]$query, [long]$target, [int]$timeout) {
+    $deadline = (Get-Date).AddSeconds($timeout)
+    do {
+        $n = Get-LoggedRows $job $query
+        if ($n -ge $target) { Write-Host "  $query processed $n rows (target $target)"; return }
+        Start-Sleep -Seconds 3
+    } while ((Get-Date) -lt $deadline)
+    Write-Host "  $query processed $n rows, target $target not reached in ${timeout}s" -ForegroundColor Yellow
+}
+
+function Get-StartedCount([string]$job) { ([regex]::Matches((Get-JobLog $job), 'started \d+ quer(y|ies)')).Count }
+
+function Wait-Started([string]$job, [int]$timeout, [int]$previous = 0) {
+    # $true once the job's log shows more "started N queries" lines than $previous
+    $deadline = (Get-Date).AddSeconds($timeout)
+    while ((Get-Date) -lt $deadline) {
+        if ((Get-StartedCount $job) -gt $previous) { return $true }
+        Start-Sleep -Seconds 3
+    }
+    return $false
+}
 
 $results = New-Object System.Collections.Generic.List[object]
 $runWatch = [Diagnostics.Stopwatch]::StartNew()
@@ -234,6 +297,74 @@ function Test-Superset([object]$c) {
         Test-Check 'superset analytics dashboard loads (analytics not run)' ($aDash.result.slug -eq 'gnip-analytics' -and @($aCharts.result).Count -eq 3 -and $aBroken.Count -eq 0) `
             "$(@($aCharts.result).Count) charts, $(@($aCharts.result).Count - $aBroken.Count) load$(if ($aBroken) { '; failing: ' + ($aBroken -join ' | ') })"
     } catch { Test-Check 'superset' $false $_.Exception.Message }
+}
+
+function Test-RefTables {
+    $sql = 'SELECT (SELECT count(*) FROM lakehouse.ref.cameo_event_codes), ' +
+           '(SELECT count(*) - count(DISTINCT code) FROM lakehouse.ref.cameo_event_codes) + ' +
+           '(SELECT count(*) - count(DISTINCT code) FROM lakehouse.ref.cameo_countries) + ' +
+           '(SELECT count(*) - count(DISTINCT code) FROM lakehouse.ref.cameo_actor_types) + ' +
+           '(SELECT count(*) - count(DISTINCT fips) FROM lakehouse.ref.fips_countries)'
+    $ref = Invoke-SparkSql $sql 2
+    Test-Check 'ref tables seeded' ($ref -and $ref[0] -gt 0) "cameo_event_codes rows=$(if ($ref) { $ref[0] })"
+    Test-Check 'ref keys unique' ($ref -and $ref[1] -eq 0) "duplicate keys=$(if ($ref) { $ref[1] })"
+}
+
+function Test-JobsStarted {
+    Test-Check 'bronze job started' (Wait-Started 'spark-bronze' 180) 'log shows "started 1 query"'
+    Test-Check 'silver job started' (Wait-Started 'spark-silver' 180) 'log shows "started N queries"'
+    Test-Check 'gold job started' (Wait-Started 'spark-gold' 240) 'log shows "started N queries"'
+}
+
+function Wait-PipelineCounts([object]$expected, [int]$timeout) {
+    # Wait until every layer has caught up with the published files; returns the counts (Get-Counts).
+    # Each Silver query reads every Bronze row once, so both reach the Kafka event count.
+    Wait-LoggedRows 'spark-bronze' 'bronze_events' $expected.events $timeout
+    Wait-LoggedRows 'spark-silver' 'silver_events' $expected.events $timeout
+    Wait-LoggedRows 'spark-silver' 'silver_events_quarantine' $expected.events $timeout
+    Wait-GoldSettled $timeout
+    return Wait-Counts { param($x) $x.bronze -ge $expected.events -and ($x.silver + $x.quarantine) -ge $expected.distinct_ids -and $x.closed -gt 0 -and $x.g1 -ge $x.silver -and $x.g1_final -ge $x.closed -and $x.g6_valid -ge $x.closed -and $x.g3 -ge $x.silver -and $x.closed_hours -gt 0 -and $x.g2_hours -ge $x.closed_hours -and $x.g5 -ge $x.g5_expected } $timeout
+}
+
+function Test-CatalogTables([string[]]$names) {
+    # $names: "<namespace>.<table>" as the catalog lists them
+    $need = 'bronze.events', 'silver.events', 'silver.events_quarantine', 'gold.events_15m', 'gold.dyads_daily', 'gold.data_quality_15m', 'ref.cameo_event_codes', 'ref.fips_countries'
+    $missing = @($need | Where-Object { $names -notcontains $_ })
+    Test-Check 'catalog tables' ($missing.Count -eq 0) "$($names.Count) tables; missing: $($missing -join ', ')"
+}
+
+function Test-LakehouseFiles([string[]]$listing) {
+    # $listing: one line per object in the gnip-lakehouse bucket, ending with the object's key
+    $parquet = @($listing | Where-Object { $_ -match 'warehouse/(bronze|silver)/.*/data/.*\.parquet$' })
+    $checkpoints = @($listing | Where-Object { $_ -match 'checkpoints/(bronze_events|silver_events|silver_events_quarantine)/commits/' })
+    $state = @($listing | Where-Object { $_ -match 'checkpoints/silver_events/state/' })
+    $goldState = @($listing | Where-Object { $_ -match 'checkpoints/gold_events_15m/state/' })
+    Test-Check 'minio parquet files' ($parquet.Count -gt 0) "$($parquet.Count) data files under warehouse/bronze and silver"
+    Test-Check 'minio checkpoints' ($checkpoints.Count -gt 0) "$($checkpoints.Count) committed micro-batches"
+    Test-Check 'silver state store' ($state.Count -gt 0) "$($state.Count) RocksDB state files for deduplication"
+    Test-Check 'gold state store' ($goldState.Count -gt 0) "$($goldState.Count) RocksDB state files for open windows"
+}
+
+function Test-Unchanged([string]$after, [object]$c, [object]$ch) {
+    # After a restart or pod failures: resuming from the checkpoints must not reprocess anything.
+    $k = Get-Counts
+    Test-Check "no change after $after" ($k -and $k.bronze -eq $c.bronze -and $k.silver -eq $c.silver -and $k.g1 -eq $c.g1 -and $k.g6_valid -eq $c.g6_valid -and $k.g3 -eq $c.g3 -and $k.g3_key_diff -eq 0 -and $k.g2_hours -eq $c.g2_hours -and $k.g5 -eq $c.g5) `
+        "bronze=$($k.bronze) silver=$($k.silver) gold_g1=$($k.g1) gold_g6=$($k.g6_valid) gold_g3=$($k.g3)"
+    $chK = Get-ClickHouse
+    Test-Check "clickhouse unchanged after $after" ($chK -and $chK.g1_rows -eq $ch.g1_rows -and $chK.g1 -eq $ch.g1) "rows=$($chK.g1_rows) events=$($chK.g1)"
+}
+
+function Test-Resend([object]$c, [object]$ch, [object]$expected) {
+    # After every file was sent a second time: Bronze keeps both copies, everything downstream is unchanged.
+    $d = Get-Counts
+    Test-Check 'bronze keeps duplicates' ($d -and $d.bronze -eq (2 * $expected.events)) "$($d.bronze) (expected $(2 * $expected.events))"
+    Test-Check 'silver unchanged by re-send' ($d -and $d.silver -eq $c.silver -and $d.silver_ids -eq $d.silver) `
+        "silver=$($d.silver) (before $($c.silver)); distinct=$($d.silver_ids)"
+    Test-Check 'gold unchanged by re-send' ($d -and $d.g1 -eq $c.g1 -and $d.g6_valid -eq $c.g6_valid -and $d.g3 -eq $c.g3 -and $d.g3_key_diff -eq 0 -and $d.g4_dupes -eq 0 -and $d.g2_hours -eq $c.g2_hours -and $d.g2_dupes -eq 0 -and $d.g1_dupes -eq 0 -and $d.g5 -eq $c.g5 -and $d.g5_dupes -eq 0) `
+        "gold_g1=$($d.g1) gold_g6=$($d.g6_valid) gold_g3=$($d.g3) (before $($c.g1), $($c.g6_valid), $($c.g3))"
+    $chD = Get-ClickHouse
+    Test-Check 'clickhouse unchanged by re-send' ($chD -and $chD.g1_rows -eq $ch.g1_rows -and $chD.g1 -eq $ch.g1 -and $chD.g6_valid -eq $ch.g6_valid -and $chD.g3 -eq $ch.g3) `
+        "rows=$($chD.g1_rows) events=$($chD.g1) valid=$($chD.g6_valid)"
 }
 
 function Write-Summary([string]$runningNote) {

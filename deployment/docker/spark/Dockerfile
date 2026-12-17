@@ -36,7 +36,7 @@ RUN set -eux; \
     chown -R spark:spark /opt/spark/work /opt/app
 
 # Python libraries for driver and executors:
-#   pandas + pyarrow : pandas UDFs (registered_domain), applyInPandasWithState, Arrow transfer
+#   pandas + pyarrow : pandas UDFs (registered_domain, weighted_mean), toPandas (ClickHouse writes)
 #   tldextract       : registered-domain extraction with its bundled Public Suffix List (no network at runtime)
 #   pytest           : run the Spark transformation tests inside this image (python3 -m pytest)
 #   clickhouse-connect: Gold job writes the ClickHouse serving copy (same version as Superset's driver)

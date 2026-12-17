@@ -31,32 +31,6 @@ def test_unlimited_never_waits():
     p = Pacer(clock=clock, wait=clock.wait)
     p.start_batch("20260101000000", 1000)
     assert send_times(p, clock, 1000) == [100.0] * 1000
-    assert p.mode == "unlimited"
-
-
-def test_rate_mode_average_rate():
-    clock = FakeClock()
-    p = Pacer(rate=100, clock=clock, wait=clock.wait)
-    p.start_batch("20260101000000", 1001)
-    times = send_times(p, clock, 1001)
-    assert times[-1] - times[0] == pytest.approx(10.0, abs=0.01)  # 1000 gaps at 100 msg/s
-
-
-def test_rate_mode_holds_rate_despite_timer_overshoot():
-    clock = FakeClock(overshoot=0.015)  # every wait lasts 15 ms too long, as on Windows
-    p = Pacer(rate=3000, clock=clock, wait=clock.wait)
-    times = send_times(p, clock, 30001)
-    assert 30000 / (times[-1] - times[0]) == pytest.approx(3000, rel=0.01)
-
-
-def test_rate_mode_burst_after_stall_is_bounded():
-    clock = FakeClock()
-    p = Pacer(rate=10, clock=clock, wait=clock.wait)
-    send_times(p, clock, 5)
-    clock.t += 60  # producer stalled for a minute
-    times = send_times(p, clock, 11)
-    assert sum(t == times[0] for t in times) == 3  # burst of at most ~0.25 s worth of messages
-    assert times[-1] - times[0] == pytest.approx(0.75, abs=0.01)  # then back to 10 msg/s
 
 
 def test_speed_mode_spreads_batch_evenly_and_keeps_gdelt_spacing():
@@ -92,7 +66,7 @@ def test_speed_mode_catches_up_and_reports_lag():
     assert times[1] - times[0] == pytest.approx(0.0)  # behind schedule -> no waiting
 
 
-@pytest.mark.parametrize("kwargs", [{"rate": 1, "speed": 1}, {"rate": 0}, {"speed": -2}])
-def test_invalid_arguments(kwargs):
+@pytest.mark.parametrize("speed", [0, -2])
+def test_invalid_speed(speed):
     with pytest.raises(ValueError):
-        Pacer(**kwargs)
+        Pacer(speed=speed)

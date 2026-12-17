@@ -32,6 +32,8 @@ log = logging.getLogger("serving")
 
 QUERY_ID_PROPERTY = "gnip.query-id"
 BATCH_ID_PROPERTY = "gnip.batch-id"
+DIM_COUNTRY_SOURCE = "lakehouse.ref.iso_countries"   # copied to ClickHouse dim_country (sync_dimensions)
+
 
 @dataclass(frozen=True)
 class ServedTable:
@@ -40,15 +42,15 @@ class ServedTable:
     date_column: str               # chunks the reload job (serving_reload.py) by day
 
 
-# The one registry of Gold tables served by ClickHouse: used by the live sinks (GoldSink, G3's sink)
-# and by the recovery reload. A new served Gold table is added here and in storage/clickhouse/schema.sql.
+# The one registry of Gold tables served by ClickHouse: used by the live sinks (GoldSink, MergeSink, G3's
+# sink) and by the recovery reload. A new served Gold table is added here and in
+# storage/clickhouse/schema.sql. Not served: G3's log and gold.top_countries_daily (no dashboard reads them).
 SERVED_TABLES: dict[str, ServedTable] = {
     "lakehouse.gold.events_15m": ServedTable("events_15m", ("country_iso3",), "window_start"),
     "lakehouse.gold.events_hourly_sliding": ServedTable("events_hourly_sliding", ("country_iso3",), "window_start"),
     "lakehouse.gold.data_quality_15m": ServedTable("data_quality_15m", ("code",), "window_start"),
     "lakehouse.gold.daily_by_event_date": ServedTable("daily_by_event_date", ("country_iso3", "event_root_code"),
                                                       "event_date"),
-    "lakehouse.gold.top_countries_daily": ServedTable("top_countries_daily", (), "event_date"),
     "lakehouse.gold.daily_by_event_date_wm": ServedTable("daily_by_event_date_wm", ("country_iso3",), "event_date"),
     "lakehouse.gold.dyads_daily": ServedTable("dyads_daily", (), "window_start"),   # keys never NULL (filtered)
 }
@@ -58,7 +60,6 @@ def served(gold_table: str) -> ServedTable:
     if gold_table not in SERVED_TABLES:
         raise ValueError(f"no ClickHouse table registered for {gold_table} (SERVED_TABLES in serving.py)")
     return SERVED_TABLES[gold_table]
-DIM_COUNTRY_SOURCE = "lakehouse.ref.iso_countries"
 
 
 # ---------------------------------------------------------------------------

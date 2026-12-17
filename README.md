@@ -133,7 +133,7 @@ For transformation changes, the Spark unit tests are faster still: one file take
 | Task | Command |
 |---|---|
 | Download GDELT batches (skips existing files, checks each zip; `--translation` adds translated events) | `python -m ingestion.file_downloader --start 2026-01-11 --end 2026-01-31T23:45` |
-| Stream `data/raw` to Kafka: unpaced / GDELT time × 180 / fixed rate | `python -m ingestion.ingestion_scheduler` · `--speed 180` · `--rate 2000` |
+| Stream `data/raw` to Kafka: unpaced / GDELT time × 180 | `python -m ingestion.ingestion_scheduler` · `--speed 180` |
 | Message counts per topic | `python -m ingestion.topics describe` |
 | Start / stop / follow a streaming job (`spark-bronze`, `spark-silver`, `spark-gold`) | `docker compose up -d spark-gold` · `docker compose stop spark-gold` · `docker logs -f gnip-spark-gold` |
 | Re-seed the reference tables after changing `data/lookups` (then restart Silver) | `docker compose run --rm spark-ref-seed` |
@@ -143,10 +143,9 @@ For transformation changes, the Spark unit tests are faster still: one file take
 | Recovery: copy Gold Iceberg → ClickHouse (e.g. after losing its volume; safe to re-run) | `docker compose run --rm spark-serving-reload` |
 | Analytics A1: pivot, unpivot, join strategies (broadcast / sort-merge / storage-partitioned), partition pruning, caching, executed plans → `lakehouse.analytics.*` and the analytics dashboard. Stop the streaming jobs first for clean timings: `docker compose stop spark-bronze spark-silver spark-gold` | `docker compose run --rm spark-analytics a1` |
 | Analytics A2: MLlib conflict classifier (logistic regression; trained on the earliest 80% of publication time, tested on the rest; compared with the always-"no conflict" baseline) → `lakehouse.analytics.model_metrics` and the analytics dashboard | `docker compose run --rm spark-analytics a2` |
-| Spark ↔ Iceberg ↔ MinIO ↔ Kafka connectivity check | `docker exec gnip-spark-master /opt/spark/bin/spark-submit /opt/app/streaming/jobs/smoke_test.py --cleanup` |
 | Spark transformation tests (inside the Spark image) | `docker compose run --rm --no-deps spark-master python3 -m pytest -q /opt/app/tests/streaming` |
 
-`--speed` follows GDELT's own timeline (busy batches stream faster, missing batches become gaps); `--rate` gives a flat throughput for stress tests. Records are sent one at a time, and the event timestamps are never modified.
+`--speed` follows GDELT's own timeline (busy batches stream faster, missing batches become gaps). Records are sent one at a time, and the event timestamps are never modified.
 
 How the pieces connect: the Gold job writes every micro-batch to its Gold Iceberg table **and** to ClickHouse, retry-safe on both sides ([streaming/serving.py](streaming/serving.py)). Superset reads ClickHouse with a read-only user; its connection, datasets, charts and dashboard are imported at start-up from [superset/build_bundle.py](superset/build_bundle.py). The ClickHouse schema ([storage/clickhouse/schema.sql](storage/clickhouse/schema.sql)) and the ClickHouse users are applied on every `up` by the one-shot `clickhouse-init` service ([storage/clickhouse/init.sh](storage/clickhouse/init.sh)).
 

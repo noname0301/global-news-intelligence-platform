@@ -42,23 +42,31 @@ def create(bootstrap: str, partitions: int, replication: int) -> int:
     return rc
 
 
-def describe(bootstrap: str) -> int:
-    admin = AdminClient({"bootstrap.servers": bootstrap})
-    md = admin.list_topics(timeout=15)
+def message_counts(bootstrap: str) -> dict[str, list[int] | None]:
+    """Messages per partition of each ingestion topic (high - low watermark); None if the topic is missing."""
+    md = AdminClient({"bootstrap.servers": bootstrap}).list_topics(timeout=15)
     consumer = Consumer({"bootstrap.servers": bootstrap, "group.id": "gnip-describe", "enable.auto.commit": False})
+    out: dict[str, list[int] | None] = {}
     try:
         for topic in (config.TOPIC_EVENTS, config.TOPIC_DLQ):
             if topic not in md.topics:
-                print(f"{topic:22s} MISSING")
+                out[topic] = None
                 continue
-            parts = sorted(md.topics[topic].partitions)
-            counts = []
-            for p in parts:
+            out[topic] = []
+            for p in sorted(md.topics[topic].partitions):
                 low, high = consumer.get_watermark_offsets(TopicPartition(topic, p), timeout=10)
-                counts.append(high - low)
-            print(f"{topic:22s} partitions={len(parts)} messages={sum(counts):,} per_partition={counts}")
+                out[topic].append(high - low)
     finally:
         consumer.close()
+    return out
+
+
+def describe(bootstrap: str) -> int:
+    for topic, counts in message_counts(bootstrap).items():
+        if counts is None:
+            print(f"{topic:22s} MISSING")
+        else:
+            print(f"{topic:22s} partitions={len(counts)} messages={sum(counts):,} per_partition={counts}")
     return 0
 
 

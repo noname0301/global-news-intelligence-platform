@@ -50,6 +50,7 @@ from pyspark.sql.types import (DoubleType, IntegerType, LongType, StringType, St
 from analytics.common import NAMESPACE, write_table
 from streaming.common import setup_logging
 from streaming.serving import ClickHouseConfig, insert
+from streaming.silver_pipeline import BUCKETS   # event_locations gets the same layout as silver.events
 
 log = logging.getLogger("a1")
 
@@ -60,7 +61,6 @@ EVENT_CODES = "lakehouse.ref.cameo_event_codes"
 
 ROOT_CODES = [f"{r:02d}" for r in range(1, 21)]   # CAMEO root codes 01..20
 JOIN_KEYS = ["global_event_id", "dateadded_ts"]  # cover both partition transforms of silver.events
-BUCKETS = 16                                     # same as silver.events (D8)
 
 # Iceberg + Spark 3.5 storage-partitioned join: both sides report how their data is grouped by
 # partition, and Spark skips the shuffle when the groupings match the join keys.

@@ -194,7 +194,7 @@ Code: [ingestion/](../ingestion/).
    "batch_ts": "20260101000000", "line_no": 7, "raw": "<original tab-separated line>"}
   ```
 - **Structural validation only:** 61 fields, a numeric ID, a 14-digit `DATEADDED`, valid UTF-8. Failing lines go to the dead-letter topic `gdelt.dlq` with an error. Content checks belong to Silver.
-- **Replay pacing:** `--speed X` replays GDELT's timeline X times faster (180× = one 15-minute batch every 5 s), `--rate N` sends N messages per second, and no flag sends as fast as possible (backfill). Event timestamps are never modified.
+- **Replay pacing:** `--speed X` replays GDELT's timeline X times faster (180× = one 15-minute batch every 5 s), and no flag sends as fast as possible (backfill). Event timestamps are never modified.
 - **Kafka:** `gdelt.events.raw` with 6 partitions and unlimited retention (the replayable log), zstd compression, idempotent producer.
 
 ---
@@ -469,7 +469,7 @@ Detail metrics (batch duration and state rows per query, watermarks, CPU) stay i
 
 | Level | What it covers | Result |
 |---|---|---|
-| Unit tests (host) | Parser, pacing, lookup builders | 35 passed |
+| Unit tests (host) | Parser, pacing, lookup builders | 31 passed |
 | Unit tests (Spark image) | Every Bronze rule, every Silver hard rule and soft flag, deduplication, enrichment, every Gold table, the sinks (including retries and a real update-mode stream over two micro-batches), A1 (including a storage-partitioned join with 0 shuffles), A2 (no leakage, time split, a real fit) and the streaming metrics | 61 passed |
 | End-to-end test ([e2e_test.ps1](../scripts/e2e_test.ps1)) | From empty volumes: files → producer → Kafka → Bronze → Silver → Gold → ClickHouse → Superset; then restart from checkpoints, a producer re-run (ledger) and a full re-send (deduplication). Every chart's own query is executed on both dashboards. | **48 checks**: all passed on the full 10 days (1,524,281 events, both feeds) in 13 minutes, and in about 5 minutes on a 2-hour sample; a `-Quick` mode runs 40 checks in about 2.5 minutes |
 | End-to-end test on Kubernetes ([k8s_e2e_test.ps1](../scripts/k8s_e2e_test.ps1)) | The same checks (shared code, [e2e_lib.ps1](../scripts/e2e_lib.ps1)), run inside the cluster, from a reset; the restart step is replaced by failure tests: deleting the Kafka pod, the three drivers and an executor while idle, and killing executors and the Gold driver during a full re-send | **51 checks**: all passed, in about 7 minutes on a 2-hour sample; the 10 days were verified by hand with the same queries (section 11.3) |

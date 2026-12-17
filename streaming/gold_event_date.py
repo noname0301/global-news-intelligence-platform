@@ -1,16 +1,17 @@
 """Gold by EVENT date (GDELT `Day`): G3 (MERGE, accepts any lateness) and G4 (watermark).
 
 GDELT keeps reporting events days to years after they happened, so a daily total by event date
-is never final. Two ways to handle that, compared on the dashboard (late-data scenarios 1 and 2):
+is never final. Two ways to handle that, compared in ClickHouse (view v_late_data_completeness):
 
 G3  gold.daily_by_event_date      event_date x action country x CAMEO root code
     foreachBatch (DailyByEventDateSink), no watermark, no streaming state:
       1. the micro-batch's partial totals per key are appended to gold.daily_by_event_date_log,
-         once per batch (snapshot tagged with query id + batch id, like G1);
+         once per batch (snapshot tagged with query id + batch id, as in GoldSink);
       2. the totals of the event dates touched by the batch are recomputed from that log and
          MERGEd into gold.daily_by_event_date (update or insert);
       3. gold.top_countries_daily (position per event date) is recomputed for the same dates and
-         MERGEd, deleting rows that dropped out of the top N.
+         MERGEd, deleting rows that dropped out of the top N (Iceberg only: the window-function
+         example; no dashboard reads it, so it has no ClickHouse copy).
     Every step is retry-safe: the log append is skipped if already committed, and steps 2-3 set
     values (never add), so running them twice gives the same result. Earlier days' totals keep
     rising as late reports arrive.
@@ -121,8 +122,7 @@ class DailyByEventDateSink:
         self.log_table, self.table, self.top_table = log_table, table, top_table
         self.serving = serving
         if serving:
-            for t in (table, top_table):
-                served(t)   # fail at start-up, not at the first batch, if a table isn't registered
+            served(table)   # fail at start-up, not at the first batch, if the table isn't registered
         self.top_n = top_n
 
     def __call__(self, batch_df: DataFrame, batch_id: int) -> None:
@@ -162,13 +162,8 @@ class DailyByEventDateSink:
                     WHEN MATCHED THEN UPDATE SET *
                     WHEN NOT MATCHED THEN INSERT *
                     WHEN NOT MATCHED BY SOURCE AND t.event_date IN ({date_list}) THEN DELETE""")
-                if self.serving:
-                    # ClickHouse keys: (event_date, country, root) and (event_date, position). Counts
-                    # only grow, so a date never has fewer positions than before: no deletes needed.
+                if self.serving:   # the totals only: no dashboard reads the top-N table
                     insert_served(self.serving, self.table, totals.toPandas())
-                    pdf = top.toPandas()
-                    if len(pdf):
-                        insert_served(self.serving, self.top_table, pdf)
             finally:
                 top.unpersist()
         finally:

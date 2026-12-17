@@ -1,8 +1,7 @@
-"""Publish GDELT files to Kafka as a continuous, rate-controlled stream.
+"""Publish GDELT files to Kafka as a continuous, paced stream.
 
     python -m ingestion.ingestion_scheduler                    # unlimited speed (backfill)
     python -m ingestion.ingestion_scheduler --speed 180        # GDELT time at 180x (1 batch per 5 s)
-    python -m ingestion.ingestion_scheduler --rate 2000        # steady 2,000 messages/s
 
 Historical backfill and demo replay use this same path (Kappa). Records are sent one at a
 time in batch order (batch_ts, then English before translingual, then line order). The pacing
@@ -83,7 +82,7 @@ def publish_file(producer: GdeltProducer, sf: SourceFile, messages: list[Message
     return raw, dlq
 
 
-def run(source_dir: Path, bootstrap: str, ledger_path: Path, rate: float | None, speed: float | None,
+def run(source_dir: Path, bootstrap: str, ledger_path: Path, speed: float | None,
         force: bool, limit_batches: int | None) -> int:
     files, skipped = discover(source_dir)
     for p in skipped:
@@ -94,7 +93,7 @@ def run(source_dir: Path, bootstrap: str, ledger_path: Path, rate: float | None,
 
     ledger = Ledger(ledger_path)
     producer = GdeltProducer(bootstrap)
-    pacer = Pacer(rate=rate, speed=speed, wait=producer.wait)
+    pacer = Pacer(speed=speed, wait=producer.wait)
     log.info("pacing: %s", pacer.describe())
     totals = {"files": 0, "skipped": 0, "published": 0, "dlq": 0}
 
@@ -125,7 +124,7 @@ def run(source_dir: Path, bootstrap: str, ledger_path: Path, rate: float | None,
             totals["dlq"] += dlq
             log.info("batch=%s %-12s published=%d dlq=%d (%.2fs, %.0f msg/s)", batch_ts,
                      sf.source_set, raw, dlq, elapsed, (raw + dlq) / elapsed if elapsed else 0)
-        if pacer.mode == "speed" and pacer.max_lag > 1.0:
+        if pacer.speed and pacer.max_lag > 1.0:
             log.warning("batch=%s ran up to %.1fs behind schedule; lower --speed to keep up",
                         batch_ts, pacer.max_lag)
 
@@ -138,19 +137,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--source-dir", type=Path, default=Path("data/raw"))
     ap.add_argument("--bootstrap", default=config.KAFKA_BOOTSTRAP)
     ap.add_argument("--ledger", type=Path, default=Path("state/ingestion_ledger.jsonl"))
-    pace = ap.add_mutually_exclusive_group()
-    pace.add_argument("--speed", type=float, default=None,
-                      help="GDELT time multiplier: each 15-min batch is spread evenly over 900/SPEED seconds")
-    pace.add_argument("--rate", type=float, default=None, help="steady messages per second")
+    ap.add_argument("--speed", type=float, default=None,
+                    help="GDELT time multiplier: each 15-min batch is spread evenly over 900/SPEED seconds")
     ap.add_argument("--limit-batches", type=int, default=None, help="publish at most N batches")
     ap.add_argument("--force", action="store_true", help="re-publish files already in the ledger")
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    if (a.speed is not None and a.speed <= 0) or (a.rate is not None and a.rate <= 0):
-        ap.error("--speed and --rate must be positive")
-    return run(a.source_dir, a.bootstrap, a.ledger, a.rate, a.speed, a.force, a.limit_batches)
+    if a.speed is not None and a.speed <= 0:
+        ap.error("--speed must be positive")
+    return run(a.source_dir, a.bootstrap, a.ledger, a.speed, a.force, a.limit_batches)
 
 
 if __name__ == "__main__":

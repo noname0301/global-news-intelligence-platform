@@ -1,3 +1,4 @@
 *
 !ingestion/
+!requirements.txt
 **/__pycache__

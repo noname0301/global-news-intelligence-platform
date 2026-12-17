@@ -5,7 +5,7 @@ windowed G2, G4, G6, G3 MERGE by event date).
     spark-submit /opt/app/streaming/gold_pipeline.py --available-now  # process the backlog, then exit
 
 Design: docs/transformation_plan.md section 5. One streaming query per Gold table, each with its
-own checkpoint. Implemented so far:
+own checkpoint:
 
     gold_events_15m           G1  silver.events            -> gold.events_15m (update mode, MERGE)
     gold_dyads_daily          G5  silver.events            -> gold.dyads_daily (update mode, MERGE)

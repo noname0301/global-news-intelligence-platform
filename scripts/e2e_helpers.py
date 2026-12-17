@@ -1,7 +1,8 @@
-"""Helpers for scripts/e2e_test.ps1. Each command prints one JSON object.
+"""Helpers for the end-to-end tests (scripts/e2e_test.ps1, k8s_e2e_test.ps1). Each command prints one
+JSON object.
 
     python scripts/e2e_helpers.py expected [--source-dir data/raw]   # rows each topic should receive
-    python scripts/e2e_helpers.py kafka-counts [--bootstrap 127.0.0.1:9092]
+    python scripts/e2e_helpers.py kafka-counts [--bootstrap 127.0.0.1:9092]   # Docker Compose only
 """
 from __future__ import annotations
 
@@ -32,25 +33,11 @@ def expected(source_dir: Path) -> dict:
 
 
 def kafka_counts(bootstrap: str) -> dict:
-    from confluent_kafka import Consumer, TopicPartition
-    from confluent_kafka.admin import AdminClient
+    from ingestion.topics import message_counts   # needs confluent-kafka; `expected` does not
 
-    md = AdminClient({"bootstrap.servers": bootstrap}).list_topics(timeout=15)
-    consumer = Consumer({"bootstrap.servers": bootstrap, "group.id": "gnip-e2e", "enable.auto.commit": False})
-    out = {}
-    try:
-        for name, topic in (("events", config.TOPIC_EVENTS), ("dlq", config.TOPIC_DLQ)):
-            if topic not in md.topics:
-                out[name] = None
-                continue
-            total = 0
-            for p in md.topics[topic].partitions:
-                low, high = consumer.get_watermark_offsets(TopicPartition(topic, p), timeout=10)
-                total += high - low
-            out[name] = total
-    finally:
-        consumer.close()
-    return out
+    counts = message_counts(bootstrap)
+    total = lambda topic: None if counts[topic] is None else sum(counts[topic])
+    return {"events": total(config.TOPIC_EVENTS), "dlq": total(config.TOPIC_DLQ)}
 
 
 def main() -> int:

@@ -124,9 +124,9 @@ services:
       - ./storage/minio/init-buckets.sh:/scripts/init-buckets.sh:ro
 
   # ---------------------------------------------------------------------------
-  # Iceberg REST catalog (reference implementation, JDBC catalog on SQLite).
-  # The SQLite file lives at /tmp/iceberg_catalog.db; /tmp is a named volume so
-  # table metadata survives restarts. Swap for Apache Polaris if needed later.
+  # Iceberg REST catalog (reference implementation, JDBC catalog on SQLite): enough for the dev
+  # loop. The SQLite file lives at /tmp/iceberg_catalog.db; /tmp is a named volume so table metadata
+  # survives restarts. Kubernetes uses Apache Polaris instead (deployment/k8s/polaris.yaml).
   # ---------------------------------------------------------------------------
   iceberg-rest:
     image: apache/iceberg-rest-fixture:1.10.1
@@ -209,6 +209,50 @@ services:
     ports:
       - "127.0.0.1:4041:4040"   # this job's Spark UI (Structured Streaming tab)
 
+  # Silver streaming job: bronze.events -> silver.events / events_quarantine.
+  # Deduplication state lives in RocksDB (spark-defaults.conf).
+  spark-silver:
+    <<: *spark-common
+    container_name: gnip-spark-silver
+    hostname: spark-silver
+    restart: unless-stopped   # streaming job: always come back (Docker backs off between restarts)
+    command: ["/opt/spark/bin/spark-submit",
+              "--conf", "spark.cores.max=2",
+              "/opt/app/streaming/silver_pipeline.py"]
+    depends_on:
+      spark-worker:
+        condition: service_started
+      iceberg-rest:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:4042:4040"   # this job's Spark UI
+
+  # Gold streaming job: silver.* -> gold.*. Open windows are upserted (G1, G5: update mode, MERGE),
+  # closed windows appended (G2, G4, G6), totals by event date merged (G3); window state in RocksDB.
+  # Each micro-batch is written to the Gold Iceberg table and to the ClickHouse serving copy.
+  spark-gold:
+    <<: *spark-common
+    container_name: gnip-spark-gold
+    hostname: spark-gold
+    restart: unless-stopped   # streaming job: always come back (Docker backs off between restarts)
+    command: ["/opt/spark/bin/spark-submit",
+              "--conf", "spark.cores.max=2",
+              "/opt/app/streaming/gold_pipeline.py"]
+    depends_on:
+      spark-worker:
+        condition: service_started
+      iceberg-rest:
+        condition: service_healthy
+      clickhouse-init:
+        condition: service_completed_successfully
+    environment:
+      <<: [*lakehouse-s3-env, *clickhouse-writer-env]
+    ports:
+      - "127.0.0.1:4043:4040"   # this job's Spark UI
+
+  # ---------------------------------------------------------------------------
+  # Batch jobs (profile "jobs": run on demand with `docker compose run --rm <service>`).
+  # ---------------------------------------------------------------------------
   # One-off batch job: data/lookups -> lakehouse.ref.* (run it, it exits).
   #   docker compose run --rm spark-ref-seed
   spark-ref-seed:
@@ -246,47 +290,6 @@ services:
     environment:   # ClickHouse writer: A1 copies its results for the analytics dashboard
       <<: [*lakehouse-s3-env, *clickhouse-writer-env]
 
-  # Silver streaming job: bronze.events -> silver.events / events_quarantine.
-  # Deduplication state lives in RocksDB (spark-defaults.conf).
-  spark-silver:
-    <<: *spark-common
-    container_name: gnip-spark-silver
-    hostname: spark-silver
-    restart: unless-stopped   # streaming job: always come back (Docker backs off between restarts)
-    command: ["/opt/spark/bin/spark-submit",
-              "--conf", "spark.cores.max=2",
-              "/opt/app/streaming/silver_pipeline.py"]
-    depends_on:
-      spark-worker:
-        condition: service_started
-      iceberg-rest:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:4042:4040"   # this job's Spark UI
-
-  # Gold streaming job: silver.* -> gold.*. Closed windows are appended (G1, G2, G4, G6; window
-  # state in RocksDB); totals by event date are merged (G3, MERGE).
-  # Each micro-batch is written to the Gold Iceberg table and to the ClickHouse serving copy.
-  spark-gold:
-    <<: *spark-common
-    container_name: gnip-spark-gold
-    hostname: spark-gold
-    restart: unless-stopped   # streaming job: always come back (Docker backs off between restarts)
-    command: ["/opt/spark/bin/spark-submit",
-              "--conf", "spark.cores.max=2",
-              "/opt/app/streaming/gold_pipeline.py"]
-    depends_on:
-      spark-worker:
-        condition: service_started
-      iceberg-rest:
-        condition: service_healthy
-      clickhouse-init:
-        condition: service_completed_successfully
-    environment:
-      <<: [*lakehouse-s3-env, *clickhouse-writer-env]
-    ports:
-      - "127.0.0.1:4043:4040"   # this job's Spark UI
-
   # One-off batch job: copy Gold Iceberg -> ClickHouse (recovery only; computes nothing).
   #   docker compose run --rm spark-serving-reload
   spark-serving-reload:
@@ -299,6 +302,8 @@ services:
     depends_on:
       spark-worker:
         condition: service_started
+      iceberg-rest:
+        condition: service_healthy
       clickhouse-init:
         condition: service_completed_successfully
     environment:

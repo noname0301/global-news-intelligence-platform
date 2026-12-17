@@ -484,7 +484,7 @@ def main(argv: list[str] | None = None) -> int:
     ]
     log.info("started %d queries (%s)", len(queries), trigger_description(args))
     # Blocks here while the queries run. Live mode: if one query fails, the others are stopped
-    # and the process exits 1, so Docker restarts the job (restart: unless-stopped).
+    # and the process exits 1, so Docker (restart: unless-stopped) or Kubernetes restarts the job.
     rc = await_queries(spark, queries, args.available_now)
     spark.stop()
     return rc
