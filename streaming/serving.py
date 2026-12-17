@@ -161,12 +161,15 @@ def sync_dimensions(spark: SparkSession, cfg: ClickHouseConfig) -> None:
 # ---------------------------------------------------------------------------
 
 def iceberg_append_once(batch_df: DataFrame, table: str, query_id: str, batch_id: int) -> bool:
-    """Append unless this (query id, batch id) is already committed. True if it wrote."""
+    """Append unless this (query id, batch id) is already committed. True if it wrote.
+    Only snapshots in the table's current lineage count: after a rollback (the demo's restore,
+    streaming/jobs/demo_state.py) the discarded snapshots are no longer the table's data, and the
+    re-run batches with the same ids must be written again."""
     spark = batch_df.sparkSession
     done = spark.sql(
-        f"SELECT 1 FROM {table}.snapshots "
-        f"WHERE summary['{QUERY_ID_PROPERTY}'] = '{query_id}' AND summary['{BATCH_ID_PROPERTY}'] = '{batch_id}' "
-        "LIMIT 1").count() > 0
+        f"SELECT 1 FROM {table}.snapshots s JOIN {table}.history h ON s.snapshot_id = h.snapshot_id "
+        f"WHERE h.is_current_ancestor AND s.summary['{QUERY_ID_PROPERTY}'] = '{query_id}' "
+        f"AND s.summary['{BATCH_ID_PROPERTY}'] = '{batch_id}' LIMIT 1").count() > 0
     if done:
         log.warning("%s: batch %s of query %s already committed, skipping the Iceberg append",
                     table, batch_id, query_id)

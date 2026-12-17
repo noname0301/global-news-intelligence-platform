@@ -2,7 +2,8 @@
 Port-forwards from localhost to the GNIP web UIs on Kubernetes (Minikube profile "gnip"), on the same
 ports as Docker Compose. Only for the browser: the data path and the e2e checks stay inside the cluster.
 
-  Superset http://127.0.0.1:8088   ClickHouse http://127.0.0.1:8123/play   MinIO console http://127.0.0.1:9001
+  Demo control panel http://127.0.0.1:8090   Superset http://127.0.0.1:8088
+  ClickHouse http://127.0.0.1:8123/play       MinIO console http://127.0.0.1:9001
   Spark UIs: Bronze :4041, Silver :4042, Gold :4043
   Grafana http://127.0.0.1:3000, Prometheus http://127.0.0.1:9090 (when monitoring is installed)
 
@@ -26,6 +27,7 @@ $ns = 'gnip'
 
 # name -> target and "local:remote" ports
 $forwards = [ordered]@{
+    panel        = @('svc/demo-panel', '8090:8080')   # demo control panel (deployment/k8s/demo)
     superset     = @('svc/superset', '8088:8088')
     clickhouse   = @('svc/clickhouse', '8123:8123')
     minio        = @('svc/minio', '9001:9001')
@@ -43,8 +45,13 @@ function Stop-Forwards([string[]]$names) {
     $keep = @{}
     foreach ($p in $state.PSObject.Properties) {
         if ($names.Count -eq 0 -or $names -contains $p.Name) {
-            Stop-Process -Id $p.Value -Force -ErrorAction SilentlyContinue
-            Wait-Process -Id $p.Value -Timeout 10 -ErrorAction SilentlyContinue   # free the port first
+            # Only a kubectl: Windows reuses process IDs, and an ID saved by an earlier run may now
+            # belong to another program (a stopped run once killed the script that called this one).
+            $proc = Get-Process -Id $p.Value -ErrorAction SilentlyContinue
+            if ($proc -and $proc.ProcessName -eq 'kubectl') {
+                Stop-Process -Id $p.Value -Force -ErrorAction SilentlyContinue
+                Wait-Process -Id $p.Value -Timeout 10 -ErrorAction SilentlyContinue   # free the port first
+            }
         } else { $keep[$p.Name] = $p.Value }
     }
     if ($keep.Count) { $keep | ConvertTo-Json | Set-Content $stateFile } else { Remove-Item $stateFile }
@@ -82,7 +89,7 @@ foreach ($name in $forwards.Keys) {
 
 # A new forward can drop its first connection and then exit ("refused to connect" in the browser):
 # request each web UI once, and restart a forward that does not answer (twice at most).
-$health = @{ superset = 'http://127.0.0.1:8088/health'; grafana = 'http://127.0.0.1:3000/api/health'
+$health = @{ panel = 'http://127.0.0.1:8090/healthz'; superset = 'http://127.0.0.1:8088/health'; grafana = 'http://127.0.0.1:3000/api/health'
              prometheus = 'http://127.0.0.1:9090/-/ready'; clickhouse = 'http://127.0.0.1:8123/ping'
              minio = 'http://127.0.0.1:9001/' }
 if (-not $NoHealthCheck) {

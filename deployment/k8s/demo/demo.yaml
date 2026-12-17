@@ -1,0 +1,110 @@
+# Demo control panel (panel.py): a web page with Start / Speed / Pause / Resume / Restore, in the
+# cluster, reached through a port-forward (scripts/k8s_ports.ps1: http://127.0.0.1:8090).
+# It writes the producer's control file and reads its status file on the ingestion-state volume, and
+# runs Jobs and scales workloads through the Kubernetes API with its own service account.
+# The start state is prepared by scripts/k8s_demo_prepare.ps1 (preload up to the cutoff, snapshot).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: demo-panel
+---
+# What the panel may do: run its Jobs (producer, snapshot / restore steps), read their logs, and stop
+# and start the streaming jobs and Kafka (scale) around a snapshot or restore.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: demo-panel
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create, get, list, delete]
+  - apiGroups: [""]
+    resources: [pods, pods/log]
+    verbs: [get, list]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [deployments/scale, statefulsets/scale]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: demo-panel
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: demo-panel
+subjects:
+  - kind: ServiceAccount
+    name: demo-panel
+---
+# Kafka's log as it was at the snapshot (copied by the demo-kafka-copy Job)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: kafka-snapshot
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 10Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-panel
+spec:
+  selector: {app: demo-panel}
+  ports:
+    - {name: http, port: 8080, targetPort: 8080}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-panel
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # one panel: an operation in progress lives in its memory
+  selector:
+    matchLabels: {app: demo-panel}
+  template:
+    metadata:
+      labels: {app: demo-panel}
+    spec:
+      serviceAccountName: demo-panel
+      enableServiceLinks: false
+      securityContext:
+        runAsUser: 1000      # same user as the producer: both write the files on ingestion-state
+        fsGroup: 1000
+      containers:
+        - name: panel
+          image: python:3.12.12-slim   # standard library only
+          command: ["python", "/app/panel.py", "serve"]
+          env:
+            - {name: PYTHONUNBUFFERED, value: "1"}
+            - name: CLICKHOUSE_ADMIN_USER
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: CLICKHOUSE_ADMIN_USER}}
+            - name: CLICKHOUSE_ADMIN_PASSWORD
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: CLICKHOUSE_ADMIN_PASSWORD}}
+            # ClickHouse writes its backup to MinIO with the lakehouse service account
+            - name: LAKEHOUSE_S3_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_ACCESS_KEY}}
+            - name: LAKEHOUSE_S3_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_SECRET_KEY}}
+          ports:
+            - {containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: app, mountPath: /app}
+            - {name: state, mountPath: /state}
+      volumes:
+        - name: app
+          configMap: {name: demo-panel}
+        - name: state
+          persistentVolumeClaim: {claimName: ingestion-state}

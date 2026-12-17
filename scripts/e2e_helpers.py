@@ -15,14 +15,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # project root, fo
 
 from ingestion import config  # noqa: E402
 from ingestion.file_parser import discover, read_messages  # noqa: E402
+from ingestion.ingestion_scheduler import parse_until  # noqa: E402
 
 
-def expected(source_dir: Path) -> dict:
-    """Count what the producer will publish, using the producer's own parser."""
+def expected(source_dir: Path, until: str | None = None) -> dict:
+    """Count what the producer will publish, using the producer's own parser (batches before `until`)."""
     counts = {"events": 0, "dlq": 0, "files": 0}
     ids = set()
     files, _ = discover(source_dir)
     for sf in files:
+        if until and sf.batch_ts >= until:
+            continue
         counts["files"] += 1
         for msg in read_messages(sf):
             counts["dlq" if msg.dlq else "events"] += 1
@@ -33,7 +36,7 @@ def expected(source_dir: Path) -> dict:
 
 
 def kafka_counts(bootstrap: str) -> dict:
-    from ingestion.topics import message_counts   # needs confluent-kafka; `expected` does not
+    from ingestion.topics import message_counts
 
     counts = message_counts(bootstrap)
     total = lambda topic: None if counts[topic] is None else sum(counts[topic])
@@ -45,8 +48,9 @@ def main() -> int:
     ap.add_argument("command", choices=["expected", "kafka-counts"])
     ap.add_argument("--source-dir", type=Path, default=Path("data/raw"))
     ap.add_argument("--bootstrap", default=config.KAFKA_BOOTSTRAP)
+    ap.add_argument("--until", type=parse_until, default=None, help="count only batches before this time")
     a = ap.parse_args()
-    result = expected(a.source_dir) if a.command == "expected" else kafka_counts(a.bootstrap)
+    result = expected(a.source_dir, a.until) if a.command == "expected" else kafka_counts(a.bootstrap)
     print(json.dumps(result))
     return 0
 

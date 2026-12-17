@@ -34,8 +34,7 @@ if (-not (Test-Path $helm)) {
 & $helm version --short
 
 Write-Host '=== 2. Namespace and secrets'
-$envVars = @{}
-Get-Content .env | Where-Object { $_ -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$' } | ForEach-Object { $envVars[$Matches[1]] = $Matches[2].Trim() }
+$envVars = Read-EnvFile
 if (-not $envVars['GRAFANA_ADMIN_PASSWORD']) {
     # first install: generate a password and keep it in .env (gitignored), like the other secrets
     $pw = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ })

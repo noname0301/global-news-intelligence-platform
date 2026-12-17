@@ -48,7 +48,7 @@ The project builds a platform that turns this stream into **news intelligence**:
 
 - **GDELT 2.0 Events only**, English and translated feeds. The Mentions and GKG datasets were dropped on 2026-12-05 to keep the project focused; the architecture would take them as extra topics and jobs.
 - **Data source:** GDELT files are downloaded first and then **replayed** into Kafka by a producer that can follow GDELT's own timeline at any speed. A real-time poller is not needed for the platform's logic: the replay keeps all event timestamps unchanged, so the pipeline behaves exactly as it would live.
-- **Test data so far:** 10 days (2026-01-01 → 01-10, 1,920 files, 1,524,281 events). The 30 GB target (about 16 months of GDELT) is the last stage.
+- **Data:** 10 days so far (2026-01-01 → 01-10, 1,920 files, 1,524,281 events); the final demo uses 6 months from 2026-01-01, of which the last half month arrives live during the demo.
 - **Single-node deployment:** Kubernetes on Minikube (one node), with Docker Compose for development (section 11).
 - Every serving claim is **effectively-once, not end-to-end exactly-once** (section 3.5).
 
@@ -58,7 +58,7 @@ The project builds a platform that turns this stream into **news intelligence**:
 
 | Dimension | GDELT Events (measured) | Consequence for the design |
 |---|---|---|
-| **Volume** | ~152k events per day with both feeds (98k English + 54k translated); ~400 bytes per event as text; **22.2 GB per year** unzipped (3.8 GB zipped). The course's 30 GB target is **about 16 months** of data. Kafka, Bronze and Silver each keep a copy, so storage needs are a multiple of that. | Distributed processing (Spark), columnar compressed storage (Parquet, ~5× smaller than the text), partitioned tables, an object store that scales out (MinIO). |
+| **Volume** | ~152k events per day with both feeds (98k English + 54k translated); ~400 bytes per event as text; **22.2 GB per year** unzipped (3.8 GB zipped). The final demo's 6 months are about 28 million events (~11 GB as text). Kafka, Bronze and Silver each keep a copy, so storage needs are a multiple of that. | Distributed processing (Spark), columnar compressed storage (Parquet, ~5× smaller than the text), partitioned tables, an object store that scales out (MinIO). |
 | **Velocity** | A new batch every 15 minutes, 24/7; peaks of 8.7k events per hour, a 2.1× daily cycle. | Stream processing with micro-batches every 10 s, event-time windows and watermarks, a durable buffer (Kafka) between ingestion and processing. |
 | **Variety** | 61 fields per record: actors, CAMEO event codes, three location groups, tone and coverage counts, URLs. Two incompatible country code systems (CAMEO alpha-3 for actors, FIPS 10-4 for locations), CAMEO hierarchies, two language feeds. | A layered model (raw → cleaned → aggregated), lookup joins against reference tables, an ISO-3 country key for all outputs. |
 | **Veracity** | Codes missing from GDELT's own lookup files (South Sudan, a CAMEO code, three FIPS codes); undocumented values (`Geo_Type = 0`); reports up to 10 years late; duplicates whenever data is re-sent. | Validation with quarantine, data-quality flags counted on the dashboard, deduplication, explicit handling of two time dimensions. |
@@ -385,6 +385,7 @@ The whole platform runs on a single-node Kubernetes cluster (Minikube 1.37, Dock
 | Superset | Deployment | Metadata in Postgres |
 | Bucket and service account, ClickHouse schema, Kafka topics, reference tables | Jobs, re-run on every deploy (all idempotent) | — |
 | Producer, A1, A2, serving reload | Jobs created on demand ([k8s_publish.ps1](../scripts/k8s_publish.ps1), [k8s_job.ps1](../scripts/k8s_job.ps1)) | Producer ledger on a volume |
+| Demo control panel | Deployment with its own service account; starts the producer and the snapshot / restore Jobs through the Kubernetes API ([demo](../deployment/k8s/demo)) | Snapshot in MinIO and a second Kafka volume |
 
 - **Catalog credentials:** Spark authenticates to Polaris with OAuth client credentials. One init container per Spark pod ([spark-init.sh](../deployment/k8s/spark/spark-init.sh)) writes its `spark-defaults.conf` from the ConfigMap template plus the credential from the Secret, so the credential is in no ConfigMap and on no command line, then waits for the tables the job reads.
 - **Configuration without copies:** Kustomize generates the ConfigMaps from the repository's files (Spark defaults for Kubernetes, ClickHouse schema, Superset bundle) and the Secret from `.env`. A ConfigMap's name carries a hash of its content, so a changed configuration file rolls the pods that use it.
@@ -400,7 +401,7 @@ Memory is the scarce resource on one node. Sizes come from measurements under th
 |---|---|---|
 | Gold executor (2 cores) | 2.0–2.5 GB | 1 GB heap + 1.5 GB overhead |
 | Gold driver (7 queries; ClickHouse writes in its Python process) | 1.7–1.8 GB | 3 GB |
-| Silver executor (2 cores) | ~1.9 GB | 1 GB heap + 1 GB overhead |
+| Silver executor (2 cores) | ~1.9 GB | 1 GB heap + 1.5 GB overhead |
 | Kafka | at its limit at 1.5 GB | 3 GB (1 GB heap, the rest page cache) |
 
 Each executor's memory outside the Java heap is set explicitly (pandas workers and RocksDB live there), and RocksDB is capped at 256 MB. Bronze and Silver read at most 100,000 and 50,000 rows per micro-batch, so their memory does not depend on the backlog; Gold reads whole Silver snapshots (lesson 11). The cluster needed Docker Desktop's VM raised from 16 to 24 GB: at 16 GB the node was stalled on memory 44% of the time (lesson 10).
@@ -499,9 +500,11 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 
 **Done:** ingestion, Bronze, Silver, Gold (G1–G6), the ClickHouse serving copy, both dashboards, the batch analytics (A1, A2), the Kubernetes deployment, monitoring, and the test suites. The full 10 days (1,524,281 events, both feeds) give identical results on Docker Compose and on Kubernetes.
 
+**Demo:** a control panel in the cluster streams the events after a cutoff (9 days of history + 1 day live for testing) at a chosen speed, with pause and resume, and restores the start state for the next run: Kafka's volume is copied, the Iceberg tables are rolled back to a tag, and checkpoints, ClickHouse and the producer ledger are restored from copies. After a restore every count equals the snapshot's, and streaming the day again gives exactly the full 10-day results ([demo.md](demo.md)).
+
 **Next:**
-1. Demo: paced replay, a late batch, a re-send and a reprocessing run.
-2. Last: backfill about 16 months of data (30 GB) through the Kubernetes pipeline, watched in Grafana; update this report's numbers.
+1. Rehearse the demo with the panel.
+2. Last: the final data, 6 months from 2026-01-01 (5.5 months of history, half a month streamed live); update this report's numbers.
 
 **Known limitations:**
 - **Catalog:** one Polaris replica and one PostgreSQL. Spark authenticates as the root principal; a least-privilege principal (only `CATALOG_MANAGE_CONTENT` on the `gnip` catalog) is not set up. Docker Compose, the development loop, still uses the SQLite reference server.
@@ -769,7 +772,7 @@ The costs:
 - **Measuring instead of guessing:** `kubectl top` per pod and the node's pressure counters.
 
 #### Final Solution
-- Each Spark executor's limit is heap plus an explicit `memoryOverhead` (768 MB; Silver 1 GB, Gold 1.5 GB). That overhead holds one Python worker per running task (pandas UDFs) and RocksDB's native memory, which is capped at 256 MB. The default (40% of the heap) was too small.
+- Each Spark executor's limit is heap plus an explicit `memoryOverhead` (768 MB; Silver and Gold 1.5 GB). That overhead holds one Python worker per running task (pandas UDFs) and RocksDB's native memory, which is capped at 256 MB. The default (40% of the heap) was too small.
 - Gold's driver gets 3 GB (its ClickHouse writes go through pandas). Kafka gets 3 GB: 1 GB of heap, the rest for the file cache it relies on.
 - Docker Desktop's VM went from 16 to 24 GB, and the cluster from 12 to 18 GB.
 - Measured afterwards: Gold executor 2.0–2.5 GB, Gold driver 1.7–1.8 GB. The 10 days ran with no out-of-memory kill and identical results.

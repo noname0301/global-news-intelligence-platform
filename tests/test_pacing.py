@@ -70,3 +70,24 @@ def test_speed_mode_catches_up_and_reports_lag():
 def test_invalid_speed(speed):
     with pytest.raises(ValueError):
         Pacer(speed=speed)
+
+
+def test_set_speed_reanchors_at_the_next_batch():
+    clock = FakeClock()
+    p = Pacer(speed=900, clock=clock, wait=clock.wait)       # one 15-min batch per second
+    p.start_batch("20260101000000", 1)
+    send_times(p, clock, 1)
+    p.set_speed(90)                                           # ten times slower from the next batch on
+    p.start_batch("20260101001500", 1)
+    first = send_times(p, clock, 1)[0]
+    assert first == pytest.approx(100.0)                      # no catch-up burst, no wait: starts now
+    p.start_batch("20260101003000", 1)
+    assert send_times(p, clock, 1)[0] - first == pytest.approx(10.0)   # then 900 s of GDELT time = 10 s
+
+
+def test_set_speed_to_unlimited():
+    clock = FakeClock()
+    p = Pacer(speed=1, clock=clock, wait=clock.wait)
+    p.set_speed(None)
+    p.start_batch("20260101000000", 3)
+    assert send_times(p, clock, 3) == [100.0] * 3

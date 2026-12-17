@@ -1,0 +1,33 @@
+# Demo snapshot / restore (deployment/k8s/demo/panel.py): copies Kafka's log volume to or from the
+# kafka-snapshot volume while Kafka is stopped (the panel scales it to 0 first). Kafka cannot cut off
+# the end of its log, so a restore needs the files themselves. A TEMPLATE: the panel fills in the name
+# and the script.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __NAME__
+  namespace: gnip
+  labels: {app.kubernetes.io/part-of: gnip, app: __NAME__}
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: {app: __NAME__}
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: copy
+          image: busybox:1.37
+          command: ["sh", "-ec"]
+          args:
+            - |
+__SCRIPT__
+          volumeMounts:
+            - {name: kafka, mountPath: /kafka}
+            - {name: snapshot, mountPath: /snapshot}
+      volumes:
+        - name: kafka
+          persistentVolumeClaim: {claimName: data-kafka-0}
+        - name: snapshot
+          persistentVolumeClaim: {claimName: kafka-snapshot}

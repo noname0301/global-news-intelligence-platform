@@ -123,7 +123,7 @@ kc logs job/kafka-topics -c topics
 
 Write-Step '6. Reference tables, streaming jobs, Superset'
 Invoke-Native 'job spark-ref-seed' { kc wait --for=condition=complete job/spark-ref-seed --timeout "${TimeoutSec}s" }
-foreach ($r in 'deployment/spark-bronze', 'deployment/spark-silver', 'deployment/spark-gold', 'deployment/superset') {
+foreach ($r in 'deployment/spark-bronze', 'deployment/spark-silver', 'deployment/spark-gold', 'deployment/superset', 'deployment/demo-panel') {
     Invoke-Native "rollout $r" { kc rollout status $r --timeout "${TimeoutSec}s" }
 }
 

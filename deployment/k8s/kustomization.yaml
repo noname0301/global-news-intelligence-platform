@@ -28,6 +28,7 @@ resources:
   - clickhouse.yaml
   - superset.yaml
   - spark.yaml
+  - demo/demo.yaml
 
 configMapGenerator:
   - name: spark-init   # every Spark pod's init container: config template + script
@@ -49,6 +50,14 @@ configMapGenerator:
     files:
       - ../../storage/clickhouse/init.sh
       - ../../storage/clickhouse/schema.sql
+  - name: demo-panel   # the panel, its page, and the Job templates it fills in
+    files:
+      - demo/panel.py
+      - demo/index.html
+      - jobs/producer-job.yaml
+      - jobs/spark-batch-job.yaml
+      - jobs/demo-mc-job.yaml
+      - jobs/demo-kafka-copy-job.yaml
   - name: superset-gnip
     files:
       - ../../superset/superset_config.py

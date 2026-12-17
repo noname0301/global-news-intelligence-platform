@@ -162,7 +162,9 @@ spec:
             - --conf
             - spark.kubernetes.executor.request.cores=1
             - --conf
-            - spark.executor.memoryOverhead=1g   # Python workers + RocksDB outside the heap
+            # Python workers + RocksDB outside the heap. 1 GB was too little: idle at ~1.9 GB of 2 GB,
+            # the executor was OOMKilled 3 times while preloading 9 days (2026-12-17)
+            - spark.executor.memoryOverhead=1536m
             - /opt/app/streaming/silver_pipeline.py
             # Bounded micro-batches, bounded memory whatever backlog waits. Safe here: Silver only
             # deduplicates (1-day watermark), and a split Bronze snapshot spans a few hours.

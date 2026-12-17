@@ -11,12 +11,14 @@ cluster, next to Kafka: no port-forward in the data path (a port-forward died tw
   powershell -ExecutionPolicy Bypass -File scripts\k8s_publish.ps1 -SourceDir data\raw -Speed 3600
   powershell -ExecutionPolicy Bypass -File scripts\k8s_publish.ps1 -SourceDir data\raw -Speed 3600 -Force   # re-send
   -LimitBatches N publishes only the first N 15-minute batches (as --limit-batches).
+  -Until 2026-01-10T00:00 publishes only the batches before that time (as --until; the demo's history).
   -JobName X runs as Job X instead of "producer", so it does not replace a publish that is still running.
 #>
 param(
     [Parameter(Mandatory)][string]$SourceDir,
     [double]$Speed = 0,          # producer --speed (GDELT time multiplier); 0 = unpaced
     [int]$LimitBatches = 0,
+    [string]$Until = '',         # publish only batches before this time (UTC), e.g. 2026-01-10T00:00
     [switch]$Force,              # re-publish files already in the ledger (dedup test)
     [string]$JobName = 'producer',   # another name runs next to a running publish (e.g. a re-send during a live replay)
     [int]$TimeoutSec = 7200
@@ -41,6 +43,7 @@ Write-Host "$files files on the node ($('{0:mm\:ss}' -f $watch.Elapsed))"
 $args_ = @()
 if ($Speed -gt 0) { $args_ += @('--speed', [string]$Speed) }
 if ($LimitBatches -gt 0) { $args_ += @('--limit-batches', [string]$LimitBatches) }
+if ($Until) { $args_ += @('--until', $Until) }
 if ($Force) { $args_ += '--force' }
 $manifest = New-FromTemplate 'producer-job.yaml' @{
     PRODUCER_ARGS = ($args_ | ForEach-Object { "            - `"$_`"" }) -join "`n"

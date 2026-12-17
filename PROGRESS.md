@@ -14,11 +14,11 @@ Last updated: 2026-12-11. This file describes the **current state**; the history
 | 3 | Bronze streaming job | ✅ Done |
 | 4 | Reference data + Silver streaming job | ✅ Done |
 | 5 | Gold (G1–G6) → ClickHouse → Superset | ✅ Done |
-| 6 | Data download / 30 GB backfill | 🟡 Downloader done; 10 days downloaded (1,920 files, 1,524,281 events); the ~16-month backfill is the **last step**, on Kubernetes with monitoring |
+| 6 | Data download | 🟡 Downloader done; 10 days downloaded (1,920 files, 1,524,281 events). The 30 GB target was dropped (2026-12-17): the final demo uses 6 months from 2026-01-01 (5.5 months history + 0.5 month streamed), downloaded last |
 | 7 | Batch analytics (A1 join / pivot / plan study, A2 MLlib classifier) | ✅ Done (run on the full 10 days) |
 | 8 | Kubernetes (Minikube) deployment | ✅ Done: full 10 days verified (= Compose in every layer), A1/A2 as Jobs, automated e2e with pod-failure tests (51/51) |
 | 9 | Monitoring (Prometheus + Grafana) | ✅ Prometheus collects, Grafana visualises (no alerting, decision 2026-12-16); GNIP dashboard 15 panels (4 rows, one question each), 16 targets up |
-| 10 | Demo and report | 🟡 Report drafted ([docs/report.md](docs/report.md)) |
+| 10 | Demo and report | 🟡 Demo control panel built and verified on 9 + 1 days ([docs/demo.md](docs/demo.md)); report drafted ([docs/report.md](docs/report.md)) |
 
 ---
 
@@ -183,9 +183,17 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 - **The quarantine table is not deduplicated.**
 - **Single broker, replication factor 1** in Compose; on Kubernetes, plan 3 brokers, replication 3, `min.insync.replicas=2`.
 - **Changing a Gold or analytics column** needs a reset and replay (`docker compose down -v`); the ClickHouse schema has no migrations.
-- **30 GB:** confirm whether it means unzipped text, zipped files or stored Parquet; unzipped text of both feeds ≈ 16 months.
+
+## Demo control panel (2026-12-17)
+
+- **Design:** the demo starts with the history up to a cutoff already processed; a panel in the cluster ([deployment/k8s/demo](deployment/k8s/demo)) streams the later events and restores the start state for the next run. Testing: 9 days history + 1 day streamed; final: 5.5 + 0.5 months from 2026-01-01.
+- **Producer:** `--until` (history only), a control file re-read before every batch (speed, pause: no restart, nothing re-sent) and a status file for the panel.
+- **Snapshot / restore** (option B: each store with its own mechanism, so the cost does not grow with the history): Kafka volume copied to a second volume (Kafka cannot cut off the end of its log); Iceberg tables tagged `demo_cutoff` and rolled back, later snapshots expired ([demo_state.py](streaming/jobs/demo_state.py)); checkpoints copied in MinIO; ClickHouse `BACKUP`/`RESTORE` to MinIO; ledger copied.
+- **Fix needed for it:** Gold's once-only append counted every snapshot ever committed, so after a rollback it would have skipped the re-run batches; it now counts only the table's current lineage.
+- **Found while preparing:** the Silver executor was OOMKilled 3 times under the 9-day preload (idle at ~1.9 of 2 GB): its `memoryOverhead` is now 1.5 GB, like Gold's. `k8s_ports.ps1` could kill an unrelated process whose ID Windows had reused; it now stops only `kubectl` processes.
+- **Verified (9 + 1 days):** prepare 7:45 after the deploy; restore 96 s, after which every count (Kafka, Bronze, Silver, G1, G3, G5, ClickHouse, ledger, analytics) equals the snapshot; streaming the day again (180× → 900× → pause → resume → max) gives exactly the full 10-day results (1,524,281 events, G5 280,929), no pod restarts.
 
 ## Next steps
 
-1. Demo: runbook written ([docs/demo.md](docs/demo.md): 7 steps in 15 minutes on Kubernetes, preparation, fallbacks). Rehearse it once with the 10 days and record the real timings; not yet tried under load: killing the Kafka pod while the producer is publishing (step 4; the e2e test kills Kafka while idle).
-2. **Last:** download and backfill ~16 months (30 GB) through the Kubernetes pipeline, monitored in Grafana; update the report's numbers and finish it.
+1. Rehearse the demo once with the panel and record the timings.
+2. **Last:** download 6 months from 2026-01-01, prepare with the cutoff half a month before the end (`k8s_demo_prepare.ps1 -Until ...`), check volumes and timings, and update the report's numbers.

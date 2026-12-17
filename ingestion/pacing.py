@@ -40,6 +40,19 @@ class Pacer:
         self._i = 0
         self.max_lag = 0.0  # seconds behind schedule observed in the current batch (speed mode)
 
+    def set_speed(self, speed: float | None) -> None:
+        """Change the speed between batches (demo control panel). The next batch becomes the new anchor,
+        so the stream continues from where it is at the new pace instead of jumping or waiting."""
+        if speed is not None and speed <= 0:
+            raise ValueError("speed must be positive")
+        if speed != self.speed:
+            self.speed = speed
+            self.restart_clock()
+
+    def restart_clock(self) -> None:
+        """Forget the schedule (after a pause): the next batch starts at once, with no catch-up burst."""
+        self._anchor = None
+
     def describe(self) -> str:
         if self.speed:
             return f"speed={self.speed:g}x (one GDELT batch per {GDELT_BATCH_SECONDS / self.speed:.2f} s)"

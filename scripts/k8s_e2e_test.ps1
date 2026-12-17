@@ -41,11 +41,7 @@ Set-Location (Split-Path -Parent $PSScriptRoot)
 # spark-sql (local mode) in the e2e-sql client pod: its own memory, never a driver's container.
 function Invoke-SparkSqlRaw([string]$sql) { Invoke-SqlPod 'e2e-sql' $sql }
 
-function Invoke-ClickHouse([string]$q) {
-    & kubectl @kctx exec clickhouse-0 -- clickhouse-client --user $envVars['CLICKHOUSE_ADMIN_USER'] --password $envVars['CLICKHOUSE_ADMIN_PASSWORD'] -q $q 2>$null
-}
-
-function Get-JobLog([string]$job) { (& kubectl @kctx logs "deploy/$job" -c driver 2>$null | Out-String) }   # the current pod's log
+# Invoke-ClickHouse and Get-JobLog: k8s_lib.ps1
 
 # ---- Kubernetes-specific helpers ------------------------------------------------------------------
 function Get-KafkaCount([string]$topic) {

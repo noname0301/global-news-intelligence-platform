@@ -43,6 +43,20 @@ function Start-SqlPod([string]$name) {
     & kubectl @kctx wait --for=condition=Ready "pod/$name" --timeout=180s | Out-Null
 }
 
+function Read-EnvFile {
+    # .env as a hashtable (KEY=value lines)
+    $vars = @{}
+    Get-Content '.env' | Where-Object { $_ -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$' } | ForEach-Object { $vars[$Matches[1]] = $Matches[2].Trim() }
+    return $vars
+}
+
+function Invoke-ClickHouse([string]$q) {
+    # clickhouse-client in the ClickHouse pod, as the admin user from $envVars (.env)
+    & kubectl @kctx exec clickhouse-0 -- clickhouse-client --user $envVars['CLICKHOUSE_ADMIN_USER'] --password $envVars['CLICKHOUSE_ADMIN_PASSWORD'] -q $q 2>$null
+}
+
+function Get-JobLog([string]$job) { (& kubectl @kctx logs "deploy/$job" -c driver 2>$null | Out-String) }   # the current driver pod's log
+
 function Invoke-SqlPod([string]$pod, [string]$sql) {
     # spark-sql in local mode inside the client pod; returns its output lines (silent mode: rows only)
     & kubectl @kctx exec $pod -- /opt/spark/bin/spark-sql --master 'local[4]' --driver-memory 3g -S -e $sql 2>$null

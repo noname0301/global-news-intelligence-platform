@@ -1,0 +1,31 @@
+# Demo snapshot / restore (deployment/k8s/demo/panel.py): copies Spark checkpoints inside MinIO with
+# the MinIO client, as the lakehouse service account. A TEMPLATE: the panel fills in the name and the
+# script (upper-case words between double underscores).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __NAME__
+  namespace: gnip
+  labels: {app.kubernetes.io/part-of: gnip, app: __NAME__}
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: {app: __NAME__}
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      containers:
+        - name: mc
+          image: pgsty/mc:RELEASE.2026-10-26T00-00-00Z
+          command: ["bash", "-ec"]
+          args:
+            - |
+              mc alias set l http://minio:9000 "$AK" "$SK" >/dev/null
+__SCRIPT__
+          env:
+            - name: AK
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_ACCESS_KEY}}
+            - name: SK
+              valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_SECRET_KEY}}

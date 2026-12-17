@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GNIP demo control</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 760px; color: #1f2933; }
+  h1 { font-size: 1.4rem; margin-bottom: .2rem; }
+  .sub { color: #616e7c; margin-top: 0; }
+  section { border: 1px solid #d9e2ec; border-radius: 8px; padding: 1rem 1.2rem; margin: 1rem 0; }
+  h2 { font-size: 1rem; margin: 0 0 .7rem; }
+  button { font-size: .95rem; padding: .45rem .9rem; margin: .2rem .3rem .2rem 0; border-radius: 6px;
+           border: 1px solid #9aa5b1; background: #fff; cursor: pointer; }
+  button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+  button.danger { border-color: #c2410c; color: #c2410c; }
+  button.on { background: #1f2933; color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  input { width: 6rem; font-size: .95rem; padding: .4rem; }
+  .big { font-size: 1.6rem; font-weight: 600; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: .8rem; }
+  .label { color: #616e7c; font-size: .8rem; }
+  .bar { height: 10px; background: #e4e7eb; border-radius: 5px; overflow: hidden; margin-top: .6rem; }
+  .bar div { height: 100%; background: #2563eb; width: 0; transition: width .5s; }
+  .steps { list-style: none; padding: 0; margin: .4rem 0 0; }
+  .steps li { padding: .15rem 0; }
+  .err { color: #c2410c; white-space: pre-wrap; }
+  .muted { color: #9aa5b1; }
+</style>
+</head>
+<body>
+<h1>GNIP demo control</h1>
+<p class="sub" id="snapshot">Loading…</p>
+
+<section>
+  <h2>Stream the newly arrived events</h2>
+  <div id="speeds"></div>
+  <div style="margin-top:.5rem">
+    Custom speed <input id="custom" type="number" min="1" placeholder="e.g. 600"> ×
+    <button onclick="pick(parseFloat(custom.value))">Use</button>
+    <span class="muted">(GDELT time × speed: 180× = one 15-minute batch every 5 s)</span>
+  </div>
+  <div style="margin-top:.8rem">
+    <button class="primary" id="start" onclick="post('start', {speed: chosen})">Start</button>
+    <button id="pause" onclick="post('pause')">Pause</button>
+    <button id="resume" onclick="post('resume')">Resume</button>
+  </div>
+</section>
+
+<section>
+  <h2>Producer</h2>
+  <div class="grid">
+    <div><div class="label">State</div><div class="big" id="state">–</div></div>
+    <div><div class="label">GDELT time (UTC)</div><div class="big" id="gdelt">–</div></div>
+    <div><div class="label">Speed</div><div class="big" id="speed">–</div></div>
+    <div><div class="label">Events sent</div><div id="published">–</div></div>
+    <div><div class="label">Files</div><div id="files">–</div></div>
+    <div><div class="label">Streaming jobs ready</div><div id="jobs">–</div></div>
+  </div>
+  <div class="bar"><div id="bar"></div></div>
+</section>
+
+<section>
+  <h2>Restore</h2>
+  <p class="muted" style="margin-top:0">Puts Kafka, the Iceberg tables, the Spark checkpoints, ClickHouse and the
+    producer ledger back to the snapshot, so the next run starts from the same state (about 2–5 minutes).</p>
+  <button class="danger" id="restore" onclick="if (confirm('Restore the snapshot? Everything streamed since is discarded.')) post('restore')">Restore</button>
+  <div id="op"></div>
+</section>
+
+<p class="err" id="error"></p>
+
+<script>
+let chosen = 180, last = null;
+const $ = id => document.getElementById(id);
+const fmtTs = ts => ts ? `${ts.slice(0,4)}-${ts.slice(4,6)}-${ts.slice(6,8)} ${ts.slice(8,10)}:${ts.slice(10,12)}` : '–';
+const fmtSpeed = s => s ? `${s}×` : 'max';
+
+function pick(speed) {
+  if (!(speed > 0) && speed !== null) return;
+  chosen = speed;
+  const p = last && last.producer_job === 'running';
+  if (p) post('speed', {speed});      // while streaming: change the pace now
+  render(last);
+}
+
+async function post(action, body) {
+  $('error').textContent = '';
+  const r = await fetch('/api/' + action, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                           body: JSON.stringify(body || {})});
+  if (!r.ok) $('error').textContent = (await r.json()).error;
+  refresh();
+}
+
+function render(s) {
+  if (!s) return;
+  const snap = s.snapshot;
+  $('snapshot').textContent = snap
+    ? `Start state: everything before ${snap.cutoff.replace('T', ' ')} UTC is already in the pipeline (snapshot ${snap.taken_at.replace('T', ' ').slice(0, 16)}).`
+    : 'No snapshot yet: run scripts\\k8s_demo_prepare.ps1 first.';
+  $('speeds').innerHTML = [...s.speeds, null].map(v =>
+    `<button class="${v === chosen ? 'on' : ''}" onclick="pick(${v})">${fmtSpeed(v)}</button>`).join('');
+
+  const p = s.producer || {}, ctl = s.control || {}, job = s.producer_job, busy = s.operation && s.operation.state === 'running';
+  const streaming = job === 'running';
+  const state = busy ? s.operation.name + '…' : streaming ? (p.state || 'starting') : job === 'failed' ? 'failed'
+              : p.state === 'done' ? 'finished' : 'ready';
+  $('state').textContent = state;
+  $('gdelt').textContent = fmtTs(p.batch_ts);
+  $('speed').textContent = streaming ? fmtSpeed(p.speed !== undefined ? p.speed : ctl.speed) : fmtSpeed(chosen);
+  $('published').textContent = p.published !== undefined ? p.published.toLocaleString() : '–';
+  $('files').textContent = p.files_total !== undefined ? `${p.files_done} / ${p.files_total}` : '–';
+  $('jobs').textContent = s.streaming.error ? s.streaming.error
+    : Object.entries(s.streaming).map(([k, v]) => `${k.replace('spark-', '')} ${v ? '✓' : '…'}`).join('  ');
+  $('bar').style.width = p.files_total ? (100 * p.files_done / p.files_total) + '%' : '0';
+
+  $('start').disabled = !snap || streaming || busy;
+  $('pause').disabled = !streaming || ctl.paused;
+  $('resume').disabled = !streaming || !ctl.paused;
+  $('restore').disabled = !snap || busy;
+
+  const o = s.operation;
+  $('op').innerHTML = !o ? '' : `<ul class="steps">${o.steps.map(x =>
+      `<li>${{done: '✓', running: '⏳', failed: '✗', pending: '·'}[x.state]} ${x.step}${x.seconds !== undefined ? ` <span class="muted">(${x.seconds} s)</span>` : ''}</li>`).join('')}</ul>`
+    + (o.error ? `<p class="err">${o.error}</p>` : '')
+    + (o.state === 'done' ? `<p class="muted">${o.name} finished ${o.finished.replace('T', ' ')}</p>` : '');
+}
+
+async function refresh() {
+  try { last = await (await fetch('/api/status')).json(); render(last); }
+  catch (e) { $('error').textContent = 'panel not reachable: ' + e; }
+}
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>
