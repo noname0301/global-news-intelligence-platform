@@ -521,7 +521,7 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 - **Access through port-forwards** to the UIs, which stop after a connection error.
 - DLQ messages stay in Kafka (14-day retention) and do not reach the lakehouse.
 - The quarantine table is not deduplicated.
-- No Iceberg maintenance job: snapshots and the files replaced by `MERGE` accumulate until expired by hand, and Silver writes small files (~400 KB; about 9,000 for 6 months). Compaction and snapshot expiry (keeping the demo's tag) are planned for the final data.
+- No Iceberg maintenance job, by choice (simplicity): snapshots and the files replaced by `MERGE` accumulate, and Silver writes small files (~400 KB; about 9,000 for 6 months), which adds a few seconds to batch reads. A production system would compact (`rewrite_data_files`) and expire snapshots on a schedule.
 - Gold runs near its capacity at 3600× (one 2-core executor for 7 queries): a faster preload would need more cores.
 
 ---

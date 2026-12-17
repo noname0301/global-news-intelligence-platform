@@ -208,7 +208,7 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 | State | Silver's deduplication state plateaus at ~470,000 IDs (one day, its watermark); Gold's window states 60–8,100 rows; only G4 drops rows (by design) | Bounded; no change |
 | Duplicated work kept on purpose | Silver's 2 queries each read Bronze; Gold's 7 queries each read Silver | Kept: one query per output table keeps each table exactly-once with its own checkpoint (lesson 4) |
 | Duplicated state, option | G2 (1-hour sliding window) equals the sum of four consecutive G1 windows, so ClickHouse could derive it | Kept for now (the sliding-window example on the dashboard); removing it would save one of Gold's 7 queries |
-| Storage | Silver writes small files: 496 files of ~408 KB after 9 days (16 buckets × day × micro-batch), ~9,000 for 6 months. Gold is mostly metadata: 874 objects for 15 MB; snapshots are never expired | For the final run: compact Silver after the preload (`rewrite_data_files`) and expire old snapshots, keeping the demo tag. Not needed at 10 days |
+| Storage | Silver writes small files: 496 files of ~408 KB after 9 days (16 buckets × day × micro-batch), ~9,000 for 6 months. Gold is mostly metadata: 874 objects for 15 MB; snapshots are never expired | **Decided (2026-12-17): no maintenance step**, to keep the project simple. At 6 months, ~9,000 files of ~400 KB only add a few seconds to batch reads (A1, A2; streaming reads only new files), and the metadata growth is harmless for a demo run; the demo restore does not depend on either. Documented as a known limitation |
 
 ## Next steps
 
