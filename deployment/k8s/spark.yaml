@@ -91,6 +91,7 @@ spec:
               valueFrom: {fieldRef: {fieldPath: status.podIP}}
             - name: POD_NAME
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: MALLOC_ARENA_MAX, value: "2"}   # see spark-defaults.conf (native memory)
             - {name: GNIP_METRICS_PORT, value: "9108"}   # streaming metrics (streaming/common.py)
             - name: AWS_ACCESS_KEY_ID
               valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_ACCESS_KEY}}
@@ -175,6 +176,7 @@ spec:
               valueFrom: {fieldRef: {fieldPath: status.podIP}}
             - name: POD_NAME
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: MALLOC_ARENA_MAX, value: "2"}   # see spark-defaults.conf (native memory)
             - {name: GNIP_METRICS_PORT, value: "9108"}   # streaming metrics (streaming/common.py)
             - name: AWS_ACCESS_KEY_ID
               valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_ACCESS_KEY}}
@@ -267,6 +269,7 @@ spec:
               valueFrom: {fieldRef: {fieldPath: status.podIP}}
             - name: POD_NAME
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: MALLOC_ARENA_MAX, value: "2"}   # see spark-defaults.conf (native memory)
             - {name: GNIP_METRICS_PORT, value: "9108"}   # streaming metrics (streaming/common.py)
             - name: AWS_ACCESS_KEY_ID
               valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_ACCESS_KEY}}
@@ -344,6 +347,7 @@ spec:
               valueFrom: {fieldRef: {fieldPath: status.podIP}}
             - name: POD_NAME
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: MALLOC_ARENA_MAX, value: "2"}   # see spark-defaults.conf (native memory)
             - name: AWS_ACCESS_KEY_ID
               valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_ACCESS_KEY}}
             - name: AWS_SECRET_ACCESS_KEY

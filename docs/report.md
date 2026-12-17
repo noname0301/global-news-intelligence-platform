@@ -399,12 +399,12 @@ Memory is the scarce resource on one node. Sizes come from measurements under th
 
 | Pod | Measured | Limit |
 |---|---|---|
-| Gold executor (2 cores) | 2.0–2.5 GB | 1 GB heap + 1.5 GB overhead |
-| Gold driver (7 queries; ClickHouse writes in its Python process) | 1.7–1.8 GB | 3 GB |
-| Silver executor (2 cores) | ~1.9 GB | 1 GB heap + 1.5 GB overhead |
+| Gold executor (2 cores) | 2.1 GB peak (was 2.4 GB, 97% of its limit, before the native-memory settings below) | 1 GB heap + 1.5 GB overhead |
+| Gold driver (7 queries; ClickHouse writes in its Python process) | 1.7 GB peak (was 2.2 GB) | 3 GB |
+| Silver executor (2 cores) | 2.0 GB peak (was 2.4 GB, 95%) | 1 GB heap + 1.5 GB overhead |
 | Kafka | at its limit at 1.5 GB | 3 GB (1 GB heap, the rest page cache) |
 
-Each executor's memory outside the Java heap is set explicitly (pandas workers and RocksDB live there), and RocksDB is capped at 256 MB. Bronze and Silver read at most 100,000 and 50,000 rows per micro-batch, so their memory does not depend on the backlog; Gold reads whole Silver snapshots (lesson 11). The cluster needed Docker Desktop's VM raised from 16 to 24 GB: at 16 GB the node was stalled on memory 44% of the time (lesson 10).
+Each executor's memory outside the Java heap is set explicitly (pandas workers and RocksDB live there), and RocksDB is capped at 256 MB. Two settings cut that native memory by about 350 MB per executor (peaks measured on the 9-day preload): checkpoints go through Hadoop's cached `FileSystem` instead of `FileContext`, which built a new S3A client, with its own thread pool, on nearly every call (up to 1,800 threads in one Gold executor, now about 300); and `MALLOC_ARENA_MAX=2` stops glibc from keeping about 100 malloc arenas per JVM. Bronze and Silver read at most 100,000 and 50,000 rows per micro-batch, so their memory does not depend on the backlog; Gold reads whole Silver snapshots (lesson 11). The cluster needed Docker Desktop's VM raised from 16 to 24 GB: at 16 GB the node was stalled on memory 44% of the time (lesson 10).
 
 ### 11.3 Results
 
@@ -776,9 +776,11 @@ The costs:
 - Gold's driver gets 3 GB (its ClickHouse writes go through pandas). Kafka gets 3 GB: 1 GB of heap, the rest for the file cache it relies on.
 - Docker Desktop's VM went from 16 to 24 GB, and the cluster from 12 to 18 GB.
 - Measured afterwards: Gold executor 2.0–2.5 GB, Gold driver 1.7–1.8 GB. The 10 days ran with no out-of-memory kill and identical results.
+- Later, the executors still peaked at 95–97% of their limits, and Silver's was killed while preloading 9 days. Inside the Java process, the native memory came from about 100 glibc malloc arenas and from S3A client thread pools created on almost every checkpoint access. Two settings (checkpoints through the cached `FileSystem`, `MALLOC_ARENA_MAX=2`) brought the peaks to 79–83% (section 11.2).
 
 #### Key Takeaways
 - A container's limit counts the JVM heap and everything else: Python workers, native libraries, the file cache. Size the part outside the heap explicitly.
+- Before raising a limit, look inside the process: thread counts and memory maps showed waste (allocator arenas, thread pools) that more memory would only have hidden; usage grew into every increase.
 - A development environment without limits hides memory problems. Test under the production limits with realistic volume.
 - A single-machine cluster is bounded by memory first. Monitor memory pressure on the node (section 12), not just per pod.
 

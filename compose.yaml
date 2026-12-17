@@ -25,6 +25,7 @@ x-clickhouse-writer-env: &clickhouse-writer-env
 x-spark-env: &spark-env
   <<: *lakehouse-s3-env
   SPARK_NO_DAEMONIZE: "true"
+  MALLOC_ARENA_MAX: "2"   # fewer glibc malloc arenas in the JVMs (see spark-defaults.conf)
 
 x-spark-common: &spark-common
   image: gnip/spark:3.5.9-iceberg1.10.1
@@ -246,7 +247,7 @@ services:
       clickhouse-init:
         condition: service_completed_successfully
     environment:
-      <<: [*lakehouse-s3-env, *clickhouse-writer-env]
+      <<: [*spark-env, *clickhouse-writer-env]
     ports:
       - "127.0.0.1:4043:4040"   # this job's Spark UI
 
@@ -288,7 +289,7 @@ services:
       clickhouse-init:
         condition: service_completed_successfully
     environment:   # ClickHouse writer: A1 copies its results for the analytics dashboard
-      <<: [*lakehouse-s3-env, *clickhouse-writer-env]
+      <<: [*spark-env, *clickhouse-writer-env]
 
   # One-off batch job: copy Gold Iceberg -> ClickHouse (recovery only; computes nothing).
   #   docker compose run --rm spark-serving-reload
@@ -307,7 +308,7 @@ services:
       clickhouse-init:
         condition: service_completed_successfully
     environment:
-      <<: [*lakehouse-s3-env, *clickhouse-writer-env]
+      <<: [*spark-env, *clickhouse-writer-env]
 
   # ---------------------------------------------------------------------------
   # Serving: ClickHouse holds a query-optimised copy of the Gold tables for dashboards.
