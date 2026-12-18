@@ -79,6 +79,8 @@ grafana:
       secureJsonData:
         password: $__env{CLICKHOUSE_READER_PASSWORD}
   sidecar:
+    datasources:
+      alertmanager: {enabled: false}   # Alertmanager is not installed (above): no data source pointing at it
     dashboards:
       enabled: true
       label: grafana_dashboard

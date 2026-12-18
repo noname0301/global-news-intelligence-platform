@@ -8,6 +8,3 @@ __pycache__/
 # runtime state: ingestion ledger, Spark checkpoints, local volumes
 state/
 checkpoints/
-
-# downloaded tools (helm)
-tools/

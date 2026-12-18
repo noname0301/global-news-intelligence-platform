@@ -1,7 +1,7 @@
 <#
 Install or update monitoring on the GNIP Kubernetes cluster (Minikube profile "gnip"), idempotently:
 
-  1. helm (tools/helm/helm.exe, downloaded and checksum-verified on first use)
+  1. helm (the one on PATH; install it first, e.g. winget install Helm.Helm)
   2. namespace "monitoring" and two Secrets: Grafana's admin login (GRAFANA_ADMIN_USER/_PASSWORD from
      .env) and the read-only ClickHouse password Grafana uses for the data-quality panel
   3. kube-prometheus-stack: Prometheus (collects) and Grafana (visualises), with kube-state-metrics and node-exporter;
@@ -15,21 +15,13 @@ Deploy GNIP first (scripts/k8s_up.ps1): its drivers and ClickHouse expose the me
 param([int]$TimeoutMin = 15)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
-$helmVersion = 'v3.16.4'
 $chartVersion = '96.3.0'   # kube-prometheus-stack
-$helm = 'tools\helm\helm.exe'
+$helm = 'helm'
 . (Join-Path $PSScriptRoot 'k8s_lib.ps1')
 
 Write-Host '=== 1. helm'
-if (-not (Test-Path $helm)) {
-    New-Item -ItemType Directory -Force tools\helm | Out-Null
-    $zip = "tools\helm\helm.zip"; $url = "https://get.helm.sh/helm-$helmVersion-windows-amd64.zip"
-    Invoke-WebRequest -UseBasicParsing $url -OutFile $zip
-    $want = ((Invoke-WebRequest -UseBasicParsing "$url.sha256sum").Content -split '\s+')[0]
-    if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $want.ToUpper()) { throw 'helm download: checksum mismatch' }
-    Expand-Archive $zip -DestinationPath tools\helm\x -Force
-    Move-Item tools\helm\x\windows-amd64\helm.exe $helm -Force
-    Remove-Item tools\helm\x, $zip -Recurse -Force
+if (-not (Get-Command $helm -ErrorAction SilentlyContinue)) {
+    throw 'helm not found on PATH: install it first (e.g. winget install Helm.Helm)'
 }
 & $helm version --short
 
