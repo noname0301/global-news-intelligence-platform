@@ -1,4 +1,6 @@
 data/raw
+# the final 6 months (2026-01-01 .. 06-30), downloaded by ingestion.file_downloader
+data/raw_6m
 
 __pycache__/
 
