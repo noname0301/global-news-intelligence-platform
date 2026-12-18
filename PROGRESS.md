@@ -210,6 +210,20 @@ Kafka ──▶ Bronze ──▶ Silver ──▶ Gold ──▶ ClickHouse ─�
 | Duplicated state, option | G2 (1-hour sliding window) equals the sum of four consecutive G1 windows, so ClickHouse could derive it | **Decided (2026-12-17): kept**, as the project's Spark sliding-window example for the report (`window(…, "1 hour", "15 minutes")`); deriving it from G1 would save one of Gold's 7 queries, which Gold does not need |
 | Storage | Silver writes small files: 496 files of ~408 KB after 9 days (16 buckets × day × micro-batch), ~9,000 for 6 months. Gold is mostly metadata: 874 objects for 15 MB; snapshots are never expired | **Decided (2026-12-17): no maintenance step**, to keep the project simple. At 6 months, ~9,000 files of ~400 KB only add a few seconds to batch reads (A1, A2; streaming reads only new files), and the metadata growth is harmless for a demo run; the demo restore does not depend on either. Documented as a known limitation |
 
+## Capacity test (2026-12-18)
+
+All 10 days (1,524,281 events) published unpaced (~44,000 events/s, the whole backlog in Kafka after 34 s), from a reset, three settings; throughput = events / time until each layer had processed everything (report section 11.5):
+
+| | A: deployed | B: Bronze 200k + Silver 100k per batch, 3-core Gold | C: Bronze 200k, Silver uncapped, 3-core Gold |
+|---|---|---|---|
+| Bronze / Silver / Gold done | 175 / 185 / 190 s | 110 / 150 / 160 s | 100 / 140 / 150 s |
+| End to end | **~8,000 events/s** | ~9,500 events/s | ~10,200 events/s |
+| Events lost in Gold's windows | **0** | 15,423 | 47 |
+
+- **Decision: keep A.** About 8,000 events/s on one node, lossless; Bronze's cap (100,000 per 10-second micro-batch) sets the pace. Larger batches break the time order Gold's 30-minute watermark relies on (B: Silver's cap split Bronze's batches; C: Kafka's partitions drifted apart under a large backlog), and late rows are dropped silently (lesson 11 again).
+- Above ~8,000 events/s the backlog waits in Kafka (no loss, dashboards fall behind). Live GDELT averages ~1.8 events/s.
+- A first attempt was invalid: Windows put the PC to sleep for 14 minutes mid-run (Silver micro-batch of 868 s, a gap in Prometheus). Sleep is now disabled for long runs (demo checklist).
+
 ## Next steps
 
 1. Rehearse the demo once with the panel and record the timings.

@@ -40,6 +40,7 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 | 3.7 | 12-05 | Streaming | Silver crashed when it started before Bronze had created its table | M | — |
 | 3.8 | 12-05 | Streaming | Approved G3 design would scan all of Silver on every micro-batch | M | — |
 | 3.9 | 12-17 | Streaming | Gold's once-only append would skip re-run batches after a rollback | H | — |
+| 3.10 | 12-18 | Streaming | Scaling up with larger batches lost events in Gold's windows (rejected) | H | 11.5 |
 | 4.1 | 12-05 | Storage | ClickHouse schema applied only when the volume was empty | M | — |
 | 4.2 | 12-05 | Storage | ClickHouse schema failed on an empty volume (view before its table) | M | — |
 | 4.3 | 12-08 | Storage | ClickHouse users and passwords applied only on first start | M | — |
@@ -78,7 +79,7 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 | 9.7 | 12-05 | Quality | Misleading charts: ratio as bubble size, 0/100% swings, "1,957,600%" | M | — |
 | 9.8 | 12-11 | Quality | Country graph showed alphabetical pairs; a dataset overwrote another | M | — |
 | 9.9 | 12-05 | Quality | False "duplicate rows" from 32-bit hash collisions in the test | M | L9 |
-| 9.10 | 12-16 | Quality | `-Reset` did not reset: old volumes came back (31,977 vs 10,659) | H | 11.5 |
+| 9.10 | 12-16 | Quality | `-Reset` did not reset: old volumes came back (31,977 vs 10,659) | H | 11.6 |
 | 9.11 | 12-11 | Quality | A2 time split put the boundary batch in the test set | M | — |
 | 9.12 | 12-05 | Quality | Test setup: package name clash, cached catalog in a cloned session | L | — |
 | 9.13 | 12-16 | Quality | Kubernetes test assumed tools and output formats that were not there | L | — |
@@ -88,6 +89,7 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 | 11.2 | 12-05 | Fault tol. | Docker VM stalled 5 min: the ledger kept the producer safe | L | — |
 | 11.3 | 12-16 | Fault tol. | A check script run inside the driver's container OOM-killed it | L | — |
 | 11.4 | 12-17 | Fault tol. | A demo "reset" needs every store at the same point (Kafka cannot rewind) | M | — |
+| 11.5 | 12-18 | Fault tol. | The PC's sleep paused the whole cluster for 14 minutes mid-test | L | 11.5 |
 | 12.x | all | Claims | Wrong statements made from memory, corrected by measurement | L | — |
 
 ---
@@ -232,6 +234,13 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 - *Evidence:* restore + re-stream gives exactly the full run (1,524,281 events, no duplicates).
 - *Lesson:* "already committed?" is a question about the table's current state, not its history.
 
+**3.10 Faster, but not correct: scaling up with larger batches** (12-18, H) · *Report 11.5*
+- *Wrong:* in the capacity test, two scaled-up settings processed a flood 25–30% faster than the deployed ones but lost events in Gold's windows: B (Bronze 200,000 and Silver 100,000 rows per micro-batch, 3-core Gold) 15,423 events from G1 (1%), and G2/G5/G6 rows too; C (Silver uncapped) 47.
+- *Found:* each run compared Gold's totals in ClickHouse with the 1,524,281 published events and read the rows dropped by watermarks.
+- *Root cause:* Gold's 30-minute watermark assumes rows arrive in publication-time order. In B, Silver's cap split Bronze's larger micro-batches; in C, Bronze's capped reads of a large backlog let Kafka's 6 partitions drift apart in time. Either way, rows arrived more than 30 minutes behind the watermark and were dropped as late.
+- *Decision:* keep the deployed settings: about 8,000 events/s end to end on one node, no loss under the same flood. Safe scaling would need a longer watermark or more nodes.
+- *Lesson:* throughput gained by bigger batches can cost correctness in event-time streaming; measure both, as in lesson 11.
+
 ## 4. Data Storage
 
 **4.1 Schema applied only on the first start** (12-05, M) — ClickHouse's init folder runs only on an empty volume; new Gold tables never reached an existing ClickHouse. *Fix:* idempotent `schema.sql` (`IF NOT EXISTS`, `CREATE OR REPLACE VIEW`) applied on every start.
@@ -345,7 +354,7 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 
 **9.9 The test's measuring tool was wrong** (12-05, M) · *Report L9* — "2 duplicate rows" came from 32-bit `hash()` collisions over 101,600 keys. *Fix:* `xxhash64`.
 
-**9.10 A reset that did not reset** (12-16, H) · *Report 11.5* — Minikube's storage provisioner reuses a folder per claim name: Kafka came back with **31,977 events instead of 10,659**. *Fix:* the reset deletes the old volumes and their folders. *Lesson:* verify the clean state is clean.
+**9.10 A reset that did not reset** (12-16, H) · *Report 11.6* — Minikube's storage provisioner reuses a folder per claim name: Kafka came back with **31,977 events instead of 10,659**. *Fix:* the reset deletes the old volumes and their folders. *Lesson:* verify the clean state is clean.
 
 **9.11 Boundary batch in the wrong split** (12-11, M) — A2's time split used `>=` at the cut: a 20% test share could become 50%. Found by a unit test. *Fix:* `>`.
 
@@ -366,6 +375,8 @@ No mistake in this category was found and fixed. Related design choices that hel
 **11.2 A 5-minute VM stall** (12-05, L) — the producer timed out (`_MSG_TIMED_OUT`); because a file enters the ledger only after Kafka acknowledges it, nothing was lost and the rerun passed. *Lesson:* record progress only after the acknowledgement.
 
 **11.3 A check that killed what it checked** (12-16, L) — `spark-sql` run inside the Silver driver's container used its memory and got it OOM-killed. *Fix:* checks run in separate SQL pods.
+
+**11.5 The host went to sleep** (12-18, L) · *Report 11.5* — a capacity run showed one Silver micro-batch of 868 s and a 9.5-minute gap in Prometheus; Windows' log showed the PC asleep from 12:59:33 to 13:13:52. Everything resumed without loss. *Fix:* sleep disabled for long runs and demos (in the demo checklist). *Lesson:* before suspecting the software, check whether the monitoring stopped too: a gap everywhere points to the host.
 
 **11.4 Restoring a streaming system** (12-17, M) — the demo needs a reproducible start state across Kafka, Iceberg tables, checkpoints (offsets and state), ClickHouse and the producer ledger. Kafka cannot cut off the end of its log; copying everything grows with the history. *Fix:* each store with its own mechanism (Kafka volume copy, Iceberg tag + rollback, checkpoint copy, ClickHouse BACKUP/RESTORE, ledger copy), with the writers stopped; found 3.9 on the way. *Evidence:* restore in 96 s to the exact snapshot counts; re-stream = full 10-day run.
 

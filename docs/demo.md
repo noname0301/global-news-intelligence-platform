@@ -24,6 +24,7 @@ For the final data: download the months, then `-Until <start of the last half mo
 
 ## 2. Before the audience arrives
 
+0. Make sure the PC will not sleep: a sleeping PC pauses the whole cluster (`powercfg /change standby-timeout-ac 0`; restore your usual timeout afterwards). Disable it for the long final preload too.
 1. If the last run streamed anything: open the panel and press **Restore** *(measured: 96 s)*.
 2. `powershell -ExecutionPolicy Bypass -File scripts\k8s_ports.ps1` (port-forwards), then open the tabs:
 

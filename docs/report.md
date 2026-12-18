@@ -428,7 +428,26 @@ The whole pipeline was measured under its heaviest load (9 days preloaded at 360
 - **Fixed:** G3 and G6 read every Silver micro-batch twice (G3 joins two aggregations of the batch, G6 unioned two selects of the same stream). G6 now builds its rows from one scan, and G3 caches the 7 columns it needs, which made its batches about 12% faster; caching the whole batch had made them 27% slower. Iceberg's REST authentication is now configured explicitly instead of guessed.
 - **Kept on purpose:** one query per output table, although Silver reads Bronze twice and Gold reads Silver 7 times: each table stays exactly-once with its own checkpoint (lesson 4).
 
-### 11.5 Problems found on the way
+### 11.5 Capacity
+
+**Question:** what event rate can the pipeline sustain, and what happens above it? The producer can send far faster than the pipeline processes, so it stands in for a flood of incoming events.
+
+**Method:** from a reset, all 10 days (1,524,281 events) were published unpaced, about 44,000 events/s, so Kafka held the whole backlog after 34 s. For each layer, the time until it had processed every event gives its effective throughput. Each run also checked the totals and the rows dropped by watermarks. The node's sleep was disabled: a first attempt measured 14 minutes in which Windows had put the machine, and with it the whole cluster, to sleep.
+
+| | A: the deployed settings | B: larger batches, 3-core Gold | C: larger Bronze batches, Silver uncapped, 3-core Gold |
+|---|---|---|---|
+| Settings | Bronze ≤ 100,000 and Silver ≤ 50,000 rows per micro-batch; Gold 2 cores | Bronze 200,000, Silver 100,000; Gold 3 cores, 1.5 GB heaps | Bronze 200,000, Silver no cap; Gold 3 cores, 1.5 GB heaps |
+| Bronze / Silver done | 175 s / 185 s | 110 s / 150 s | 100 s / 140 s |
+| Gold done (end to end) | 190 s: **~8,000 events/s** | 160 s: ~9,500 events/s | 150 s: ~10,200 events/s |
+| Events lost in Gold's windows | **0** | 15,423 (1%) | 47 |
+| Gold executor peak memory | 82% | 90% | 88% |
+
+**Findings:**
+- **The deployed settings sustain about 8,000 events/s on one node, with no loss** under the flood (only G4 drops late reports, by design). Bronze's batch cap sets the pace: at most 100,000 messages per 10-second micro-batch; Silver and Gold finish within 15 s of Bronze.
+- **Above that rate the backlog waits in Kafka.** Nothing is lost, but the dashboards fall behind for as long as the input stays above capacity. Live GDELT averages about 1.8 events/s, so this only matters for replays and backfills.
+- **Larger batches were faster but lost data.** Bigger micro-batches break the time order Gold's 30-minute watermark relies on. In B, Silver's cap split Bronze's larger micro-batches. In C, with a large backlog, Bronze's capped reads let Kafka's 6 partitions drift apart in time. Either way some events arrived "late" and were dropped from the windows, silently, as in lesson 11. Scaling safely would need a longer Gold watermark (windows final later) or more nodes, not bigger batches; the deployed settings were kept.
+
+### 11.6 Problems found on the way
 
 Kubernetes exposed problems that Docker Compose hid. All are fixed:
 
@@ -522,7 +541,8 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 - DLQ messages stay in Kafka (14-day retention) and do not reach the lakehouse.
 - The quarantine table is not deduplicated.
 - No Iceberg maintenance job, by choice (simplicity): snapshots and the files replaced by `MERGE` accumulate, and Silver writes small files (~400 KB; about 9,000 for 6 months), which adds a few seconds to batch reads. A production system would compact (`rewrite_data_files`) and expire snapshots on a schedule.
-- Gold runs near its capacity at 3600× (one 2-core executor for 7 queries): a faster preload would need more cores.
+- The pipeline sustains about 8,000 events/s on one node (section 11.5); above that, the backlog waits in Kafka and the dashboards fall behind. Larger batches would be faster but drop late rows from Gold's windows.
+- No alerting on a growing Kafka backlog: the metric is on the Grafana dashboard, but nobody is notified.
 
 ---
 
@@ -842,4 +862,4 @@ The costs:
 - Concurrency bugs hide in shared clients, sessions and embedded databases at the edges of a pipeline, not in the Spark code.
 - A single-file embedded database is not a catalog for concurrent writers: tuning it made the failures rarer, not gone. Use a catalog built on a transactional database.
 - Monitor *progress*, not only *liveness*. A pod can be running and doing nothing.
-- A failure test is only valid from a truly empty state: the "reset" itself had kept old data (section 11.5) until the test caught it.
+- A failure test is only valid from a truly empty state: the "reset" itself had kept old data (section 11.6) until the test caught it.
