@@ -1,4 +1,4 @@
-# Fixes log: every mistake found and corrected (2026-12-05 → 2026-12-17)
+# Fixes log: every mistake found and corrected (2026-12-05 → 2026-12-19)
 
 A catalog of each time something turned out to be wrong and was changed: bugs, wrong assumptions, designs that did not work, misleading charts, tests that did not test what they claimed, docs that contradicted the code. It is the raw material for choosing the report's lessons learned (guideline section II.4).
 
@@ -31,6 +31,7 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 | 2.5 | 12-16 | Spark | Default executor memory overhead too small: OOMKilled | H | L10 |
 | 2.6 | 12-17 | Spark | Executors at 95–97% memory: S3A client per checkpoint call, ~100 malloc arenas | H | L10 (partly) |
 | 2.7 | 12-17 | Spark | G3 and G6 read every Silver micro-batch twice; caching the whole batch made G3 slower | M | 11.4 |
+| 2.8 | 12-18 | Spark | A1 out of heap at 6 months: Iceberg's fanout writer, one open Parquet writer per partition (~2,650) | H | 11.7 |
 | 3.1 | 12-05 | Streaming | Unpaced replay made watermarks keep 100% of late data | H | L3 |
 | 3.2 | 12-11 | Streaming | "Late data" table misleading on short runs (first micro-batch keeps all) | M | L3 |
 | 3.3 | 12-10 | Streaming | Every query was append mode; a MERGE in `foreachBatch` is not an output mode | M | L5 |
@@ -41,6 +42,7 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 | 3.8 | 12-05 | Streaming | Approved G3 design would scan all of Silver on every micro-batch | M | — |
 | 3.9 | 12-17 | Streaming | Gold's once-only append would skip re-run batches after a rollback | H | — |
 | 3.10 | 12-18 | Streaming | Scaling up with larger batches lost events in Gold's windows (rejected) | H | 11.5 |
+| 3.11 | 12-18 | Streaming | Silver's row cap reordered a day boundary: Gold dropped 12,153 events (6-month preload) | H | L11, 11.7 |
 | 4.1 | 12-05 | Storage | ClickHouse schema applied only when the volume was empty | M | — |
 | 4.2 | 12-05 | Storage | ClickHouse schema failed on an empty volume (view before its table) | M | — |
 | 4.3 | 12-08 | Storage | ClickHouse users and passwords applied only on first start | M | — |
@@ -57,6 +59,7 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 | 5.8 | 12-17 | Integration | Port-forward script killed a process whose ID Windows had reused | M | — |
 | 5.9 | 12-05→12-16 | Integration | Duplicated definitions and docs that drifted from the code | M | — |
 | 5.10 | 12-17 | Integration | Iceberg guessed the REST auth type and token URI (a warning on every start) | L | 11.4 |
+| 5.11 | 12-19 | Integration | `k8s_up.ps1` pipes rendered manifests through PowerShell 5.1, which re-encodes non-ASCII (not fixed yet) | L | — |
 | 6.1 | 12-10 | Performance | End-to-end test too slow: mostly waiting, not work | M | L9 |
 | 6.2 | 12-05 | Performance | Dashboard up to 2 minutes behind (60 s refresh + 60 s cache) | L | — |
 | 6.3 | 12-11 | Performance | Charts capped at 10,000 rows sorted by value: would drop windows at scale | M | — |
@@ -67,9 +70,11 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 | 7.5 | 12-17 | Monitoring | Memory panel listed dozens of deleted pods | M | — |
 | 7.6 | 12-17 | Monitoring | Grafana looked frozen: a fixed time range in the URL | L | — |
 | 7.7 | 12-17 | Monitoring | Prepare script waited on log lines that a pod restart erased | M | — |
+| 7.8 | 12-18 | Monitoring | Durations printed as mm:ss: a 1:09:13 publish showed as "09:13" | L | — |
 | 8.1 | 12-16 | Scaling | Pending executor pods: two 1-core executors did not fit | L | — |
 | 8.2 | 12-16 | Scaling | The cluster did not fit a 16 GB VM: Kafka fenced itself | H | L10 |
 | 8.3 | 12-17 | Scaling | Silver executor OOMKilled 3 times preloading 9 days | M | — |
+| 8.4 | 12-19 | Scaling | Gold's driver out of heap once in an 18× longer run (default 1 GB) | M | 11.7 |
 | 9.1 | 12-05→12-08 | Quality | GDELT's lookup files: duplicate keys, garbled and fused lines | H | L6 |
 | 9.2 | 12-05 | Quality | CAMEO actor countries assumed to be ISO3 (regions, old codes) | M | — |
 | 9.3 | 12-05→12-08 | Quality | Codes GDELT uses but its lookups lack (found 5 times) | M | L6 |
@@ -84,7 +89,8 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 | 9.12 | 12-05 | Quality | Test setup: package name clash, cached catalog in a cloned session | L | — |
 | 9.13 | 12-16 | Quality | Kubernetes test assumed tools and output formats that were not there | L | — |
 | 9.14 | 12-10→12-11 | Quality | Ordinal bars, duplicate and orphan charts; e2e reset wiped analytics | L | — |
-| 10.1 | 12-17 | Security | (none found as a mistake; see note) | – | — |
+| 9.15 | 12-19 | Quality | Hourly continent chart unreadable over 6 months (~4,000 points per line) | L | — |
+| 10.1 | 12-19 | Security | A debugging command printed the whole Kubernetes Secret into the session output | M | — |
 | 11.1 | 12-05 | Fault tol. | Restart policy `on-failure:3` could leave a job stopped for good | M | — |
 | 11.2 | 12-05 | Fault tol. | Docker VM stalled 5 min: the ledger kept the producer safe | L | — |
 | 11.3 | 12-16 | Fault tol. | A check script run inside the driver's container OOM-killed it | L | — |
@@ -186,6 +192,14 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 - *Evidence:* both read 1× the rows; G3 10.3 s average, 21 batches (was 11.7 s, 19); identical results in three runs.
 - *Lesson:* a plan that uses one input twice reads it twice; measure the cure as well, since caching has its own cost.
 
+**2.8 A1 out of heap at 6 months: one open writer per partition** (12-18, H) · *Report 11.7*
+- *Wrong:* the first 6-month preload failed in A1: four executors in turn died with `OutOfMemoryError: Java heap space` writing `event_locations`; the job gave up after 4 executor failures.
+- *Found:* the driver log only said "Lost task … OutOfMemoryError"; the executor logs, followed with `kubectl logs -f` during a rerun, showed `FanoutDataWriter` → `ParquetWriter.<init>` → `HeapBytesCompressor` and dictionary buffers. (Two attempts to capture them failed first: a follower started from PowerShell never ran, and one stopped at once because the previous run's failed Job still existed.)
+- *Root cause:* `event_locations` is partitioned like `silver.events`, day × 16 buckets: ~160 partitions at 10 days, ~2,650 at 6 months. For a partitioned batch write with no sort order, Iceberg uses its fanout writer, one open Parquet writer (with its compression and dictionary buffers) per partition a task touches; with 8 shuffle partitions each task held about 330.
+- *Fix:* analytics writes set `fanout-enabled=false`: Iceberg sorts each task's rows by partition (spillable) and keeps one file open. The partitioning stays (it is what the storage-partitioned join needs).
+- *Evidence:* A1 succeeded in 7:46 on the same data, then 7:20 in the clean run; 68,539,907 rows; executors peaked at ~96% of their limit.
+- *Lesson:* memory per task can grow with the number of partitions, not the number of rows; a layout that is fine at 10 days can fail at 6 months.
+
 ## 3. Stream Processing
 
 **3.1 An unpaced replay gave wrong watermark results** (12-05, H) · *Report L3*
@@ -241,6 +255,14 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 - *Decision:* keep the deployed settings: about 8,000 events/s end to end on one node, no loss under the same flood. Safe scaling would need a longer watermark or more nodes.
 - *Lesson:* throughput gained by bigger batches can cost correctness in event-time streaming; measure both, as in lesson 11.
 
+**3.11 Silver's row cap reordered a day boundary** (12-18, H) · *Report L11, 11.7*
+- *Wrong:* after the first 6-month preload G1 held 27,432,961 events while Silver and G3 held 27,445,114: 12,153 missing (0.044%), all of 2026-02-05 22:00–24:00 (the 22:00 window partly).
+- *Found:* the settle check's numbers (G1 < G3); confirmed in Iceberg (not a ClickHouse lag); a per-window comparison of Silver and G1 found the two hours; joining Silver's rows with the `entries` metadata table showed the commit order: sequence 89 Feb 5 18:00–22:00, **90 Feb 6 00:00–04:00, 91 Feb 5 22:00–23:45 (12,153 rows)**.
+- *Root cause:* Silver capped its Bronze reads at 50,000 rows (`streaming-max-rows-per-micro-batch`), which Iceberg applies file by file. Bronze is partitioned by day, so a Bronze snapshot spanning midnight has a file per day; the cap took the Feb 6 file first and Feb 5's in the next micro-batch. Silver's 1-day watermark tolerated it, but Gold read the two Silver commits in that order: its 30-minute watermark moved past Feb 5 and dropped the rest as late. This is entry 3.6's mechanism one stage up, judged safe at the time because only Silver's own watermark was considered.
+- *Fix:* Silver reads whole Bronze snapshots (the `--max-rows` option removed from the code, the reason in a comment); only Bronze is capped, on Kafka offsets, which follow publication order. A Gold replay alone could not have repaired it: the wrong order is in Silver's history, so the preload was redone from a reset.
+- *Evidence:* second preload: G1 = G3 = Silver = 27,445,114 in Iceberg and ClickHouse.
+- *Lesson:* a split that reorders input harms every stage downstream, not only the one that splits; and a rare coincidence (one midnight in 165) needs the full volume to show up.
+
 ## 4. Data Storage
 
 **4.1 Schema applied only on the first start** (12-05, M) — ClickHouse's init folder runs only on an empty volume; new Gold tables never reached an existing ClickHouse. *Fix:* idempotent `schema.sql` (`IF NOT EXISTS`, `CREATE OR REPLACE VIEW`) applied on every start.
@@ -288,6 +310,8 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 
 **5.10 Guessed configuration** (12-17, L) · *Report 11.4* — the Iceberg client warned on every start that it inferred `rest.auth.type=oauth2` and a default token URI. *Fix:* both set explicitly; warnings gone under load.
 
+**5.11 Manifests re-encoded by PowerShell** (12-19, L) — `k8s_up.ps1` pipes `kubectl kustomize` output into `kubectl apply` through Windows PowerShell 5.1, which re-encodes non-ASCII characters (comments and scripts in ConfigMaps). Found when an apply of the same render from bash reported ConfigMaps, the Secret and five StatefulSets as "configured" (no pod restarted; the Secret matched `.env`). `Submit-Manifest` already avoids this with a temporary UTF-8 file. *Not fixed yet.*
+
 **5.9 Duplicated definitions and drifting docs** (12-05 → 12-16, M)
 - Two copies of the Gold → ClickHouse table list had already diverged → one registry; the job fails at start if a table is missing.
 - README quick start started the jobs before topics and reference tables existed → Silver crash-looped.
@@ -318,6 +342,8 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 
 **7.7 A wait that a restart erased** (12-17, M) — the demo prepare counted processed rows from the driver's log; Silver's driver restarted, its new log started from zero, and the script would have waited an hour. *Fix:* count rows in the tables. *Lesson:* a progress signal must survive the failures it is meant to observe.
 
+**7.8 Durations without hours** (12-18, L) — every script formatted elapsed time as `mm\:ss`, so the 6-month publish (1:09:13) printed "published in 09:13" and step headers wrapped at 60 minutes; only the "step took 4154 s" line showed the truth. *Fix:* `hh\:mm\:ss` in all six scripts.
+
 ## 8. Scaling
 
 **8.1 Pending executors** (12-16, L) — two 1-core executors did not fit the node. *Fix:* one 2-core executor (same parallelism).
@@ -325,6 +351,8 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 **8.2 The platform did not fit a 16 GB VM** (12-16, H) · *Report L10* — node memory pressure 43%, Kafka at its 1.5 GB limit on 9 cores missed controller heartbeats and fenced itself; the producer failed. *Fix:* VM 24 GB, cluster 18 GB / 14 CPUs, Kafka 3 GiB (1 GB heap, rest page cache). *Evidence:* 10 days published in 4:24, results equal to Compose.
 
 **8.3 Silver killed while preloading 9 days** (12-17, M) — idle at 1.9 of 2 GB. *First fix:* overhead 1 → 1.5 GB; the real cause came out in 2.6.
+
+**8.4 Gold's driver out of heap in a long run** (12-19, M) · *Report 11.7* — 25 minutes into the 6-month publish Gold's driver failed ("Task serialization failed: OutOfMemoryError: Java heap space" writing G6) and restarted from its checkpoint (no loss). It ran Spark's default 1 GB heap for 7 queries; 11 minutes after the restart 79% of the old generation was still live after a full GC. The class histogram (generic maps, byte arrays, buffers) did not isolate the cause; long-running driver history (UI records, table metadata) is the likely one. *Fix:* `--driver-memory 1536m` (within its 3 GiB limit), applied mid-run; no further error, peak 2.35 GB.
 
 ## 9. Data Quality & Testing
 
@@ -364,9 +392,13 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 
 **9.14 Dashboard details and test side effects** (12-10 → 12-11, L) — percentage bars on ordinal columns; a duplicate "every run" table; orphan charts (the importer never deletes); the e2e reset wiped the analytics results shown in the demo.
 
+**9.15 A chart sized for 10 days** (12-19, L) — "Conflict share by continent (hourly)": 240 points per line over 10 days, ~4,000 over 6 months, too dense to read. *Fix:* daily grain (`P1D`); the ratio metric divides summed counts, so daily values stay event-weighted.
+
 ## 10. Security & Governance
 
-No mistake in this category was found and fixed. Related design choices that held up: least-privilege MinIO and ClickHouse users, credentials only in `.env`/Secrets (the Polaris credential is written into each pod by an init container, never in a ConfigMap or command line), and ports bound to 127.0.0.1.
+**10.1 A debugging command printed the Secret** (12-19, M) — checking that an apply had not altered `gnip-secrets`, a `kubectl get secret -o jsonpath=…` failed and kubectl printed the whole object as debugging output, all 20 values base64-encoded, into the session's tool output (local only; base64 is not encryption). *Lesson:* compare secrets by computing the comparison where they live and printing only the result (as the follow-up check did: "mismatch []"), never fetch the object to a terminal. *Remedy if the transcript is shared:* rotate the `.env` passwords and redeploy.
+
+Related design choices that held up: least-privilege MinIO and ClickHouse users, credentials only in `.env`/Secrets (the Polaris credential is written into each pod by an init container, never in a ConfigMap or command line), and ports bound to 127.0.0.1.
 
 ## 11. Fault Tolerance
 
@@ -390,6 +422,8 @@ Statements made during development that turned out wrong when checked (useful fo
 - "The final/provisional label can be one micro-batch off": re-examined, it is exact.
 - "The e2e test takes ~10 minutes": measured 5:22–5:37.
 - "A New Year date-parsing error" in a one-batch EDA: the full EDA showed GDELT rounding vague past dates to one month or one year earlier.
+- "Silver's row cap is safe, its 1-day watermark tolerates a split" (lesson 11's fix): the split reordered Silver's commits and Gold dropped 12,153 events at 6 months.
+- "The deployed settings sustain ~8,000 events/s with no loss" (capacity test): true for 10 days; the 6-month preload lost a day boundary with the same settings.
 
 ---
 
@@ -405,3 +439,4 @@ Statements made during development that turned out wrong when checked (useful fo
 | A progress signal must survive the failure it observes | 7.7, 7.1 | Monitoring & Debugging |
 | Implicit behaviour at boundaries (service links, PID reuse, IPv6, port-forwards) | 5.5, 5.8, 1.2, 5.6 | System Integration |
 | "Unused" needs a repository-wide search | 5.7, 5.9 | System Integration |
+| A test at 10 days proves 10 days: what grows with partitions, rare coincidences or run time needs the real volume | 2.8, 3.11, 8.4, 9.15 | Scaling / Data Quality & Testing |

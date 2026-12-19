@@ -59,7 +59,7 @@ try {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     & powershell -ExecutionPolicy Bypass -File scripts\k8s_job.ps1 gold-replay
     if ($LASTEXITCODE -ne 0) { throw 'gold-replay failed' }
-    Write-Host ("replay finished in {0:mm\:ss}`n" -f $watch.Elapsed)
+    Write-Host ("replay finished in {0:hh\:mm\:ss}`n" -f $watch.Elapsed)
 
     $sql = "SELECT 'G1 events (15 min)', (SELECT sum(events) FROM lakehouse.gold.events_15m), (SELECT sum(events) FROM $replayNs.events_15m) " +
            "UNION ALL SELECT 'G1 windows', (SELECT count(*) FROM lakehouse.gold.events_15m), (SELECT count(*) FROM $replayNs.events_15m) " +

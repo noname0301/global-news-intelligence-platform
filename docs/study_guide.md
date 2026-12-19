@@ -220,7 +220,7 @@ Verified by the end-to-end tests: a full re-send doubles Bronze and leaves Silve
 ### 5.2 Streaming mechanics
 - Each streaming query has its own checkpoint; its **name** is the checkpoint folder: renaming a query restarts it from the beginning of its input.
 - Silver's two queries both read Bronze; Gold's 7 queries each read Silver: one query per table, on purpose (exactly-once per table).
-- Never cap Gold's input rows (lesson 11). Capping Bronze and Silver is safe.
+- Cap only Bronze (Kafka offsets follow publication order). Never cap an Iceberg read (Silver or Gold): Iceberg cuts file by file, which can reorder time, and Gold's watermark then drops the earlier rows (lesson 11; at 6 months a Silver cap lost 12,153 events).
 - Iceberg streaming reads accept appends only: never update or delete Silver; fix data by replay.
 - `foreachBatch(...).toTable(...)` silently drops the `foreachBatch` function: use `.start()`.
 

@@ -446,6 +446,7 @@ The whole pipeline was measured under its heaviest load (9 days preloaded at 360
 - **The deployed settings sustain about 8,000 events/s on one node, with no loss** under the flood (only G4 drops late reports, by design). Bronze's batch cap sets the pace: at most 100,000 messages per 10-second micro-batch; Silver and Gold finish within 15 s of Bronze.
 - **Above that rate the backlog waits in Kafka.** Nothing is lost, but the dashboards fall behind for as long as the input stays above capacity. Live GDELT averages about 1.8 events/s, so this only matters for replays and backfills.
 - **Larger batches were faster but lost data.** Bigger micro-batches break the time order Gold's 30-minute watermark relies on. In B, Silver's cap split Bronze's larger micro-batches. In C, with a large backlog, Bronze's capped reads let Kafka's 6 partitions drift apart in time. Either way some events arrived "late" and were dropped from the windows, silently, as in lesson 11. Scaling safely would need a longer Gold watermark (windows final later) or more nodes, not bigger batches; the deployed settings were kept.
+- **Revised after the 6-month preload (section 11.7):** "no loss" held for these 10 days only. Silver's cap reordered one day boundary in 6 months, so Silver's cap was removed. The flood has not been re-measured with that change.
 
 ### 11.6 Problems found on the way
 
@@ -457,6 +458,32 @@ Kubernetes exposed problems that Docker Compose hid. All are fixed:
 - **Silent stalls and failed commits:** Gold's queries sharing one ClickHouse session stalled for two hours, and the SQLite catalog failed concurrent commits, once leaving a checkpoint pointing at a snapshot that never became part of its table (lesson 12).
 - **The catalog:** the Iceberg reference server (one SQLite file) failed concurrent commits; replaced by Apache Polaris on PostgreSQL (lesson 12).
 - **A reset that did not reset:** Minikube's storage provisioner reuses a folder per volume-claim name and did not delete it, so re-created volumes got the old Kafka log back. The reset now deletes the old volumes and their folders.
+
+### 11.7 The 6-month run
+
+The final demo state holds 2026-01-01 to 06-16 as history (31,869 GDELT files, **27,445,210 events**, 18× the 10-day data) and leaves 06-16 to 06-30 (2,331,286 events) for the control panel to stream.
+
+**The first attempt failed, on problems 10 days never showed.** Each kind grows with something the 10-day runs kept small:
+- **With the number of days: A1 ran out of heap.** `event_locations` is partitioned by day × 16 buckets: about 160 partitions at 10 days, about 2,650 at 6 months. Iceberg's default (fanout) writer keeps one Parquet writer open for every partition a task touches. *Fix:* the analytics writes turn fanout off, so each task sorts its rows by partition and keeps one file open.
+- **With the number of rare coincidences: 12,153 events missing from G1** (0.044%, all of Feb 5 22:00–24:00). Silver's row cap split a Bronze snapshot that spanned midnight and committed Feb 6 before Feb 5's last two hours (lesson 11). A Gold-only replay could not repair it, because the order is in Silver's history. *Fix:* Silver reads whole Bronze snapshots.
+- **With running time: Gold's driver ran out of heap once** (Spark's default 1 GB for 7 queries, in a run 18× longer). It restarted from its checkpoint without loss. *Fix:* a 1.5 GB driver heap.
+
+**The second run, from a reset, with all three fixes:** 1 h 37 min in total.
+
+| Step | Time |
+|---|---|
+| Pre-flight (count the events in 34,749 files) | 12:49 |
+| Reset and deploy | 2:30 |
+| Publish at 3600× (copy onto the node 2:28, then ~6,900 events/s) | 1:09:00 |
+| Bronze, Silver and Gold settle after the last file | 1:02 |
+| A1 / A2 | 7:20 / 3:04 |
+| Snapshot for the demo restore | 1:32 |
+
+- **No data lost:** Bronze 27,445,210; Silver 27,445,114 plus 96 quarantined; G1 = G3 = 27,445,114, in Iceberg and in ClickHouse.
+- **Resources:** Silver and Gold executors peaked at 89% of their memory limits, the node at 71%; no pod restarted. Storage: MinIO 8.0 GB (Silver 4.1 GB in 9,040 small files), Kafka 3.6 GB plus its 3.6 GB snapshot copy, ClickHouse 263 MB.
+- **A1 at scale:** 68.5 million location rows; the storage-partitioned join took 29 s against 47 s with a shuffle; partition pruning 0.16 s against 10.8 s; the cache 0.8 s against 11 s. **A2:** trained on 22.0 million events, accuracy 0.751 against a 0.730 baseline.
+
+The lesson for testing: a test at 10 days shows that 10 days work. Problems that grow with partitions, coincidences or running time need the real volume, so run it well before the deadline.
 
 ---
 
@@ -541,7 +568,7 @@ Examples of what the end-to-end test asserts: Kafka = Bronze = expected count co
 - DLQ messages stay in Kafka (14-day retention) and do not reach the lakehouse.
 - The quarantine table is not deduplicated.
 - No Iceberg maintenance job, by choice (simplicity): snapshots and the files replaced by `MERGE` accumulate, and Silver writes small files (~400 KB; about 9,000 for 6 months), which adds a few seconds to batch reads. A production system would compact (`rewrite_data_files`) and expire snapshots on a schedule.
-- The pipeline sustains about 8,000 events/s on one node (section 11.5); above that, the backlog waits in Kafka and the dashboards fall behind. Larger batches would be faster but drop late rows from Gold's windows.
+- The pipeline sustains about 8,000 events/s on one node (section 11.5, measured before Silver's cap was removed); above that, the backlog waits in Kafka and the dashboards fall behind. Larger batches would be faster but drop late rows from Gold's windows.
 - No alerting on a growing Kafka backlog: the metric is on the Grafana dashboard, but nobody is notified.
 
 ---
@@ -828,11 +855,12 @@ The costs:
 
 #### Final Solution
 - **Root cause:** every file of a Silver snapshot spans several hours of publication time. A micro-batch that ends halfway through a snapshot moves the watermark to the latest time it has seen. The rest of the snapshot then arrives more than 30 minutes "late" and the windows drop it.
-- **Caps only at the head of the pipeline:** Bronze caps Kafka offsets, and Silver caps Bronze rows (its only stateful step is deduplication with a 1-day watermark, far longer than a snapshot spans). Gold reads whole Silver snapshots, which Silver's cap keeps small. The reason is written in the code.
+- **A cap only at the head of the pipeline:** Bronze caps Kafka offsets, which follow publication order. Gold reads whole Silver snapshots. The reason is written in the code.
 - **Verified:** on the 10 days, G1 = Silver for every day.
+- **The same mistake one stage up (6-month preload, section 11.7):** Silver still capped its reads of Bronze, judged safe because Silver's own 1-day watermark tolerates a split. But the split also changed the order of Silver's commits, and the reordering reached Gold: 12,153 events (Feb 5, 22:00–24:00) were dropped. Ten days had never triggered it. Silver now reads whole Bronze snapshots too, and only Bronze is capped.
 
 #### Key Takeaways
-- Rate limits interact with event time: splitting input that isn't ordered by event time makes on-time data look late.
+- Rate limits interact with event time: splitting input that isn't ordered by event time makes on-time data look late, also for every stage downstream of the split.
 - Watermark drops are silent by design. Count them: the progress events report them, and they are now a dashboard panel.
 - Compare aggregates against their source per day, not only in total. A daily comparison found this at once.
 

@@ -167,10 +167,7 @@ spec:
             # the executor was OOMKilled 3 times while preloading 9 days (2026-12-17)
             - spark.executor.memoryOverhead=1536m
             - /opt/app/streaming/silver_pipeline.py
-            # Bounded micro-batches, bounded memory whatever backlog waits. Safe here: Silver only
-            # deduplicates (1-day watermark), and a split Bronze snapshot spans a few hours.
-            - --max-rows
-            - "50000"
+            # No row cap: Silver reads whole Bronze snapshots (why: silver_pipeline.py, bronze_stream)
           env:
             - name: POD_IP
               valueFrom: {fieldRef: {fieldPath: status.podIP}}
@@ -261,8 +258,13 @@ spec:
             - spark.kubernetes.executor.request.cores=1
             - --conf
             - spark.executor.memoryOverhead=1536m   # Python workers + RocksDB outside the heap
+            # The default 1 GB driver heap ran out once in the 6-month preload (2026-12-19: "Task
+            # serialization failed: OutOfMemoryError", 79% of the old generation still live after a
+            # full GC); 7 queries' history accumulates in one long-running driver. Fits the 3Gi limit.
+            - --driver-memory
+            - 1536m
             # No row cap on Gold: it must read whole Silver snapshots, or its windows drop rows as late
-            # (see stream() in gold_pipeline.py). Silver's cap keeps those snapshots small.
+            # (see stream() in gold_pipeline.py). Bronze's cap keeps those snapshots small.
             - /opt/app/streaming/gold_pipeline.py
           env:
             - name: POD_IP

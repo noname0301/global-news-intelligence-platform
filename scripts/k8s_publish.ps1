@@ -38,7 +38,7 @@ if ($LASTEXITCODE -ne 0) { throw 'cannot reach the Minikube node container "gnip
 cmd /c "tar -C ""$source"" -cf - . | docker exec -i gnip tar -C $nodeDir -xf -"
 if ($LASTEXITCODE -ne 0) { throw 'copy to the node failed' }
 $files = (cmd /c "docker exec gnip sh -c ""ls $nodeDir | wc -l""").Trim()
-Write-Host "$files files on the node ($('{0:mm\:ss}' -f $watch.Elapsed))"
+Write-Host "$files files on the node ($('{0:hh\:mm\:ss}' -f $watch.Elapsed))"
 
 $args_ = @()
 if ($Speed -gt 0) { $args_ += @('--speed', [string]$Speed) }
@@ -56,4 +56,4 @@ Write-Host "producer started ($(if ($Speed -gt 0) { "--speed $Speed" } else { 'u
 $ok = Wait-JobDone $JobName $TimeoutSec
 & kubectl @kctx logs job/$JobName | Select-String 'done:|ERROR|Error|Traceback' | ForEach-Object { $_.Line }
 if (-not $ok) { throw 'producer did not succeed; re-run to resume' }
-Write-Host ("published in {0:mm\:ss}" -f $watch.Elapsed) -ForegroundColor Green
+Write-Host ("published in {0:hh\:mm\:ss}" -f $watch.Elapsed) -ForegroundColor Green

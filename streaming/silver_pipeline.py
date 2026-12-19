@@ -446,8 +446,6 @@ def start_query(name: str, df: DataFrame, table: str, partitioned_by: list[Colum
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_streaming_args(ap)   # --trigger, --available-now, --checkpoint-root (common.py)
-    ap.add_argument("--max-rows", type=int, default=None,
-                    help="cap Bronze rows per micro-batch (Iceberg streaming-max-rows-per-micro-batch)")
     args = ap.parse_args(argv)
     setup_logging()
 
@@ -465,11 +463,11 @@ def main(argv: list[str] | None = None) -> int:
     def bronze_stream() -> DataFrame:
         # A new streaming read of Bronze each time it is called. readStream (not read): on every
         # trigger Spark asks Iceberg for snapshots committed since the position stored in the
-        # query's checkpoint, and reads only the files those snapshots added.
-        reader = spark.readStream.format("iceberg")
-        if args.max_rows:
-            reader = reader.option("streaming-max-rows-per-micro-batch", args.max_rows)
-        return reader.load(BRONZE_TABLE)
+        # query's checkpoint, and reads only the files those snapshots added. Whole snapshots, never
+        # a row cap: Iceberg applies one file by file, and Bronze's files are split by day, so a
+        # capped read can commit a later day before an earlier one and Gold's watermark then drops
+        # the earlier rows (12,153 events in the 6-month preload). Bronze's --max-offsets bounds them.
+        return spark.readStream.format("iceberg").load(BRONZE_TABLE)
 
     # Two independent queries, each with its own Bronze read and its own checkpoint.
     queries = [

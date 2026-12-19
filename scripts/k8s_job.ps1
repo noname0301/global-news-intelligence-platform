@@ -62,7 +62,7 @@ try {
     & kubectl @kctx logs "job/$name" -c driver | Select-String -Pattern ' INFO (a1|a2|gnip|serving)|ERROR|Traceback|Error:' |
         ForEach-Object { $_.Line }
     if (-not $ok) { throw "job $name did not succeed" }
-    Write-Host ("job $name succeeded in {0:mm\:ss}" -f $watch.Elapsed) -ForegroundColor Green
+    Write-Host ("job $name succeeded in {0:hh\:mm\:ss}" -f $watch.Elapsed) -ForegroundColor Green
 } finally {
     if ($pause) {
         Write-Host 'resuming the streaming jobs'

@@ -88,7 +88,7 @@ function Write-Step([string]$text) {
     Close-Step
     $script:stepName = $text
     $script:stepWatch = [Diagnostics.Stopwatch]::StartNew()
-    Write-Host ("`n=== {0}   [t+{1:mm\:ss}]" -f $text, $runWatch.Elapsed) -ForegroundColor Cyan
+    Write-Host ("`n=== {0}   [t+{1:hh\:mm\:ss}]" -f $text, $runWatch.Elapsed) -ForegroundColor Cyan
 }
 
 function Test-Check([string]$name, [bool]$ok, [string]$detail) {
@@ -373,7 +373,7 @@ function Write-Summary([string]$runningNote) {
     $results | Format-Table -AutoSize | Out-String | Write-Host
     Write-Host 'Time per step:'
     $timings | Format-Table -AutoSize | Out-String | Write-Host
-    Write-Host ("Total: {0:mm\:ss}" -f $runWatch.Elapsed)
+    Write-Host ("Total: {0:hh\:mm\:ss}" -f $runWatch.Elapsed)
     $failed = @($results | Where-Object { $_.Result -eq 'FAIL' }).Count
     if ($failed -eq 0) {
         Write-Host "ALL $($results.Count) CHECKS PASSED. $runningNote" -ForegroundColor Green

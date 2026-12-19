@@ -248,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
         # spans hours of publication time. A batch ending mid-snapshot moves the watermark to the
         # snapshot's latest time, and the rest of the snapshot then arrives "late" and is dropped by
         # the 30-minute windows (measured on Kubernetes: up to 91k events a day missing from G1).
-        # Batch size is bounded upstream instead: Silver's --max-rows keeps each snapshot small.
+        # Batch size is bounded upstream instead: Bronze's --max-offsets keeps each snapshot small.
         return spark.readStream.format("iceberg").load(table)
 
     queries = [

@@ -30,7 +30,7 @@ $profileName = 'gnip'
 $ns = 'gnip'
 $watch = [Diagnostics.Stopwatch]::StartNew()
 
-function Write-Step([string]$text) { Write-Host ("`n=== {0}   [t+{1:mm\:ss}]" -f $text, $watch.Elapsed) -ForegroundColor Cyan }
+function Write-Step([string]$text) { Write-Host ("`n=== {0}   [t+{1:hh\:mm\:ss}]" -f $text, $watch.Elapsed) -ForegroundColor Cyan }
 . (Join-Path $PSScriptRoot 'k8s_lib.ps1')
 function kc { & kubectl @kctx @args }
 # Windows PowerShell 5.1 turns a native command's stderr into a terminating error under
@@ -130,4 +130,4 @@ foreach ($r in 'deployment/spark-bronze', 'deployment/spark-silver', 'deployment
 Write-Step '7. Port-forwards'
 & scripts\k8s_ports.ps1
 kc get pods -o wide
-Write-Host ("`nGNIP is running on Kubernetes ({0:mm\:ss}). Superset http://127.0.0.1:8088" -f $watch.Elapsed) -ForegroundColor Green
+Write-Host ("`nGNIP is running on Kubernetes ({0:hh\:mm\:ss}). Superset http://127.0.0.1:8088" -f $watch.Elapsed) -ForegroundColor Green

@@ -224,9 +224,10 @@ CHARTS = [
         "color_pn": True, "include_search": True, "server_pagination": False}},
     timeseries("Events per 15 minutes by QuadClass", "events", "echarts_area",
                ["total_verbal_coop", "total_material_coop", "total_verbal_conflict", "total_material_conflict"], stack=True),
-    # hourly: at 15 minutes small continents swing between 0% and 100%
-    {**timeseries("Conflict share by continent (hourly)", "events", "echarts_timeseries_line", ["conflict_ratio"],
-                  groupby=["continent"], filters=[KNOWN_COUNTRY], fmt=".0%", grain="PT1H"),   # every continent (no limit)
+    # daily: at 15 minutes small continents swing between 0% and 100%, and hourly over 6 months
+    # is ~4,000 points per line
+    {**timeseries("Conflict share by continent (daily)", "events", "echarts_timeseries_line", ["conflict_ratio"],
+                  groupby=["continent"], filters=[KNOWN_COUNTRY], fmt=".0%", grain="P1D"),   # every continent (no limit)
      "key": "Conflict share by continent"},
 ]
 
@@ -395,7 +396,7 @@ LAYOUT = [
     [("note:how_to_read", 12, 12)],
     [("Events", 3, 22), ("Conflict share", 3, 22), ("Article-weighted tone", 3, 22), ("Countries", 3, 22)],
     [("Conflict share by country (countries with 20+ events)", 8, 70), ("Top countries", 4, 70)],
-    [("Events per 15 minutes by QuadClass", 6, 55), ("Conflict share by continent (hourly)", 6, 55)],
+    [("Events per 15 minutes by QuadClass", 6, 55), ("Conflict share by continent (daily)", 6, 55)],
     [("Tone and stability over time (hourly, article-weighted)", 6, 55),
      ("Most negative countries (lowest article-weighted tone, 20+ events)", 6, 55)],
     [("Events per hour, top countries (1-hour window sliding every 15 min)", 12, 55)],

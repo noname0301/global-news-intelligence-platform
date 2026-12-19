@@ -37,7 +37,7 @@ Last updated: 2026-12-11. This file describes the **current state**; the history
 - **Workloads:** Kafka, MinIO, ClickHouse, Superset's Postgres as StatefulSets with PVCs; Apache Polaris (Deployment) with its own PostgreSQL (StatefulSet), Superset and the three streaming jobs as Deployments (`Recreate`, one replica: never two drivers on one checkpoint); minio-init, clickhouse-init, kafka-topics, polaris-bootstrap, polaris-setup and spark-ref-seed as Jobs, re-run on every deploy (idempotent).
 - **Spark native on Kubernetes:** each driver runs in its Deployment's pod (client mode, `spark.driver.host` = pod IP) and creates its executors as pods through the API (service account `spark`, Role limited to pods/services/configmaps). Executor pods are owned by the driver pod. Code baked into `gnip/spark-app:dev`. Bronze 1 executor; Silver and Gold 1 executor with 2 cores each (same parallelism as `spark.cores.max=2` in Compose, one JVM).
 - **Memory, measured on the 10 days** (`kubectl top`): Gold executor 2.0–2.5 GB, Gold driver 1.7–1.8 GB, Silver executor ~1.9 GB. Every executor's memory outside the heap (`memoryOverhead`) is set explicitly (768 MB; Silver 1 GB, Gold 1.5 GB) because pandas UDF workers and RocksDB live there; RocksDB is capped at 256 MB. Gold's driver limit is 3 GB (ClickHouse writes go through pandas in its Python process). Kafka 3 GB (1 GB heap, the rest page cache).
-- **Micro-batch size:** Bronze `--max-offsets 100000` and Silver `--max-rows 50000` bound memory whatever backlog waits. **Gold has no cap on purpose:** Iceberg's row cap splits a Silver snapshot file by file, the watermark jumps to the snapshot's latest time, and the rest of the snapshot is dropped as late (measured: up to 91k events a day missing from G1). Gold reads whole Silver snapshots, kept small by Silver's cap.
+- **Micro-batch size:** only Bronze is capped (`--max-offsets 100000` Kafka offsets, which follow publication order). **Silver and Gold read whole snapshots on purpose:** Iceberg's row cap splits a snapshot file by file, which can put later rows before earlier ones; Gold's 30-minute watermark then drops the earlier rows as late (Gold capped, 10 days: up to 91k events a day missing from G1; Silver capped at 50,000, 6 months: 12,153 events of Feb 5 22:00–24:00). Bronze's cap keeps every later snapshot small.
 - **Start order** by init containers: Bronze waits for the Kafka topic and the catalog; Silver for the ref tables and `bronze.events`; Gold for the Silver tables and the ClickHouse schema; Superset for its database and the ClickHouse views.
 - **Ingestion in the cluster:** `gnip/ingestion:dev` ([deployment/docker/ingestion/Dockerfile](deployment/docker/ingestion/Dockerfile)); topics by the `kafka-topics` Job; data published by `scripts/k8s_publish.ps1` (files copied onto the node with a tar stream, the producer runs as a Job next to Kafka, ledger on the `ingestion-state` volume). The host producer through a port-forward failed twice under load.
 - **Batch jobs:** `scripts/k8s_job.ps1 a1|a2|serving-reload` (template [deployment/k8s/jobs/spark-batch-job.yaml](deployment/k8s/jobs/spark-batch-job.yaml)); A1/A2 pause the streaming jobs (scale to 0 and back), as with Compose.
@@ -220,11 +220,37 @@ All 10 days (1,524,281 events) published unpaced (~44,000 events/s, the whole ba
 | End to end | **~8,000 events/s** | ~9,500 events/s | ~10,200 events/s |
 | Events lost in Gold's windows | **0** | 15,423 | 47 |
 
-- **Decision: keep A.** About 8,000 events/s on one node, lossless; Bronze's cap (100,000 per 10-second micro-batch) sets the pace. Larger batches break the time order Gold's 30-minute watermark relies on (B: Silver's cap split Bronze's batches; C: Kafka's partitions drifted apart under a large backlog), and late rows are dropped silently (lesson 11 again).
+- **Decision: keep A** (revised 2026-12-19: Silver's cap was removed after the 6-month preload, see below; the flood has not been re-measured with Silver uncapped). About 8,000 events/s on one node, lossless; Bronze's cap (100,000 per 10-second micro-batch) sets the pace. Larger batches break the time order Gold's 30-minute watermark relies on (B: Silver's cap split Bronze's batches; C: Kafka's partitions drifted apart under a large backlog), and late rows are dropped silently (lesson 11 again).
 - Above ~8,000 events/s the backlog waits in Kafka (no loss, dashboards fall behind). Live GDELT averages ~1.8 events/s.
 - A first attempt was invalid: Windows put the PC to sleep for 14 minutes mid-run (Silver micro-batch of 868 s, a gap in Prometheus). Sleep is now disabled for long runs (demo checklist).
 
+## 6-month preload (2026-12-18/19)
+
+The final demo state: 2026-01-01 → 06-16 as history, 06-16 → 06-30 left for the panel to stream (`k8s_demo_prepare.ps1 -SourceDir data\raw_6m -Until 2026-06-16T00:00 -TimeoutSec 10800`).
+
+- **Data:** 34,752 GDELT files listed for 2026-01-01 → 06-30, both feeds; 3 missing at GDELT (2026-05-09 23:15 translation, 23:30 both), 34,749 downloaded, 2.1 GB zipped (download ~1 h, `ingestion.file_downloader --workers 4`). History: 31,869 files, **27,445,210 events**; left for the demo: 2,880 files, 2,331,286 events.
+- **First attempt (2026-12-18) failed, two problems that 10 days never showed:**
+  - **A1 out of heap** writing `event_locations` (day × 16 buckets: ~160 partitions at 10 days, ~2,650 at 6 months). Iceberg's fanout writer keeps one Parquet writer open per partition a task touches (stack traces: `FanoutDataWriter`, `HeapBytesCompressor`). **Fix:** analytics writes with `fanout-enabled=false` (sorted by partition, one file open at a time).
+  - **12,153 events missing from G1** (0.044%), all of 2026-02-05 22:00–24:00. Silver's row cap split a Bronze snapshot spanning midnight; Silver committed Feb 6 00:00–04:00 (sequence 90) before Feb 5 22:00–23:45 (sequence 91), and Gold's watermark dropped the latter. Silver itself lost nothing (1-day dedup watermark). A Gold-only replay could not repair it: the order is in Silver's history. **Fix:** Silver reads whole Bronze snapshots (the `--max-rows` option was removed).
+- **Second run (2026-12-19), from a reset, with both fixes. Total 1:37:31.**
+
+| Step | Time |
+|---|---|
+| Pre-flight (counts the events in 34,749 zips, twice) | 12:49 |
+| Reset, image rebuild, deploy | 2:30 |
+| Copy the files onto the node | 2:28 |
+| Publish at 3600× (~6,900 events/s) | 1:06:32 (step 1:09:00 with the copy) |
+| Bronze/Silver/Gold settle after the last file | 1:02 |
+| A1 / A2 (streaming paused) | 7:20 / 3:04 |
+| Snapshot (stop, checkpoints 9 s, Iceberg tags 21 s, ClickHouse backup, Kafka log 54 s, start) | 1:32 |
+
+- **Counts, Iceberg = ClickHouse:** Bronze 27,445,210; Silver 27,445,114 + 96 quarantined; **G1 = G3 = 27,445,114** (G1 = Silver, nothing dropped); G1 1,491,973 rows; G5 4,821,436 cross-border events. A1: `event_locations` 68,539,907 rows; storage-partitioned join 29.3 s vs 46.9 s shuffled, pruning 0.16 s vs 10.8 s, cache 0.82 s vs 11.1 s. A2: train 21,957,522 / test 5,487,592, accuracy 0.751 vs 0.730 baseline, AUC 0.737.
+- **Gold's driver ran out of heap once** (default 1 GB, 7 queries; "Task serialization failed: OutOfMemoryError"; 79% of the old generation still live after a full GC 11 minutes after its restart). It restarted from its checkpoint with no loss. **Fix:** `--driver-memory 1536m` (applied mid-run; no further error; driver peak 2.35 GB of its 3 GiB limit). The cause of the growth was not isolated (the class histogram shows generic maps and buffers).
+- **Peak memory:** Silver and Gold executors 89% of their limits, Bronze 71%, Kafka 39%, A1/A2 executors 2.65 GB (~96% of 2.75 GiB: tight but no error); node 71%. No pod restarted except Gold's planned one.
+- **Storage:** MinIO 8.0 GB (Silver 4.11 GB in 9,040 files of ~455 KB; Bronze 1.9 GB), Kafka 3.6 GB + its snapshot copy 3.6 GB, ClickHouse 263 MB. C: lost ~9 GB in the run (61 → 52 GB free).
+- **Also fixed:** the scripts printed durations as mm:ss (1:09:13 showed as "09:13"); now hh:mm:ss. The continent chart is daily (hourly over 6 months was ~4,000 points per line).
+
 ## Next steps
 
-1. Rehearse the demo once with the panel and record the timings.
-2. **Last:** download 6 months from 2026-01-01, prepare with the cutoff half a month before the end (`k8s_demo_prepare.ps1 -Until ...`), check volumes and timings, and update the report's numbers.
+1. Rehearse the final demo on the 6-month state: stream the half month from the panel, change speed, restore; record the timings.
+2. Optional: re-run the capacity flood with Silver uncapped (its 10-day loss numbers predate the change).
