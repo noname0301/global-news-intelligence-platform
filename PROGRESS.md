@@ -250,7 +250,22 @@ The final demo state: 2026-01-01 → 06-16 as history, 06-16 → 06-30 left for 
 - **Storage:** MinIO 8.0 GB (Silver 4.11 GB in 9,040 files of ~455 KB; Bronze 1.9 GB), Kafka 3.6 GB + its snapshot copy 3.6 GB, ClickHouse 263 MB. C: lost ~9 GB in the run (61 → 52 GB free).
 - **Also fixed:** the scripts printed durations as mm:ss (1:09:13 showed as "09:13"); now hh:mm:ss. The continent chart is daily (hourly over 6 months was ~4,000 points per line).
 
+## Final demo rehearsal (2026-12-19)
+
+Driven through the panel's API on the 6-month state and timed:
+
+| Step | Measured |
+|---|---|
+| Start at 900× → first batch published | 15 s |
+| 2 min at 900× | 222 files, 208,106 events (June 16 00:00 → June 17 03:30) |
+| Live switch to 3600× → producer done (2,880 files, 2,331,286 events) | 7:47 from Start |
+| Gold settled in ClickHouse after the last batch | 51 s |
+| Restore | **160 s**: stop producer 2 s, stop streaming 2 s, Kafka's log 46 s, Iceberg rollback 92 s, checkpoints 14 s, ClickHouse 0 s, ledger 0 s, start 3 s (10 days: 96 s) |
+
+- **After streaming:** G1 = G3 = 29,776,383 (= 27,445,114 + 2,331,269); G1 1,625,322 rows; G5 5,224,154; last window June 30 23:45. **After the restore:** ClickHouse and Iceberg back to the snapshot exactly (Bronze 27,445,210; Silver/G1/G3 27,445,114; last window June 15 23:45).
+- **Found before the rehearsal: Polaris down.** After the preload Polaris sat at its 1 GiB limit using ~8 cores for garbage collection; its readiness probe timed out for 10+ minutes, so its Service had no endpoint and Silver and Gold crash-looped ("Connection refused" to the catalog). Not a leak: 53 MB live after a full GC. The image's JVM takes up to 80% of the limit as heap (`MaxRAMPercentage=80`), leaving ~200 MB for everything else. **Fix:** limit 2 GiB, `JAVA_MAX_MEM_RATIO=50` (heap ≤ 1 GB). During the rehearsal Polaris grew 500 → 1,106 MiB (2 GiB limit then still at 80%); with the cap it was rolled out after the rehearsal. Silver and Gold restart once whenever Polaris restarts (a streaming query fails when its catalog is unreachable; Kubernetes restarts the driver, which resumes from its checkpoint).
+
 ## Next steps
 
-1. Rehearse the final demo on the 6-month state: stream the half month from the panel, change speed, restore; record the timings.
+1. Rehearse the presentation itself once (talking points in docs/demo.md) on the 6-month state; Polaris's heap cap has not yet seen a full streaming run.
 2. Optional: re-run the capacity flood with Silver uncapped (its 10-day loss numbers predate the change).

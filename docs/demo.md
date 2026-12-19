@@ -18,14 +18,14 @@ powershell -ExecutionPolicy Bypass -File scripts\k8s_demo_prepare.ps1      # -Un
 powershell -ExecutionPolicy Bypass -File scripts\k8s_monitoring.ps1        # only if monitoring is not installed
 ```
 
-[k8s_demo_prepare.ps1](../scripts/k8s_demo_prepare.ps1) resets the cluster, publishes every batch before `-Until` (paced at 3600×), waits until Bronze, Silver and Gold have processed it, runs the batch analytics A1 and A2, and takes the **snapshot** the panel restores. *(measured for 9 days: 7 min 45 s after the deploy; with the reset about 10 min)*
+[k8s_demo_prepare.ps1](../scripts/k8s_demo_prepare.ps1) resets the cluster, publishes every batch before `-Until` (paced at 3600×), waits until Bronze, Silver and Gold have processed it, runs the batch analytics A1 and A2, and takes the **snapshot** the panel restores. *(measured for 9 days: 7 min 45 s after the deploy, about 10 min with the reset; for the final 5.5 months: 1 h 37 min, of which 1 h 09 min publishing; see PROGRESS)*
 
 For the final data: download the months, then `-Until <start of the last half month>`.
 
 ## 2. Before the audience arrives
 
 0. Make sure the PC will not sleep: a sleeping PC pauses the whole cluster (`powercfg /change standby-timeout-ac 0`; restore your usual timeout afterwards). Disable it for the long final preload too.
-1. If the last run streamed anything: open the panel and press **Restore** *(measured: 96 s)*.
+1. If the last run streamed anything: open the panel and press **Restore** *(measured: 96 s on 10 days, 160 s on the final 6 months)*.
 2. `powershell -ExecutionPolicy Bypass -File scripts\k8s_ports.ps1` (port-forwards), then open the tabs:
 
 | Tab | Address |
@@ -47,7 +47,7 @@ Show the Kappa diagram (report section 3.1), then `kubectl --context gnip -n gni
 
 ### Step 2: The history is already there (2 min)
 
-Tab B (Superset): nine days of world news by publication time: events per 15 minutes, countries, conflict share, country pairs. Set **Period** to *All time*, *Apply*.
+Tab B (Superset): the history, 5.5 months of world news (9 days in testing), by publication time: events per 15 minutes, countries, conflict share, country pairs. Set **Period** to *All time*, *Apply*.
 
 ### Step 3: New events arrive (4 min)
 
@@ -90,7 +90,7 @@ The panel's **Restore** puts the whole system back to the snapshot, so every run
 | ClickHouse | `BACKUP DATABASE gnip` to MinIO | `RESTORE` |
 | Producer ledger | copied on its volume | copied back |
 
-Verified on 9 + 1 days: after a restore every count (Kafka, Bronze, Silver, Gold, ClickHouse, ledger, analytics) equals the snapshot's; streaming the last day again then gives exactly the results of a full 10-day run.
+Verified on 9 + 1 days: after a restore every count (Kafka, Bronze, Silver, Gold, ClickHouse, ledger, analytics) equals the snapshot's; streaming the last day again then gives exactly the results of a full 10-day run. Verified again on the final 5.5 + 0.5 months (2026-12-19): restore 160 s (Kafka's log 46 s, Iceberg rollback 92 s, checkpoints 14 s), every ClickHouse and Iceberg count back to the snapshot's.
 
 ## 5. If something goes wrong
 

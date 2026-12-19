@@ -103,13 +103,18 @@ spec:
               valueFrom: {secretKeyRef: {name: gnip-secrets, key: LAKEHOUSE_S3_SECRET_KEY}}
             - name: AWS_REGION
               valueFrom: {secretKeyRef: {name: gnip-secrets, key: S3_REGION}}
+            - {name: JAVA_MAX_MEM_RATIO, value: "50"}   # heap <= 1 GB of the 2Gi limit (see resources)
           readinessProbe:
             httpGet: {path: /q/health/ready, port: 8182}
             initialDelaySeconds: 10
             periodSeconds: 5
           resources:
+            # 1Gi ran out after the 6-month preload (~4,000 commits in 97 min): memory at the limit,
+            # 8 cores of garbage collection, the readiness probe timed out and Silver and Gold could
+            # not reach the catalog (2026-12-19). Not a leak: 53 MB live after a full GC; the image's
+            # JVM may take 80% of the limit as heap, too little left outside it (JAVA_MAX_MEM_RATIO).
             requests: {cpu: 250m, memory: 512Mi}
-            limits: {memory: 1Gi}
+            limits: {memory: 2Gi}
 ---
 apiVersion: batch/v1
 kind: Job

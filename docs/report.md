@@ -483,6 +483,8 @@ The final demo state holds 2026-01-01 to 06-16 as history (31,869 GDELT files, *
 - **Resources:** Silver and Gold executors peaked at 89% of their memory limits, the node at 71%; no pod restarted. Storage: MinIO 8.0 GB (Silver 4.1 GB in 9,040 small files), Kafka 3.6 GB plus its 3.6 GB snapshot copy, ClickHouse 263 MB.
 - **A1 at scale:** 68.5 million location rows; the storage-partitioned join took 29 s against 47 s with a shuffle; partition pruning 0.16 s against 10.8 s; the cache 0.8 s against 11 s. **A2:** trained on 22.0 million events, accuracy 0.751 against a 0.730 baseline.
 
+**The demo rehearsal on this state** (through the control panel): the first new batch reached Kafka 15 s after *Start*; a live switch from 900× to 3600× worked without a restart; the half month (2,331,286 events) was published in 7 min 47 s and Gold settled 51 s later (G1 = G3 = 29,776,383). The **restore took 160 s** (Iceberg rollback 92 s, Kafka's log 46 s) and returned every count to the snapshot's. Before it, a fourth problem of scale showed: after the preload's ~4,000 catalog commits, **Polaris** sat at its 1 GiB memory limit, spending 8 cores on garbage collection; its health check failed and Silver and Gold could not reach the catalog. Only 53 MB was live: the image lets the JVM use 80% of the limit as heap, too little remains for the rest. *Fix:* 2 GiB with the heap capped at half.
+
 The lesson for testing: a test at 10 days shows that 10 days work. Problems that grow with partitions, coincidences or running time need the real volume, so run it well before the deadline.
 
 ---

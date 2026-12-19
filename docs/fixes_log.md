@@ -75,6 +75,7 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 | 8.2 | 12-16 | Scaling | The cluster did not fit a 16 GB VM: Kafka fenced itself | H | L10 |
 | 8.3 | 12-17 | Scaling | Silver executor OOMKilled 3 times preloading 9 days | M | — |
 | 8.4 | 12-19 | Scaling | Gold's driver out of heap once in an 18× longer run (default 1 GB) | M | 11.7 |
+| 8.5 | 12-19 | Scaling | Polaris at its memory limit after the 6-month preload: catalog unreachable, Silver and Gold crash-looping | H | 11.7 |
 | 9.1 | 12-05→12-08 | Quality | GDELT's lookup files: duplicate keys, garbled and fused lines | H | L6 |
 | 9.2 | 12-05 | Quality | CAMEO actor countries assumed to be ISO3 (regions, old codes) | M | — |
 | 9.3 | 12-05→12-08 | Quality | Codes GDELT uses but its lookups lack (found 5 times) | M | L6 |
@@ -354,6 +355,8 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 
 **8.4 Gold's driver out of heap in a long run** (12-19, M) · *Report 11.7* — 25 minutes into the 6-month publish Gold's driver failed ("Task serialization failed: OutOfMemoryError: Java heap space" writing G6) and restarted from its checkpoint (no loss). It ran Spark's default 1 GB heap for 7 queries; 11 minutes after the restart 79% of the old generation was still live after a full GC. The class histogram (generic maps, byte arrays, buffers) did not isolate the cause; long-running driver history (UI records, table metadata) is the likely one. *Fix:* `--driver-memory 1536m` (within its 3 GiB limit), applied mid-run; no further error, peak 2.35 GB.
 
+**8.5 The catalog starved by its own JVM sizing** (12-19, H) · *Report 11.7* — found when starting the rehearsal: the panel showed Silver and Gold not ready; both had crash-looped for 14 minutes on "Connect to http://polaris:8181 failed: Connection refused". Polaris was running but not ready: readiness probe timeouts for 10+ minutes, memory 1,023 MiB of its 1 GiB limit, ~8.2 cores busy. Table metadata was small (≤ 424 KB per table) and only 53 MB of heap was live after a full GC, so not a leak: the image starts the JVM with `MaxRAMPercentage=80` (parallel GC), so the heap may take ~820 MB of 1 GiB and the rest (classes, threads, buffers) is squeezed; under the preload's ~4,000 commits it ended in constant collection. *Fix:* limit 2 GiB and `JAVA_MAX_MEM_RATIO=50` (heap ≤ 1 GB). *Lesson:* a container limit is not a heap size; check what the image's JVM does with it.
+
 ## 9. Data Quality & Testing
 
 **9.1 Defects in GDELT's lookup files** (12-05 → 12-08, H) · *Report L6* — duplicate keys (`CEM` = two organisations; `bod`, `moh`, `mon` with two meanings; exact duplicates) that would silently duplicate Silver rows in joins; a garbled label; 25 trailing spaces; a **fused line** (`1056`'s label contained the next entry `106`), which was also the real cause of the "missing" code 106. *Fix:* corrections in code with an `is_ambiguous` flag, the loader refuses duplicate keys, a test that no label contains digits or brackets, sources documented. *Lesson:* validate lookup data like main data; trace a "missing code" to its root cause.
@@ -439,4 +442,4 @@ Statements made during development that turned out wrong when checked (useful fo
 | A progress signal must survive the failure it observes | 7.7, 7.1 | Monitoring & Debugging |
 | Implicit behaviour at boundaries (service links, PID reuse, IPv6, port-forwards) | 5.5, 5.8, 1.2, 5.6 | System Integration |
 | "Unused" needs a repository-wide search | 5.7, 5.9 | System Integration |
-| A test at 10 days proves 10 days: what grows with partitions, rare coincidences or run time needs the real volume | 2.8, 3.11, 8.4, 9.15 | Scaling / Data Quality & Testing |
+| A test at 10 days proves 10 days: what grows with partitions, rare coincidences or run time needs the real volume | 2.8, 3.11, 8.4, 8.5, 9.15 | Scaling / Data Quality & Testing |
