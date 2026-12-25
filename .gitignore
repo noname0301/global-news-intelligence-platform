@@ -10,3 +10,20 @@ __pycache__/
 # runtime state: ingestion ledger, Spark checkpoints, local volumes
 state/
 checkpoints/
+
+# LaTeX report: sources are tracked, build outputs are not (rebuild with latexmk -pdf main.tex)
+latex/*.aux
+latex/*.bbl
+latex/*.bcf
+latex/*.blg
+latex/*.fdb_latexmk
+latex/*.fls
+latex/*.log
+latex/*.out
+latex/*.run.xml
+latex/*.toc
+latex/*.lof
+latex/*.lot
+latex/*.synctex.gz
+latex/*.xdv
+latex/*.pdf

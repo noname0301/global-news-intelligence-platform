@@ -1,0 +1,67 @@
+\documentclass[12pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[a4paper,inner=30mm,outer=30mm,top=30mm,bottom=30mm,headheight=15pt]{geometry}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{latexsym}
+\usepackage[dvipsnames,svgnames,table]{xcolor}
+\usepackage{array}
+\usepackage{abstract}
+\usepackage{indentfirst}
+\usepackage{fancyhdr}
+\usepackage[framemethod=TikZ]{mdframed}
+\usepackage{amsthm}
+\usepackage{amsmath}
+\usepackage[most]{tcolorbox}
+\usepackage{amsfonts}
+\usepackage{sectsty}
+\usepackage{url}
+\usepackage{xurl} % URLs and identifiers may break at any character
+\usepackage{multirow}
+\usepackage{booktabs} % For better table spacing
+\usepackage{tabularx} % tables that fill the text width
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds,shapes.geometric,calc}
+\usepackage{pgf-umlsd} % sequence diagrams
+\usepackage{adjustbox} % For resizing table
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{placeins}
+\usepackage{enumitem}
+\usepackage{float} % for [H] option
+\usepackage{setspace}
+\usepackage[unicode]{hyperref} % loaded last: it patches the packages above
+\hypersetup{colorlinks=true, linkcolor=black, citecolor=black, urlcolor=blue!60!black}
+
+
+\setstretch{1.2}
+\setlength{\emergencystretch}{3em} % reflow a paragraph rather than overflow the margin
+\sectionfont{\fontsize{18}{12}\selectfont}
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.4pt}
+\rhead{Group 24}
+\lhead{Global News Intelligence Platform}
+\cfoot{\thepage}
+
+\everymath{\displaystyle}
+
+% Inline code and identifiers (underscores allowed)
+\newcommand{\code}[1]{\path{#1}}
+% A ragged-right X column for tabularx
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+% A ragged-right fixed-width column
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\renewcommand{\arraystretch}{1.15}
+
+% A missing image file shows a labelled box instead of stopping the build.
+\makeatletter
+\let\report@includegraphics\includegraphics
+\renewcommand{\includegraphics}[2][]{%
+  \IfFileExists{#2}%
+    {\report@includegraphics[#1]{#2}}%
+    {\fbox{\parbox[c][2.5cm][c]{0.6\linewidth}{\centering\small missing image:\\\texttt{\detokenize{#2}}}}}}
+\makeatother
