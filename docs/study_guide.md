@@ -152,7 +152,7 @@ For each: **role**, **files to read** (in order), **how it interacts**, **what t
 | G6 | `data_quality_15m` | 15-min window × outcome | GDELT batch time | append | union of Silver and quarantine |
 
 - **How rows are written:** every Gold query uses `foreachBatch` with a sink from `serving.py`: `GoldSink` (append once: each Iceberg snapshot is tagged with query id + batch id and a retried batch is skipped, checking only the table's current lineage), `MergeSink` (MERGE on the key: update mode re-sends open windows), or G3's own sink. After Iceberg, the same rows go to ClickHouse.
-- **Notice:** watermark 30 minutes on publication time for G1/G2/G5/G6; G1's newest windows are *provisional* until the watermark passes them; Gold has **no row cap** on purpose (a cap split Silver snapshots and the watermark then dropped real rows: report lesson 11).
+- **Notice:** watermark 30 minutes on publication time for G1/G2/G5/G6; G1's newest windows are *provisional* until the watermark passes them; Gold has **no row cap** on purpose (a cap split Silver snapshots and the watermark then dropped real rows: report Lesson 3).
 
 ### 3.8 ClickHouse (serving)
 - **Role:** a fast, deduplicated copy of Gold for dashboards. Iceberg stays the system of record.
@@ -172,7 +172,7 @@ For each: **role**, **files to read** (in order), **how it interacts**, **what t
 ### 3.11 Catalog
 - **Compose:** Iceberg's REST reference server with one SQLite file: fine for one developer.
 - **Kubernetes:** Apache Polaris on PostgreSQL ([deployment/k8s/polaris.yaml](../deployment/k8s/polaris.yaml), [polaris_setup.py](../deployment/k8s/polaris/polaris_setup.py)): bootstrap Job (realm, root principal), setup Job (catalog `gnip` on MinIO). Spark authenticates with OAuth; the credential is written into each pod's `spark-defaults.conf` by the `spark-init` init container ([spark-init.sh](../deployment/k8s/spark/spark-init.sh)), which also waits for the tables the job reads.
-- **Notice:** the SQLite catalog failed under concurrent commits on Kubernetes (report lesson 12); exactly-once between layers depends on the catalog.
+- **Notice:** the SQLite catalog failed under concurrent commits on Kubernetes (report Lesson 5); exactly-once between layers depends on the catalog.
 
 ### 3.12 Kubernetes deployment
 - **Read:** [deployment/k8s/kustomization.yaml](../deployment/k8s/kustomization.yaml) (everything that is deployed) → [spark.yaml](../deployment/k8s/spark.yaml) and [spark/spark-defaults.conf](../deployment/k8s/spark/spark-defaults.conf) → the Job templates in [deployment/k8s/jobs](../deployment/k8s/jobs) → the scripts: [k8s_up.ps1](../scripts/k8s_up.ps1) (deploy), [k8s_publish.ps1](../scripts/k8s_publish.ps1) (producer Job), [k8s_job.ps1](../scripts/k8s_job.ps1) (A1, A2, serving reload, Gold replay), [k8s_replay.ps1](../scripts/k8s_replay.ps1) (reprocessing demo), [k8s_ports.ps1](../scripts/k8s_ports.ps1) (port-forwards), [k8s_lib.ps1](../scripts/k8s_lib.ps1) (shared helpers).
@@ -220,7 +220,7 @@ Verified by the end-to-end tests: a full re-send doubles Bronze and leaves Silve
 ### 5.2 Streaming mechanics
 - Each streaming query has its own checkpoint; its **name** is the checkpoint folder: renaming a query restarts it from the beginning of its input.
 - Silver's two queries both read Bronze; Gold's 7 queries each read Silver: one query per table, on purpose (exactly-once per table).
-- Cap only Bronze (Kafka offsets follow publication order). Never cap an Iceberg read (Silver or Gold): Iceberg cuts file by file, which can reorder time, and Gold's watermark then drops the earlier rows (lesson 11; at 6 months a Silver cap lost 12,153 events).
+- Cap only Bronze (Kafka offsets follow publication order). Never cap an Iceberg read (Silver or Gold): Iceberg cuts file by file, which can reorder time, and Gold's watermark then drops the earlier rows (report Lesson 3; at 6 months a Silver cap lost 12,153 events).
 - Iceberg streaming reads accept appends only: never update or delete Silver; fix data by replay.
 - `foreachBatch(...).toTable(...)` silently drops the `foreachBatch` function: use `.start()`.
 

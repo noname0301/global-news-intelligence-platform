@@ -41,7 +41,7 @@ For the final data: download the months, then `-Until <start of the last half mo
 
 ### Step 1: The architecture (2 min)
 
-Show the Kappa diagram (report section 3.1), then `kubectl --context gnip -n gnip get pods`:
+Show the Kappa diagram (report section 2.3.1), then `kubectl --context gnip -n gnip get pods`:
 - One processing path: Kafka → Bronze → Silver → Gold, all Spark Structured Streaming on Iceberg tables in MinIO (Polaris catalog); ClickHouse serves the dashboards. History and new data take the same path; only the pace differs.
 - Each streaming job is a driver pod that starts its own executor pods.
 
@@ -74,7 +74,7 @@ Tab D: A1's join strategies (the storage-partitioned join with 0 shuffles), part
 
 ### Step 6: Close (1 min)
 
-The two decisions that shaped the project: Iceberg (atomic commits make streaming between layers exactly-once) and ClickHouse (columnar serving for dashboard aggregations), and one lesson: "running" is not "progressing" (report lessons 1, 2, 12).
+The two decisions that shaped the project: Iceberg (atomic commits make streaming between layers exactly-once) and ClickHouse (columnar serving for dashboard aggregations), and one lesson: "running" is not "progressing" (report Lessons 4, 6, 7).
 
 ---
 
