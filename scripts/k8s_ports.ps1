@@ -40,6 +40,18 @@ $forwards = [ordered]@{
 }
 
 function Stop-Forwards([string[]]$names) {
+    # Find each forward by its command line, not by the saved PID: when kubectl is a shim (Chocolatey's
+    # kubectl.exe), the saved PID is the shim's, which exits while the real kubectl keeps the port.
+    # Only kubectl processes running exactly this forward are stopped.
+    foreach ($name in $forwards.Keys) {
+        if ($names.Count -and $names -notcontains $name) { continue }
+        $target, $ports = $forwards[$name]
+        $target = $target -replace '^[a-z0-9-]+:', ''
+        $procs = @(Get-CimInstance Win32_Process -Filter "name='kubectl.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -match 'port-forward' -and $_.CommandLine -match " $([regex]::Escape($target)) $([regex]::Escape($ports))(\s|`"|$)" })
+        foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+        foreach ($p in $procs) { Wait-Process -Id $p.ProcessId -Timeout 10 -ErrorAction SilentlyContinue }   # free the port first
+    }
     if (-not (Test-Path $stateFile)) { return }
     $state = Get-Content $stateFile -Raw | ConvertFrom-Json
     $keep = @{}
@@ -91,7 +103,8 @@ foreach ($name in $forwards.Keys) {
 # request each web UI once, and restart a forward that does not answer (twice at most).
 $health = @{ panel = 'http://127.0.0.1:8090/healthz'; superset = 'http://127.0.0.1:8088/health'; grafana = 'http://127.0.0.1:3000/api/health'
              prometheus = 'http://127.0.0.1:9090/-/ready'; clickhouse = 'http://127.0.0.1:8123/ping'
-             minio = 'http://127.0.0.1:9001/' }
+             minio = 'http://127.0.0.1:9001/'
+             'ui-bronze' = 'http://127.0.0.1:4041/'; 'ui-silver' = 'http://127.0.0.1:4042/'; 'ui-gold' = 'http://127.0.0.1:4043/' }
 if (-not $NoHealthCheck) {
     foreach ($name in @($health.Keys)) {
         if (-not $state.ContainsKey($name) -or ($Only.Count -and $Only -notcontains $name)) { continue }

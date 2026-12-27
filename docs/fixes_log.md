@@ -60,6 +60,7 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 | 5.9 | 12-05→12-16 | Integration | Duplicated definitions and docs that drifted from the code | M | — |
 | 5.10 | 12-17 | Integration | Iceberg guessed the REST auth type and token URI (a warning on every start) | L | 3.3.4 |
 | 5.11 | 12-19 | Integration | `k8s_up.ps1` pipes rendered manifests through PowerShell 5.1, which re-encodes non-ASCII (not fixed yet) | L | — |
+| 5.12 | 12-27 | Integration | Port-forwards never stopped: the saved PID was a kubectl shim's | M | — |
 | 6.1 | 12-10 | Performance | End-to-end test too slow: mostly waiting, not work | M | L9 |
 | 6.2 | 12-05 | Performance | Dashboard up to 2 minutes behind (60 s refresh + 60 s cache) | L | — |
 | 6.3 | 12-11 | Performance | Charts capped at 10,000 rows sorted by value: would drop windows at scale | M | — |
@@ -313,6 +314,8 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 **5.10 Guessed configuration** (12-17, L) · *Report 3.3.4* — the Iceberg client warned on every start that it inferred `rest.auth.type=oauth2` and a default token URI. *Fix:* both set explicitly; warnings gone under load.
 
 **5.11 Manifests re-encoded by PowerShell** (12-19, L) — `k8s_up.ps1` pipes `kubectl kustomize` output into `kubectl apply` through Windows PowerShell 5.1, which re-encodes non-ASCII characters (comments and scripts in ConfigMaps). Found when an apply of the same render from bash reported ConfigMaps, the Secret and five StatefulSets as "configured" (no pod restarted; the Secret matched `.env`). `Submit-Manifest` already avoids this with a temporary UTF-8 file. *Not fixed yet.*
+
+**5.12 Port-forwards that could not be stopped** (12-27, M) — after the Spark drivers were restarted, the Spark UI forwards (4041–4043) did not answer. `kubectl` here is a Chocolatey shim: `k8s_ports.ps1` saved the shim's PID, the shim exited, and the real `kubectl` kept forwarding under another PID. `-Stop` and re-runs therefore never stopped the old forwards: new ones could not bind the ports and exited, and the old ones still pointed at the deleted driver pods. (5.8's PID check made this silent: the saved PIDs were simply gone.) *Fix:* stop each forward by its command line (`port-forward` + its target and ports), and health-check the Spark UIs too. Verified: `-Stop` leaves 0 forwards, two re-runs in a row keep 9 forwards (18 processes with the shims), and all 9 UIs answer.
 
 **5.9 Duplicated definitions and drifting docs** (12-05 → 12-16, M)
 - Two copies of the Gold → ClickHouse table list had already diverged → one registry; the job fails at start if a table is missing.
