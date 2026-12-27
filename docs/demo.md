@@ -37,6 +37,30 @@ For the final data: download the months, then `-Until <start of the last half mo
 
 3. Check: the panel says *Start state: everything before … is already in the pipeline* and all three streaming jobs show ✓; Grafana's first row is green.
 
+### Presenting from another computer (optional)
+
+The cluster runs on the PC; a laptop on the same [Tailscale](https://tailscale.com) account can show the tabs in its own browser. Only devices signed in to that account can reach them, and Tailscale encrypts the traffic between the two machines. Nothing in the project changes: `tailscale serve` passes the laptop's requests to the port-forwards above, which still listen only on 127.0.0.1.
+
+| Tab | Address on the laptop |
+|---|---|
+| A. Control panel | http://desktop-qdpb0lf:8090 |
+| B. Superset, live overview | http://desktop-qdpb0lf:8088/superset/dashboard/gnip-overview/ |
+| C. Grafana, pipeline | http://desktop-qdpb0lf:3000/d/gnip-pipeline |
+| D. Superset, analytics | http://desktop-qdpb0lf:8088/superset/dashboard/gnip-analytics/ |
+
+If the short name does not resolve, use the full one: `desktop-qdpb0lf.tail97de6c.ts.net`.
+
+One-time setup on the PC (done 2026-12-27):
+
+```powershell
+tailscale serve --bg --http=8090 http://127.0.0.1:8090    # likewise 8088 and 3000; kept across restarts
+tailscale serve status                                    # lists what is shared; `tailscale serve reset` stops it
+```
+
+- The port-forwards must still be running on the PC (step 2 above); after a PC restart, start Docker Desktop, `minikube -p gnip start` and `k8s_ports.ps1` again.
+- The kubectl commands of step 4 need a terminal on the PC. Remote Desktop is enabled as the fallback, allowed by the firewall only from Tailscale addresses (100.64.0.0/10): `mstsc` → `100.64.200.96`, user `PC` with the Windows password (a PIN does not work). It locks the PC's own screen while connected. When it was first enabled, the PC had to restart before port 3389 opened.
+- Before the presentation day, open all four tabs from the laptop and log in to Superset and Grafana once.
+
 ## 3. The demo (about 15 minutes)
 
 ### Step 1: The architecture (2 min)
@@ -97,6 +121,7 @@ Verified on 9 + 1 days: after a restore every count (Kafka, Bronze, Silver, Gold
 | Symptom | Fix |
 |---|---|
 | A browser tab says "refused to connect" | `powershell -ExecutionPolicy Bypass -File scripts\k8s_ports.ps1`, then reload |
+| A tab on the laptop does not load | On the PC: `tailscale status` (both machines listed), `tailscale serve status` (three pages shared), then the port-forwards as above |
 | Superset shows no change after the Period filter | Click *Apply* in the filter bar |
 | Start does nothing; the panel says *finished* | Everything after the cutoff was already streamed: press Restore first |
 | A Restore step failed | The panel shows the step and the error; press Restore again (every step can be repeated) |
