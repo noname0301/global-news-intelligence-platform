@@ -58,8 +58,10 @@ grafana:
   persistence: {enabled: false}   # everything in Grafana is provisioned from this repository
   defaultDashboardsEnabled: false   # only the GNIP dashboard (the defaults need the disabled recording rules)
   resources:
-    requests: {cpu: 50m, memory: 192Mi}
-    limits: {memory: 512Mi}
+    # 512Mi was too small for Grafana 13 on the 6-month data: the container sat at its limit, every request
+    # took 15-75 s and the readiness probe failed (2026-12-27).
+    requests: {cpu: 50m, memory: 384Mi}
+    limits: {memory: 1Gi}
   plugins:
     - grafana-clickhouse-datasource
   # ClickHouse read-only user (the one Superset uses), for the two data-quality panels

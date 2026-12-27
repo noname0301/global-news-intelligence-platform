@@ -1,4 +1,4 @@
-# Fixes log: every mistake found and corrected (2026-12-05 → 2026-12-19)
+# Fixes log: every mistake found and corrected (2026-12-05 → 2026-12-27)
 
 A catalog of each time something turned out to be wrong and was changed: bugs, wrong assumptions, designs that did not work, misleading charts, tests that did not test what they claimed, docs that contradicted the code. It is the raw material for choosing the report's lessons learned (guideline section II.4).
 
@@ -71,6 +71,7 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 | 7.6 | 12-17 | Monitoring | Grafana looked frozen: a fixed time range in the URL | L | — |
 | 7.7 | 12-17 | Monitoring | Prepare script waited on log lines that a pod restart erased | M | — |
 | 7.8 | 12-18 | Monitoring | Durations printed as mm:ss: a 1:09:13 publish showed as "09:13" | L | — |
+| 7.9 | 12-27 | Monitoring | Grafana slow (15–75 s per request) at its 512 MiB limit | M | — |
 | 8.1 | 12-16 | Scaling | Pending executor pods: two 1-core executors did not fit | L | — |
 | 8.2 | 12-16 | Scaling | The cluster did not fit a 16 GB VM: Kafka fenced itself | H | L8 |
 | 8.3 | 12-17 | Scaling | Silver executor OOMKilled 3 times preloading 9 days | M | — |
@@ -344,6 +345,8 @@ A catalog of each time something turned out to be wrong and was changed: bugs, w
 **7.7 A wait that a restart erased** (12-17, M) — the demo prepare counted processed rows from the driver's log; Silver's driver restarted, its new log started from zero, and the script would have waited an hour. *Fix:* count rows in the tables. *Lesson:* a progress signal must survive the failures it is meant to observe.
 
 **7.8 Durations without hours** (12-18, L) — every script formatted elapsed time as `mm\:ss`, so the 6-month publish (1:09:13) printed "published in 09:13" and step headers wrapped at 60 minutes; only the "step took 4154 s" line showed the truth. *Fix:* `hh\:mm\:ss` in all six scripts.
+
+**7.9 Grafana at its memory limit** (12-27, M) — after a cluster restart the dashboard took 15–75 s per request and the Grafana container was 2/3 ready (readiness probe timing out). Prometheus answered every dashboard query in < 0.1 s and ClickHouse in 0.6 s: the problem was Grafana itself, at 511 of its 512 MiB. Its cgroup showed ~290 MiB of its own memory plus ~560 MiB of mapped files (the Grafana 13 binary and the ClickHouse plugin), which do not fit in 512 MiB, so the kernel kept evicting Grafana's own code. *Fix:* limit 1 GiB, request 384 MiB ([values.yaml](../deployment/k8s/monitoring/values.yaml)); applied with `k8s_monitoring.ps1` in 84 s; then 3/3 ready and every page in < 50 ms. `kubectl top` still shows ~1 GiB, because it counts the file cache, which can be reclaimed. *Lesson:* split a container's memory into anon and file before sizing it (as in 8.3).
 
 ## 8. Scaling
 
