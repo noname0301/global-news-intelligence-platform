@@ -102,7 +102,7 @@ A script on one machine could process one day. It could not keep up continuously
 \textbf{In scope.}
 \begin{itemize}
     \item \textbf{GDELT 2.0 Events}, English and translated feeds. The Mentions and GKG datasets were dropped to keep the project focused; the architecture would take them as extra topics and jobs.
-    \item \textbf{Replay instead of a live poller.} GDELT files are downloaded first and replayed into Kafka by a producer that follows GDELT's own timeline at any speed. Event timestamps are never modified, so the pipeline behaves exactly as it would live.
+    \item \textbf{Replay instead of a live poller.} GDELT files are downloaded first and replayed into Kafka by a producer that follows GDELT's own timeline at any speed. Event timestamps are never modified, so a paced replay behaves like the live feed (Section~\ref{sec:clocks} gives the limit of this).
     \item \textbf{Data:} 10 days (2026-01-01 to 01-10, 1,920 files, 1,524,281 events) for development and tests; \textbf{6 months} (2026-01-01 to 06-30) for the final demo, of which 5.5 months are preloaded and the last half month arrives live.
     \item \textbf{Deployment:} Kubernetes on a single-node Minikube cluster, with Docker Compose for development.
 \end{itemize}
@@ -284,7 +284,7 @@ Each streaming job is a Deployment whose pod is the Spark \textbf{driver}; the d
 \subsubsection{Two clocks}
 \label{sec:clocks}
 
-Every record carries two kinds of time, and the design never mixes them (Table~\ref{tab:clocks}). Because windows and watermarks use GDELT time only, a replay at any speed produces the same windows as live processing.
+Every record carries two kinds of time, and the design never mixes them (Table~\ref{tab:clocks}). Because windows and watermarks use GDELT time only, a paced replay behaves like live processing. An unpaced one may not: a watermark only moves between micro-batches, so packing several days into one batch changes which late reports it drops (Lesson~1).
 
 \begin{table}[htbp]
 \centering

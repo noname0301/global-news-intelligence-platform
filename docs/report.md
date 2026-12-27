@@ -57,7 +57,7 @@ A script on one machine could process one day. It could not keep up continuously
 
 **In scope:**
 - **GDELT 2.0 Events**, English and translated feeds. The Mentions and GKG datasets were dropped (2026-12-05) to keep the project focused; the architecture would take them as extra topics and jobs.
-- **Replay instead of a live poller.** GDELT files are downloaded first and replayed into Kafka by a producer that follows GDELT's own timeline at any speed. Event timestamps are never modified, so the pipeline behaves exactly as it would live; the speed only changes how fast GDELT time passes.
+- **Replay instead of a live poller.** GDELT files are downloaded first and replayed into Kafka by a producer that follows GDELT's own timeline at any speed. Event timestamps are never modified, so a paced replay behaves like the live feed; the speed changes how fast GDELT time passes (section 2.3.3 gives the limit of this).
 - **Data:** 10 days (2026-01-01 → 01-10, 1,920 files, 1,524,281 events) for development and tests; **6 months** (2026-01-01 → 06-30) for the final demo, of which 5.5 months are preloaded and the last half month arrives live during the demo.
 - **Deployment:** Kubernetes on a single-node Minikube cluster, with Docker Compose for development.
 
@@ -183,7 +183,7 @@ Every record carries two kinds of time, and the design never mixes them:
 | **GDELT time** | `Day` (when the event happened), `DATEADDED` (the 15-minute batch that published it) | Windows, watermarks, deduplication, totals by event date |
 | **Wall-clock time** | `_kafka_timestamp` (producer send), `_bronze_ingested_at`, `_silver_processed_at`, `_gold_processed_at` | Latency, operations, Iceberg snapshots |
 
-Because windows and watermarks use GDELT time only, a replay at any speed produces the same windows as live processing.
+Because windows and watermarks use GDELT time only, a paced replay behaves like live processing. An unpaced one may not: a watermark only moves between micro-batches, so packing several days into one batch changes which late reports it drops (Lesson 1).
 
 #### 2.3.4 One Gold micro-batch, and the delivery guarantees
 
