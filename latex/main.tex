@@ -648,7 +648,7 @@ Access & \code{localhost} ports & \code{kubectl port-forward} to the same ports 
 
 \begin{table}[htbp]
 \centering
-\caption{Memory settings and peaks during the 6-month preload.}
+\caption{Memory settings and peaks during the 6-month preload ($^{*}$Grafana measured on 2026-12-27; 512 MiB was too small).}
 \label{tab:sizing}
 \small
 \begin{tabularx}{\textwidth}{@{}P{4.3cm}LP{3cm}@{}}
@@ -661,6 +661,7 @@ Gold driver & 1.5 GB heap, 3 GiB limit & 2.35 GB \\
 Bronze executor & 1 GB heap + 768 MB overhead & 1.25 GB (71\%) \\
 Kafka & 1 GB heap, 3 GB limit (the rest is file cache) & 1.17 GB (39\%) \\
 Polaris & heap $\le$ 50\% of a 2 GiB limit & 1.19 GiB \\
+Grafana & 1 GiB limit, 384 MiB request & $\sim$290 MiB own + $\sim$560 MiB mapped files$^{*}$ \\
 A1 / A2 executors & 2 GB heap + 768 MB overhead & 2.65 GB \\
 Node & -- & 71\% \\
 \bottomrule

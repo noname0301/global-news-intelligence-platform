@@ -51,10 +51,10 @@ Tab B (Superset): the history, 5.5 months of world news (9 days in testing), by 
 
 ### Step 3: New events arrive (4 min)
 
-Tab A: choose **180×** (one GDELT 15-minute batch every 5 s) and press **Start**. The panel shows the GDELT time advancing and the events sent.
+Tab A: choose **900×** (one GDELT 15-minute batch every second) and press **Start**. The panel shows the GDELT time advancing and the events sent.
 - Tab C (Grafana), row 2: Bronze, Silver and Gold rise one after another.
 - Tab B, Period *Last 24 hours*: the newest 15-minute windows appear and grow; they are *provisional* until the watermark (30 minutes of GDELT time) passes them.
-- Change the speed in the panel (e.g. **900×**): the stream speeds up from the next batch on, without restarting anything. **Pause** and **Resume** stop and continue the producer between batches.
+- Change the speed in the panel to **3600×** (four batches a second): the stream speeds up from the next batch on, without restarting anything. These are the rehearsed speeds (the slides and `slides/presentation_script.md` use them); a slower speed such as 180× (a batch every 5 s) makes single windows easier to follow. **Pause** and **Resume** stop and continue the producer between batches.
 
 Say: the producer replays GDELT's own files with their original timestamps, so the pipeline behaves as it would live; only wall-clock pacing changes.
 

@@ -430,6 +430,7 @@ The same code and images run in two environments:
 | Bronze executor | default 1 GB heap + 768 MB overhead | 1.25 GB (71%) |
 | Kafka | 1 GB heap, 3 GB limit (the rest is file cache) | 1.17 GB (39%) |
 | Polaris | heap ≤ 50% of a 2 GiB limit | 1.19 GiB |
+| Grafana (monitoring namespace) | 1 GiB limit, 384 MiB request (512 MiB was too small, fixes log 7.9) | ~290 MiB of its own + ~560 MiB of mapped program and plugin files (measured 2026-12-27) |
 | A1 / A2 executors | 2 GB heap + 768 MB overhead | 2.65 GB |
 | Node | — | 71% |
 

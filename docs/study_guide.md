@@ -269,7 +269,7 @@ Each exercise confirms one idea. Commands run from the repository root in PowerS
 7. **Plans:** run A1 and open the analytics dashboard; compare the shuffles of the sort-merge and storage-partitioned joins.
 8. **Restart safety:** `docker compose restart spark-gold` and check that G1's totals do not change.
 9. **Kubernetes:** `kubectl --context gnip -n gnip get pods` → find a driver and its executors; delete the Gold driver pod and watch it come back; check Grafana's "seconds since last progress".
-10. **Demo:** prepare, stream at 180× from the panel, change the speed, pause, restore, and confirm the counts return to the cutoff.
+10. **Demo:** prepare, stream at 900× from the panel, change the speed to 3600×, pause, restore, and confirm the counts return to the cutoff.
 
 When you can explain, without notes, why Kafka → Bronze is exactly-once but files → Kafka is not, why G1 has provisional windows, why G4 depends on the replay speed, and why ClickHouse views use `FINAL`, you understand the core of the project.
 
